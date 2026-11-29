@@ -315,7 +315,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null }) {
+function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -350,6 +350,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
   </header>
   ${crosspostNotes(crosspost)}
   ${labelBox}
+${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
   <div class="posts"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postHtml(p, first + i + 1, { base, page, catalogue: reactions, canModerate: viewer.can_moderate })).join('\n')}</div>
   ${pager((n) => `${base}${n > 1 ? `?page=${n}` : ''}`, page, pages, ['Earlier', 'Later'])}
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}

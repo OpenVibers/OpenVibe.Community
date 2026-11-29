@@ -198,6 +198,8 @@ function createPostsApi({ forum, pulse = null, viewers, limits, db = null, baseU
     router.put('/:id', writeOrMod, limits('community.post.edit', { minute: 30, hour: 300 }), jsonBody, run(async (req) => await forum.editPost(req.viewer, req.params.id, req.body || {})));
     router.post('/:id/reactions', serviceCap(POST), limits('community.post.react', { minute: 120, hour: 1200 }), jsonBody, run(async (req) => await forum.react(req.viewer, req.params.id, req.body || {})));
     router.delete('/:id', writeOrMod, limits('community.post.delete', { minute: 60, hour: 600 }), jsonBody, run(async (req) => await forum.deletePost(req.viewer, req.params.id, req.body || {})));
+    // Undo a reply's delete (plan §U.2): its author, inside the two minutes after it.
+    router.post('/:id/restore', writeOrMod, limits('community.post.delete', { minute: 60, hour: 600 }), run(async (req) => await forum.restorePost(req.viewer, req.params.id)));
     router.get('/:id/versions', writeOrMod, run(async (req) => await forum.postVersions(req.viewer, req.params.id)));
 
     router.use((req, res) => contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'Not found', ctx: req.ov }));

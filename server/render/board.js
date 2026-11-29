@@ -212,7 +212,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
 }
 
 // ── /forum/:space/:slug (forum style) ──────────────────────────
-function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null }) {
+function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -248,6 +248,7 @@ function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewe
   ${f.modActions({ base, space, thread, viewer, categories })}
   ${labelBox}
   ${pagerHtml}
+${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
   <div class="postbits"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postbit(p, first + i + 1, { base, page, catalogue: reactions, canReply: viewer.can_reply, canModerate: viewer.can_moderate })).join('\n')}</div>
   ${pagerHtml}
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}

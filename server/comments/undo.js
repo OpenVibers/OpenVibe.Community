@@ -40,6 +40,14 @@ async function purgeDue(db, { media = null, now = Date.now(), limit = 100, log =
             try { await media.deleteObject(id); } catch (err) { log.warn('[Comments] picture cleanup after the undo window failed:', err.message); }
         }
     }
+    // Forum replies their author deleted (0041): the words go once the window passes, as every other delete clears.
+    const due = await db.prepare(`SELECT id FROM posts WHERE purge_after IS NOT NULL AND purge_after <= ? AND deleted_at IS NOT NULL
+        ORDER BY purge_after LIMIT ?`).all(stamp(now), limit);
+    for (const r of due) {
+        const n = (await db.prepare(`UPDATE posts SET body_markdown = '', purge_after = NULL, updated_at = ov_now()
+            WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL`).run(r.id)).changes;
+        if (n) purged++;
+    }
     return { purged };
 }
 

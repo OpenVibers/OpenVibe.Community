@@ -243,7 +243,8 @@ function createForumRoutes({ forum, viewers, config }) {
         if (!draft && /^\d{1,15}$/.test(String(req.query.quote || '')) && out.viewer.can_reply) {
             try { draft = (await forum.quote(req.viewer, req.query.quote)).markdown; } catch { /* a post that is gone: an empty box */ }
         }
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled() };
+        const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await forum.canRestorePost(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status);
     }
 
@@ -398,7 +399,14 @@ function createForumRoutes({ forum, viewers, config }) {
     // A moderator removes one post (its opening post removes the thread): rule and reason are optional.
     router.post('/forum/:space/:slug/post/:id/delete', withViewer, sameOrigin, form, wrap(async (req, res, next) => {
         try {
-            await forum.deletePost(req.viewer, req.params.id, req.body || {});
+            const out = await forum.deletePost(req.viewer, req.params.id, req.body || {});
+            // Its author's own reply comes back with an Undo bar for two minutes (plan §U.2).
+            res.redirect(303, out && out.undo ? `${back(req)}?deleted=${encodeURIComponent(req.params.id)}#posts` : back(req));
+        } catch (err) { failPage(req, res, err, next); }
+    }));
+    router.post('/forum/:space/:slug/post/:id/restore', withViewer, sameOrigin, form, wrap(async (req, res, next) => {
+        try {
+            await forum.restorePost(req.viewer, req.params.id);
             res.redirect(303, back(req));
         } catch (err) { failPage(req, res, err, next); }
     }));
