@@ -55,7 +55,8 @@ function createCommentPages({ comments, viewers, config }) {
                 cursor = more.next_cursor;
             } while (cursor);
         }
-        html(res, threadPage({ accessId: req.params.accessId, page, user: req.user, after, sort, replyId: req.query.reply, expandedId, expandedReplies, error, draft }), status);
+        const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await comments.canRestore(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
+        html(res, threadPage({ accessId: req.params.accessId, page, user: req.user, after, sort, replyId: req.query.reply, expandedId, expandedReplies, error, draft, undoId }), status);
     }
 
     router.get('/c/:accessId', withViewer, wrap(async (req, res, next) => {
@@ -91,7 +92,20 @@ function createCommentPages({ comments, viewers, config }) {
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw notFound();
             const page = await comments.get(req.viewer, req.params.accessId, { sort: 'top', limit: 1 });
-            await comments.remove(req.viewer, id, page.thread.ref);
+            const out = await comments.remove(req.viewer, id, page.thread.ref);
+            return res.redirect(303, out && out.undo ? `/c/${req.params.accessId}?deleted=${id}#comments` : `/c/${req.params.accessId}#comments`);
+        } catch (err) { return failPage(req, res, err, next); }
+    }));
+
+    // Undo a delete (plan §U.2): its author, for two minutes, from the bar the delete left.
+    router.post('/c/:accessId/restore', withViewer, form, wrap(async (req, res, next) => {
+        const origin = req.get('origin');
+        if (origin && origin !== 'null' && origin !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
+        try {
+            if (!ACCESS_ID_RE.test(req.params.accessId)) throw notFound();
+            const id = String((req.body || {}).comment_id || '');
+            if (!/^\d{1,15}$/.test(id)) throw notFound();
+            await comments.restore(req.viewer, id);
             return res.redirect(303, `/c/${req.params.accessId}#comments`);
         } catch (err) { return failPage(req, res, err, next); }
     }));

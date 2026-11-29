@@ -156,12 +156,52 @@ async function editComment(db, id, message) {
     return comment;
 }
 
+/** The thread's and the parent's counts, from the rows (after a delete or a restore). */
+async function recount(db, c) {
+    await db.prepare('UPDATE comment_threads SET comment_count = (SELECT COUNT(*) FROM comments WHERE thread_id = ? AND deleted_at IS NULL), updated_at = ov_now() WHERE id = ?').run(c.thread_id, c.thread_id);
+    if (c.parent_id) await db.prepare('UPDATE comments SET reply_count = (SELECT COUNT(*) FROM comments WHERE parent_id = ? AND deleted_at IS NULL) WHERE id = ?').run(c.parent_id, c.parent_id);
+}
+
+/**
+ * The author's delete, undoable until purgeAfter (comments/undo.js): hidden at once like any delete (the API shows no
+ * words, author or pictures for a deleted comment), the words and attachments kept until the sweep clears them.
+ * → changes
+ */
+async function hideCommentForUndo(db, id, deletedBy, purgeAfter) {
+    return await db.tx(async () => {
+        const c = await getComment(db, id);
+        if (!c || c.deleted_at) return 0;
+        await db.prepare('UPDATE comments SET deleted_at = ov_now(), deleted_by = ?, purge_after = ?, updated_at = ov_now() WHERE id = ?').run(deletedBy, purgeAfter, id);
+        await forumLinks.updatePost(db, await getComment(db, id));
+        await recount(db, c);
+        return 1;
+    });
+}
+
+/** A comment its author deleted, still inside its undo window at `nowStamp`: the row, or null. */
+async function getUndoableComment(db, id, nowStamp) {
+    const row = await db.prepare('SELECT * FROM comments WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after > ?').get(id, nowStamp);
+    return row || null;
+}
+
+/** Bring a hidden comment back (its undo). → the row, or null when the window closed meanwhile */
+async function unhideComment(db, id) {
+    return await db.tx(async () => {
+        const n = (await db.prepare('UPDATE comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL').run(id)).changes;
+        if (!n) return null;
+        const c = await getComment(db, id);
+        await forumLinks.updatePost(db, c);
+        await recount(db, c);
+        return c;
+    });
+}
+
 /** Soft delete; counters recomputed from the rows. → changes */
 async function softDeleteComment(db, id, deletedBy = null) {
     return await db.tx(async () => {
         const c = await getComment(db, id);
         if (!c || c.deleted_at) return 0;
-        await db.prepare("UPDATE comments SET deleted_at = ov_now(), deleted_by = ?, message = '', updated_at = ov_now() WHERE id = ?").run(deletedBy, id);
+        await db.prepare("UPDATE comments SET deleted_at = ov_now(), deleted_by = ?, message = '', purge_after = NULL, updated_at = ov_now() WHERE id = ?").run(deletedBy, id);
         await forumLinks.updatePost(db, await getComment(db, id));
         await db.prepare('DELETE FROM comment_attachments WHERE comment_id = ?').run(id);
         if (c.forum_post_id) await db.prepare('DELETE FROM attachments WHERE post_id = ?').run(c.forum_post_id);
@@ -225,4 +265,4 @@ async function listNewest(db, threadId, { limit = 50, offset = 0 } = {}) {
     return top;
 }
 
-module.exports = { getThread, getThreadByAccessId, getThreadByRef, aliasThreadForRef, threadForRef, resolveThread, setThreadVisibility, getComment, replyTargets, listAttachments, createAttachment, stagedAttachments, insertComment, editComment, softDeleteComment, listTopLevel, listReplies, listNewest };
+module.exports = { getThread, getThreadByAccessId, getThreadByRef, aliasThreadForRef, threadForRef, resolveThread, setThreadVisibility, getComment, replyTargets, listAttachments, createAttachment, stagedAttachments, insertComment, editComment, softDeleteComment, hideCommentForUndo, getUndoableComment, unhideComment, listTopLevel, listReplies, listNewest };

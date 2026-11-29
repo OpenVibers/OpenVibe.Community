@@ -307,6 +307,10 @@ async function createApp(opts = {}) {
         if (opts.startPasteHashWorker !== false) app.locals.pasteHashTimer = require('./pastes/content-hash').start({ db, media: mediaObjects, screenshots: pasteMedia });
         // What an owner deleted is cleared once its ten minutes of Undo pass (pastes/undo.js).
         if (opts.startPasteUndoSweep !== false) app.locals.pasteUndoTimer = require('./pastes/undo').start({ db, media: pasteMedia });
+        // The same for a comment its author deleted: cleared once its two minutes of Undo pass (comments/undo.js).
+        if (opts.startCommentUndoSweep !== false) app.locals.commentUndoTimer = require('./comments/undo').start({ db, media: mediaObjects });
+        // The sweep on demand (tests and operators): what passed its undo window by `now` is cleared now.
+        app.locals.commentUndo = { purgeNow: (now = Date.now()) => require('./comments/undo').purgeDue(db, { media: mediaObjects, now }) };
     }
     // One anonymous-write budget per address, shared by the API and the no-JS form (20 / 10 min).
     const anonWriteLimiter = rateLimit({
@@ -696,7 +700,8 @@ async function createApp(opts = {}) {
         }
         return {
             status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug,
-            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share }),
+            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share,
+                undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
         };
     }
 
@@ -748,7 +753,19 @@ async function createApp(opts = {}) {
             const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
-            await comments.remove(req.viewer, id, pasteRef(found.slug));
+            const out = await comments.remove(req.viewer, id, pasteRef(found.slug));
+            const at = `/p/${encodeURIComponent(found.canonical_slug || found.slug)}`;
+            return res.redirect(303, out && out.undo ? `${at}?deleted=${id}#comments` : `${at}#comments`);
+        } catch (err) { return next(err); }
+    }));
+    // Undo a comment's delete (plan §U.2): its author, for two minutes, from the bar the delete left.
+    app.post('/p/:slug/comments/restore', withUser, express.urlencoded({ extended: false, limit: '4kb' }), wrap(async (req, res, next) => {
+        if (req.get('origin') && req.get('origin') !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
+        try {
+            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
+            const id = String((req.body || {}).comment_id || '');
+            if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
+            await comments.restore(req.viewer, id);
             return res.redirect(303, `/p/${encodeURIComponent(found.canonical_slug || found.slug)}#comments`);
         } catch (err) { return next(err); }
     }));
