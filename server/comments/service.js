@@ -73,6 +73,8 @@ const ACCESS_ID_RE = /^cth_[A-Za-z0-9_-]{22}$/;
 const PAGE = 30;
 const REPLY_PAGE = 2;
 
+const undo = require('./undo');
+
 function createCommentService({ db, network = null, limits = {}, canViewPaste = null, fetchImpl = globalThis.fetch, media = null } = {}) {
     const authors = createAuthors({ db, network });
     const commentLimiter = createPersonLimiter({ cooldownSec: 10, perMinute: 5, noun: 'comments', ...(limits.comments || {}) });
@@ -521,7 +523,29 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             return { comment: (await shapeComments([row], v, t))[0] };
         },
 
-        /** DELETE /comments/:id — the author or a moderator. */
+        /**
+         * POST /comments/:id/restore: its author brings back a comment they deleted, inside the undo window (2 minutes,
+         * comments/undo.js). → { comment }; 410 once the window has closed.
+         */
+        async restore(v, commentId) {
+            if (!(v && v.subject)) fail(401, 'auth.required', 'Sign in to bring a comment back');
+            const row = await store.getUndoableComment(db, commentId, undo.stamp(Date.now()));
+            if (!row) fail(410, 'comment.gone', 'This comment can no longer be brought back');
+            if (row.author_subject !== v.subject) fail(403, 'comment.not_yours', 'Only its author brings a comment back');
+            const back = await store.unhideComment(db, row.id);
+            if (!back) fail(410, 'comment.gone', 'This comment can no longer be brought back');
+            const t = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(back.thread_id);
+            return { comment: (await shapeComments([back], v, t))[0] };
+        },
+
+        /** True while `commentId` is its viewer's own deleted comment, inside the undo window (the pages' Undo bar). */
+        async canRestore(v, commentId) {
+            if (!(v && v.subject) || !/^\d{1,15}$/.test(String(commentId || ''))) return false;
+            const row = await store.getUndoableComment(db, commentId, undo.stamp(Date.now()));
+            return Boolean(row && row.author_subject === v.subject);
+        },
+
+        /** DELETE /comments/:id — the author or a moderator. Its author's delete can be undone for two minutes. */
         async remove(v, commentId, expectedRef = null) {
             const { comment: c, thread: t } = await visibleComment(v, commentId);
             if (expectedRef && (t.ref_service !== expectedRef.service || t.ref_type !== expectedRef.type || t.ref_id !== String(expectedRef.id)))
@@ -530,6 +554,13 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             const isAuthor = !!(v.subject && c.author_subject && c.author_subject === v.subject);
             const isOwner = !!(v.subject && v.subject === await entityOwner(t));
             if (!isAuthor && !isOwner && !moderator(v)) fail(403, 'comment.not_yours', 'Not authorized to delete this comment');
+            // The author's own delete (on Community, or a site acting for them) keeps the words for the undo window; a
+            // moderator's or an item owner's delete of someone else's comment clears at once, as before.
+            if (isAuthor) {
+                const until = Date.now() + undo.UNDO_MS;
+                await store.hideCommentForUndo(db, c.id, v.subject, undo.stamp(until));
+                return { ok: true, id: c.id, undo: { until: new Date(until).toISOString(), restore: `/api/v1/comments/${c.id}/restore` } };
+            }
             await store.softDeleteComment(db, c.id, v.subject || v.service || null);
             for (const a of c.attachments || []) {
                 // Only Community's own Media objects are retired here; a composer attachment (att_…) is Media's

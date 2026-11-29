@@ -72,8 +72,13 @@ function repliesHtml(c) {
  * sorting links, where sign-in returns), action: where the form posts. sort: 'new' or 'old' when the
  * page offers both orders (null: newest first, no sort links). note: HTML after "Commenting as …".
  */
-function commentPanel({ page, user, base, action = base, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '' }) {
-    return renderThread({
+function commentPanel({ page, user, base, action = base, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '', undoId = null }) {
+    // Undo a delete (plan §U.2): right where the comment was, for its two minutes.
+    const undoBar = undoId && /^\d{1,15}$/.test(String(undoId)) ? `<form class="comment-undo" method="post" action="${esc(`${action}/restore`)}" role="status">
+  <input type="hidden" name="comment_id" value="${esc(undoId)}"><span>Comment deleted.</span>
+  <button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small>
+</form>` : '';
+    return undoBar + renderThread({
         answer: page || { thread: null, comments: [], viewer: { can_comment: true } },
         base, post: action, remove: `${action}/delete`, signedIn: !!user && (!page || page.viewer.can_comment !== false),
         attachmentsAllowed: !page || ['community/paste', 'pics/picture'].includes(`${page.thread.ref.service}/${page.thread.ref.type}`),
@@ -87,7 +92,7 @@ function commentPanel({ page, user, base, action = base, sort = 'top', replyId =
 /**
  * page: the comment service's answer for this viewer ({ thread, comments, next_cursor, viewer }).
  */
-function threadPage({ accessId, page, user, after = null, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '' }) {
+function threadPage({ accessId, page, user, after = null, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '', undoId = null }) {
     const { thread } = page;
     const ref = thread.ref;
     const what = refName(ref);
@@ -95,7 +100,7 @@ function threadPage({ accessId, page, user, after = null, sort = 'top', replyId 
     const label = ref.label || `a ${what} on ${product}`;
     const src = sourceUrl(ref);
     const base = `/c/${accessId}`;
-    const panel = commentPanel({ page, user, base, action: base, sort, replyId, expandedId, expandedReplies, error, draft });
+    const panel = commentPanel({ page, user, base, action: base, sort, replyId, expandedId, expandedReplies, error, draft, undoId });
 
     const body = `
 <article class="thread comment-thread">

@@ -227,6 +227,7 @@ const { checkCapability } = require('../server/identity/capabilities');
         assert.strictEqual(removed.status, 200);
         const after = (await call(`/api/v1/comments/threads/${thread.id}`)).json();
         assert.deepStrictEqual(after.comments, []);
+        await t.app.locals.commentUndo.purgeNow(Date.now() + require('../server/comments/undo').UNDO_MS + 1000);   // the author's delete clears when its undo window passes
         assert.strictEqual((await t.db.prepare('SELECT COUNT(*) AS n FROM comment_attachments WHERE media_id = ?').get(attachment.id)).n, 0);
         assert.ok(t.media.deletes.includes(attachment.id), 'removing the comment retires its Community Media object');
 
@@ -297,6 +298,8 @@ const { checkCapability } = require('../server/identity/capabilities');
         const ok = await call(`/api/v1/comments/${top.id}`, { method: 'DELETE', cookie: alexJwt });
         assert.strictEqual(ok.status, 200, ok.text);
         assert.strictEqual((await t.db.prepare('SELECT comment_count FROM comment_threads WHERE access_id = ?').get(vod.id)).comment_count, before - 1);
+        assert.strictEqual((await t.db.prepare('SELECT message FROM comments WHERE id = ?').get(top.id)).message, 'to be deleted', 'kept for its undo window');
+        await t.app.locals.commentUndo.purgeNow(Date.now() + require('../server/comments/undo').UNDO_MS + 1000);   // the author's delete clears when its undo window passes
         assert.strictEqual((await t.db.prepare('SELECT message FROM comments WHERE id = ?').get(top.id)).message, '', 'scrubbed');
         const page = (await call(`/api/v1/comments/threads/${vod.id}?limit=100`)).json();
         const tomb = page.comments.find((c) => c.id === top.id);
@@ -503,6 +506,7 @@ const { checkCapability } = require('../server/identity/capabilities');
         const removed = await callL(`/api/v1/comments/${added.json().comment.id}`, { method: 'DELETE', token,
             headers: { 'x-ov-subject': alex.subject_id } });
         assert.strictEqual(removed.status, 200);
+        await t.app.locals.commentUndo.purgeNow(Date.now() + require('../server/comments/undo').UNDO_MS + 1000);   // the author's delete clears when its undo window passes
         assert.ok(t.media.deletes.includes(attachment.id));
     });
 

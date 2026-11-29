@@ -81,6 +81,8 @@ function createCommentsApi({ service, viewers, anonWriteLimiter, resolveLimiter,
     router.get('/:commentId', read, run(async (req) => await service.getComment(req.viewer, req.params.commentId)));
     router.patch('/:commentId', serviceCap(WRITE), limits('community.comment.edit', { minute: 30, hour: 300 }), jsonBody, run(async (req) => await service.edit(req.viewer, req.params.commentId, req.body || {})));
     router.delete('/:commentId', serviceAnyCap([WRITE, MOD]), moderate, run(async (req) => await service.remove(req.viewer, req.params.commentId)));
+    // Undo a delete (plan §U.2): the author, inside the two minutes after it.
+    router.post('/:commentId/restore', serviceCap(WRITE), limits('community.comment.edit', { minute: 30, hour: 300 }), run(async (req) => await service.restore(req.viewer, req.params.commentId)));
     router.post('/:commentId/votes', serviceCap(WRITE), limits('community.comment.vote', { minute: 120, hour: 1200 }), jsonBody, run(async (req) => await service.vote(req.viewer, req.params.commentId, req.body || {})));
 
     router.use((req, res) => contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'Not found', ctx: req.ov }));
