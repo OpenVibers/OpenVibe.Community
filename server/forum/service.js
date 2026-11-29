@@ -1256,6 +1256,17 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 pingThread(space, thread);
                 return { ok: true, id: post.id };
             }
+            // Its author's own reply can be undone for two minutes (plan §U.2): hidden now, the words kept until then.
+            // The chat rooms it was relayed to lose it now (a restore brings back the forum reply, not the relay copy).
+            if (mine) {
+                const undo = require('../comments/undo');
+                const until = Date.now() + undo.UNDO_MS;
+                await store.hidePostForUndo(db, post.id, undo.stamp(until));
+                if (pulse) await hook(async () => await pulse.postGone(post.id));
+                if (relay) await hook(async () => await relay.enqueueDelete(thread.id, post.id, 'deleted by its author'));
+                pingThread(space, thread);
+                return { ok: true, id: post.id, undo: { until: new Date(until).toISOString(), restore: `/api/v1/posts/${post.id}/restore` } };
+            }
             const fields = moderation.fields(body);
             await db.tx(async () => {
                 await store.softDeletePost(db, post.id);
@@ -1268,6 +1279,26 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (relay) await hook(async () => await relay.enqueueDelete(thread.id, post.id, mine ? 'deleted by its author' : 'deleted by a moderator'));
             pingThread(space, thread);
             return { ok: true, id: post.id };
+        },
+
+        /** POST /api/v1/posts/:id/restore: its author brings back a reply they deleted, inside two minutes. → { ok, id } */
+        async restorePost(v, postId) {
+            if (!person(v)) fail(401, 'auth.required', 'Sign in to bring a reply back');
+            const undo = require('../comments/undo');
+            const row = await store.getUndoablePost(db, String(postId), undo.stamp(Date.now()));
+            if (!row) fail(410, 'post.gone', 'This reply can no longer be brought back');
+            if (row.author_subject !== v.subject) fail(403, 'post.not_yours', 'Only its author brings a reply back');
+            const back = await store.unhidePost(db, row.id);
+            if (!back) fail(410, 'post.gone', 'This reply can no longer be brought back');
+            return { ok: true, id: back.id };
+        },
+
+        /** True while `postId` is its viewer's own deleted reply, inside the undo window (the page's Undo bar). */
+        async canRestorePost(v, postId) {
+            if (!person(v) || !/^\d{1,15}$/.test(String(postId || ''))) return false;
+            const undo = require('../comments/undo');
+            const row = await store.getUndoablePost(db, String(postId), undo.stamp(Date.now()));
+            return Boolean(row && row.author_subject === v.subject);
         },
 
         /** Delete a thread — its author or a moderator. */

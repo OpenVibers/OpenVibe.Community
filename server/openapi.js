@@ -350,6 +350,12 @@ route('delete', '/api/v1/comments/{commentId}', {
     description: 'Its author\'s own delete answers { ok, id, undo: { until, restore } }: POST restore before until brings it back.',
     responses: { 200: json('The comment, tombstones kept for replies'), ...errors() },
 });
+route('post', '/api/v1/posts/{id}/restore', {
+    operationId: 'restorePost', summary: 'Undo your own reply\'s delete, within two minutes', tags: ['forum'], security: PERSON,
+    parameters: [path('id', { type: 'integer', minimum: 1 })],
+    description: 'Its author only, inside the undo window the delete answered (undo.until); 410 after it. A copy relayed to a chat room is not brought back.',
+    responses: { 200: json('{ ok, id }'), ...errors([401, 403, 410, 429]) },
+});
 route('post', '/api/v1/comments/{commentId}/restore', {
     operationId: 'restoreComment', summary: 'Undo your own delete, within two minutes', tags: ['comments'], security: PERSON,
     parameters: [path('commentId', { type: 'integer', minimum: 1 })],

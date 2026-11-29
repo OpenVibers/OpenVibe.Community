@@ -312,11 +312,40 @@ async function listPostVersions(db, postId) {
 }
 
 /** Soft delete (body scrubbed); the thread's reply_count is recounted. */
+const recountReplies = async (db, threadId) => db.prepare('UPDATE threads SET reply_count = (SELECT COUNT(*) FROM posts WHERE thread_id = ? AND is_opening = 0 AND deleted_at IS NULL) WHERE id = ?').run(threadId, threadId);
+
+/** Its author's delete of a reply, undoable until purgeAfter (plan §U.2): hidden at once, the words kept. → changes */
+async function hidePostForUndo(db, id, purgeAfter) {
+    return await db.tx(async () => {
+        const p = await getPost(db, id);
+        if (!p || p.deleted_at) return 0;
+        await db.prepare('UPDATE posts SET deleted_at = ov_now(), purge_after = ?, updated_at = ov_now() WHERE id = ?').run(purgeAfter, id);
+        await recountReplies(db, p.thread_id);
+        return 1;
+    });
+}
+
+/** A reply its author deleted, still inside its undo window at `nowStamp`: the row, or null. */
+async function getUndoablePost(db, id, nowStamp) {
+    return await db.prepare('SELECT * FROM posts WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after > ?').get(id, nowStamp) || null;
+}
+
+/** Bring a hidden reply back. → the row, or null when the window closed meanwhile */
+async function unhidePost(db, id) {
+    return await db.tx(async () => {
+        const n = (await db.prepare('UPDATE posts SET deleted_at = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL').run(id)).changes;
+        if (!n) return null;
+        const p = await getPost(db, id);
+        await recountReplies(db, p.thread_id);
+        return p;
+    });
+}
+
 async function softDeletePost(db, id) {
     return await db.tx(async () => {
         const p = await getPost(db, id);
         if (!p || p.deleted_at) return 0;
-        await db.prepare("UPDATE posts SET deleted_at = ov_now(), body_markdown = '', updated_at = ov_now() WHERE id = ?").run(id);
+        await db.prepare("UPDATE posts SET deleted_at = ov_now(), body_markdown = '', purge_after = NULL, updated_at = ov_now() WHERE id = ?").run(id);
         await db.prepare('UPDATE threads SET reply_count = (SELECT COUNT(*) FROM posts WHERE thread_id = ? AND is_opening = 0 AND deleted_at IS NULL) WHERE id = ?').run(p.thread_id, p.thread_id);
         return 1;
     });
@@ -362,7 +391,7 @@ async function recentPosts(db, threadId, limit = 50) {
     return await db.prepare('SELECT * FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?').all(threadId, limit);
 }
 
-module.exports = {
+module.exports = { hidePostForUndo, getUndoablePost, unhidePost,
     SORTS, slugify,
     listSpaces, getSpace, getSpaceById,
     getThread, getThreadBySlug, createThread, listThreads, recentThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
