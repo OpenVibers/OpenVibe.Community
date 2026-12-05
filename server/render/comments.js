@@ -72,7 +72,7 @@ function repliesHtml(c) {
  * sorting links, where sign-in returns), action: where the form posts. sort: 'new' or 'old' when the
  * page offers both orders (null: newest first, no sort links). note: HTML after "Commenting as …".
  */
-function commentPanel({ page, user, base, action = base, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '', undoId = null }) {
+function commentPanel({ page, user, base, action = base, sort = 'top', replyId = null, expandedId = null, expandedReplies = null, error = null, draft = '', undoId = null, layout = 'comments' }) {
     // Undo a delete (plan §U.2): right where the comment was, for its two minutes.
     const undoBar = undoId && /^\d{1,15}$/.test(String(undoId)) ? `<form class="comment-undo" method="post" action="${esc(`${action}/restore`)}" role="status">
   <input type="hidden" name="comment_id" value="${esc(undoId)}"><span>Comment deleted.</span>
@@ -86,6 +86,9 @@ function commentPanel({ page, user, base, action = base, sort = 'top', replyId =
         // their ids in `attachments`, which the comment form reads (#439). An older Shared ignores it.
         mediaAttachments: true,
         sort, replyId, expandedId, expandedReplies, error, draft,
+        // Shared 4.364.0: the forum layout on the thread's own page (numbered posts, Quote, the author as a column on
+        // a wide screen) and no link to itself (the owner, 12-05: "that forum type feel of the old school days").
+        layout, forumLink: layout !== 'forum',
     });
 }
 
@@ -100,7 +103,7 @@ function threadPage({ accessId, page, user, after = null, sort = 'top', replyId 
     const label = ref.label || `a ${what} on ${product}`;
     const src = sourceUrl(ref);
     const base = `/c/${accessId}`;
-    const panel = commentPanel({ page, user, base, action: base, sort, replyId, expandedId, expandedReplies, error, draft, undoId });
+    const panel = commentPanel({ page, user, base, action: base, sort, replyId, expandedId, expandedReplies, error, draft, undoId, layout: 'forum' });
 
     const body = `
 <article class="thread comment-thread">
