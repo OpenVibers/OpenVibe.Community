@@ -202,7 +202,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
     ${authorPanel(p)}
     <div class="postbit-main">
       <header class="postbit-head small muted"><a href="#post-${p.id}">${p.is_opening ? 'Topic' : `Reply #${n - 1}`}</a> · ${esc(fmtDate(p.created_at))}${p.revision > 1 ? ` · <span title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}${quote}</header>
-      <div class="md">${p.body_html}</div>
+      <div class="md" data-ov-emotes>${p.body_html}</div>
       ${f.postImages(p)}
       ${f.pasteCards(p)}
       ${f.reactionBar(p, base, page, catalogue)}

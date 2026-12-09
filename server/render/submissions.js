@@ -117,7 +117,7 @@ function submissionPage({ submission: s, user = null, error = null }) {
 ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
 ${review}
 ${link}${media}
-${s.body ? `<div class="md">${renderMarkdown(s.body)}</div>` : ''}
+${s.body ? `<div class="md" data-ov-emotes>${renderMarkdown(s.body)}</div>` : ''}
 ${withdraw}
 </article>
 ${reviewForm}`;
