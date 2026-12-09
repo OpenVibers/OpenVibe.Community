@@ -115,6 +115,7 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
         const page = await t.get(target, as(alexJwt));
         assert.strictEqual(page.status, 200);
         has(page.text, 'method="post" action="/forum/general/new"', 'the form is still reviewed and posted by the person');
+        has(page.text, 'action="/forum/general/new" data-ovc-compose data-ovc-skin="classic"', 'a new thread is written in the classic forum composer');
         assert.strictEqual(await count(), before, 'opening a share link creates no thread');
         assert.ok(!(await t.get('/forum/general')).text.includes(title), 'the draft is not posted into the space');
     });
@@ -180,6 +181,8 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
         assert.strictEqual(vote.headers.get('location'), url);
         const r = await t.get(url, as(samJwt));
         has(r.text, `action="${url}/reply"`);
+        // The forum's composer wears the classic skin (openvibe-shared 4.364.0; plan AD.43 D: per-site composer skins).
+        has(r.text, `action="${url}/reply" id="reply" data-ovc-compose data-ovc-skin="classic"`, 'the reply box is the classic forum composer');
         has(r.text, `action="${url}/vote"`);
         has(r.text, 'class="vote-btn active" type="submit" name="value" value="0" aria-pressed="true"', 'pressing your vote again removes it');
         has(r.text, '<span class="vote-score" title="Score">1</span>');
