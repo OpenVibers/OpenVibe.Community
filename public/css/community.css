@@ -642,6 +642,18 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
   font: inherit; font-size: .88rem; font-weight: 650; text-decoration: none; cursor: pointer; list-style: none;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 3px 8px -5px rgba(0,0,0,.5); transition: border-color .15s, background-color .15s; }
 .tool-btn::-webkit-details-marker { display: none; }
+/* Follow a forum (server/render/forum.js followForm) and a thread author's own Delete (modActions). */
+.space-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.space-actions > p { margin: 0; }
+.follow-form { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.follow-count { white-space: nowrap; }
+.tool-btn.is-on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent-text, var(--accent)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.tool-btn.is-danger { color: var(--danger-text, var(--danger)); }
+.own-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.own-actions form { margin: 0; }
+.board-toolbar .follow-form { margin-left: 4px; }
+/* On a phone the thread tools are icons, but Follow, Delete and the VIP switch keep their words: a bare bell or star
+   says nothing (12-09 shots). Declared after the phone rule that hides .tool-word. */
 .tool-btn:hover, .tool-btn:focus-visible { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); outline: 0; }
 .tool-btn > i { display: grid; place-items: center; width: 18px; height: 18px; font-size: 16px; }
 .tool-btn.is-quiet { min-width: 34px; height: 34px; padding: 0; border-color: transparent; background: transparent; box-shadow: none; color: var(--text-secondary); }
@@ -686,4 +698,8 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
   .page-head h1 { font-size: 1.5rem; }
   .page-head > p.muted { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .88rem; }
   .board-group { margin-top: 18px; }
+}
+@media (max-width: 640px) {
+  .follow-form .tool-word, .own-actions .tool-word { display: inline; }
+  .follow-form .tool-btn, .own-actions .tool-btn { width: auto; padding: 0 12px; }
 }

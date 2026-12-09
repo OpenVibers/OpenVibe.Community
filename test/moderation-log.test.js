@@ -118,7 +118,8 @@ const has = (text, s, msg) => assert.ok(text.includes(s), msg || `expected to fi
         assert.strictEqual(reply.status, 201, reply.text);
         const page = await t.get(`/forum/feedback/${feedback.slug}`);
         has(page.text, `<link rel="alternate" type="application/rss+xml" title="OpenVibe.Community — A request whose status changes" href="/forum/feedback/${feedback.slug}/feed.xml">`);
-        has(page.text, 'Follow this thread by RSS');
+        has(page.text, "This thread's replies as an RSS feed");
+        has(page.text, 'class="follow-form"'); // the forum's own Follow sits beside it (forum-follow.test.js)
         const feed = await t.get(`/forum/feedback/${feedback.slug}/feed.xml`);
         assert.strictEqual(feed.status, 200, feed.text);
         assert.match(feed.headers.get('content-type'), /application\/rss\+xml/);

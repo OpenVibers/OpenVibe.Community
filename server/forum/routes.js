@@ -190,8 +190,20 @@ function createForumRoutes({ forum, viewers, config }) {
             const chatRoom = forumPages.chatRoomBox(out.space, { canManage: out.viewer.can_manage_chat_room, error: typeof req.query.chat_error === 'string' ? req.query.chat_error.slice(0, 200) : null });
             const me = req.viewer && req.viewer.subject;
             const modError = typeof req.query.mod_error === 'string' ? req.query.mod_error.slice(0, 200) : null;
-            if (out.space.style === 'forum') return html(res, boardPages.forumSpacePage({ ...out, user: req.user, chatRoom, me, modError }));
-            html(res, forumPages.spacePage({ ...out, user: req.user, chatRoom, footer: out.viewer.can_moderate ? boardPages.settingsForm(out.space, out.groups) + boardPages.moderatorsBox(out.space, out.moderators || [], { me, error: modError }) : '' }));
+            const follow = await forum.followState(req.viewer, req.params.space).catch(() => null);
+            if (out.space.style === 'forum') return html(res, boardPages.forumSpacePage({ ...out, user: req.user, chatRoom, me, modError, follow }));
+            html(res, forumPages.spacePage({ ...out, user: req.user, chatRoom, follow, footer: out.viewer.can_moderate ? boardPages.settingsForm(out.space, out.groups) + boardPages.moderatorsBox(out.space, out.moderators || [], { me, error: modError }) : '' }));
+        } catch (err) { failPage(req, res, err, next); }
+    }));
+
+    // Follow a forum or stop (server/forum/follows.js); back to the page the button was on.
+    router.post('/forum/:space/follow', withViewer, sameOrigin, form, wrap(async (req, res, next) => {
+        const slug = String(req.params.space);
+        const back = typeof (req.body || {}).back === 'string' && req.body.back.startsWith(`/forum/${slug}`) && !req.body.back.startsWith('//') ? req.body.back.slice(0, 400) : `/forum/${slug}`;
+        if (!req.user) return login(res, back);
+        try {
+            await forum.follow(req.viewer, slug, String((req.body || {}).on) === '1');
+            res.redirect(303, back);
         } catch (err) { failPage(req, res, err, next); }
     }));
 
@@ -244,7 +256,8 @@ function createForumRoutes({ forum, viewers, config }) {
             try { draft = (await forum.quote(req.viewer, req.query.quote)).markdown; } catch { /* a post that is gone: an empty box */ }
         }
         const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await forum.canRestorePost(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId };
+        const follow = await forum.followState(req.viewer, req.params.space).catch(() => null);
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status);
     }
 

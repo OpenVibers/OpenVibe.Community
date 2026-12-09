@@ -43,6 +43,7 @@ const INVENTORY = {
     'server/relay/discord.js': [1, 'a Discord webhook URL read from an environment variable the owner allowlisted; mappings name the variable, never a URL'],
     'server/relay/events-worker.js': [3, 'Events pull API (EVENTS_URL) with a service token'],
     'server/search/query.js': [1, 'OV_SEARCH_INTERNAL_URL /api/v1/search, the query in URLSearchParams'],
+    'server/forum/follows.js': [2, 'Network /oauth/token (its service token) and /internal/notifications/push-bulk (OV_NETWORK_INTERNAL_URL, fixed paths): a forum\'s followers hear of a new topic; the body names subjects and a Community link, never a URL anyone handed in'],
     'server/sharing.js': [2, 'Network identity resolve/resolve-batch and /internal/notifications/push (OV_NETWORK_INTERNAL_URL, fixed paths) with a service token; a name is an exact @name, never a URL'],
     'server/vip/index.js': [2, 'OV_VIP_INTERNAL_URL policy evaluate, service token'],
 };

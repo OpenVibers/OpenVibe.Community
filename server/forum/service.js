@@ -99,7 +99,7 @@ const THREADS_PER_DAY = 20;
 
 const contentLabels = require('./labels');
 
-function createForumService({ db, network = null, pulse = null, relay = null, vip = null, media = null, chatRooms = null, limits = {}, config = {}, indexnow = null, fetchImpl = globalThis.fetch } = {}) {
+function createForumService({ db, network = null, pulse = null, relay = null, vip = null, media = null, chatRooms = null, limits = {}, config = {}, indexnow = null, fetchImpl = globalThis.fetch, follows = null } = {}) {
     let commentService = null;
     let pasteService = null;
     const authors = createAuthors({ db, network });
@@ -1113,6 +1113,21 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
          * New thread { title, body, members_only? } → { thread, post }. members_only: true gates it to
          * the author's own VIP members; { owner } names the creator (moderators, or the author themselves).
          */
+        /** Follow a forum or stop (server/forum/follows.js): a signed-in person, a forum they can read. */
+        async follow(v, spaceSlug, on) {
+            if (!person(v)) fail(401, 'follow.sign_in_required', 'Sign in to follow a forum');
+            if (!follows) fail(503, 'follow.unavailable', 'Following forums is not available right now');
+            const space = await spaceFor(v, spaceSlug);
+            return { space, ...(await follows.set(space.id, v.subject, !!on)) };
+        },
+
+        /** { following, followers, signedIn } for a forum's Follow button; null where following is not offered. */
+        async followState(v, spaceSlug) {
+            if (!follows) return null;
+            const space = await spaceFor(v, spaceSlug);
+            return { ...(await follows.state(space.id, person(v) ? v.subject : null)), signedIn: person(v) };
+        },
+
         async createThread(v, spaceSlug, body = {}) {
             const space = await spaceFor(v, spaceSlug);
             if (['pictures', 'videos', 'clips', 'pastes'].includes(space.slug)) fail(403, 'space.item_threads_only', 'Item discussions begin with a comment on the item');
@@ -1145,6 +1160,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
             if (relay) await hook(async () => await relay.enqueueThread(thread, space));
+            if (follows) await hook(async () => await follows.threadCreated(thread, space));
             const projections = await authors.projectionsFor([thread.author_subject, thread.members_only_owner]);
             pingThread(space, thread, { withSpace: true });
             return { thread: await shapeThread(thread, space, v, projections, null), post: shapePost(post, v, projections, await attachmentsOf([post.id]), await pastesOf([post.id])) };

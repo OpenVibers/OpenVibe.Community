@@ -137,7 +137,7 @@ function chatRoomBox(space, { canManage = false, error = null } = {}) {
     return `<section class="chat-room" id="chat-room" aria-labelledby="chat-room-h"><h2 class="h3" id="chat-room-h">Chat room</h2>${link}${manage}</section>`;
 }
 
-function spacePage({ space, threads, sort, page, pages, total, user, categories = [], category = null, status = null, viewer = {}, footer = '', chatRoom = '' }) {
+function spacePage({ space, threads, sort, page, pages, total, user, categories = [], category = null, status = null, viewer = {}, footer = '', chatRoom = '', follow = null }) {
     const tabs = Object.keys(SORT_LABELS).filter((s) => s !== 'top' || space.votes !== false).map((s) => `<a class="tab${s === sort ? ' active' : ''}" href="${esc(spaceHref(space.slug, { sort: s, category, status }))}"${s === sort ? ' aria-current="page"' : ''}>${SORT_LABELS[s]}</a>`).join('');
     const filtered = !!(category || status);
     const indexable = space.visibility === 'public' && !space.members_only && !filtered;
@@ -155,7 +155,7 @@ function spacePage({ space, threads, sort, page, pages, total, user, categories 
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <a href="/forum">Forum</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <span aria-current="page">${esc(space.name)}</span></nav>
   <h1>${esc(space.name)}${visBadge(space)}${feedable ? ` <a class="rss-link" href="/forum/${esc(space.slug)}/feed.xml" title="RSS feed of ${esc(space.name)}"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i> RSS</a>` : ''}</h1>
   ${space.description ? `<p class="muted">${esc(space.description)}</p>` : ''}
-  ${start}
+  <div class="space-actions">${start}${followForm(space, follow, `/forum/${space.slug}`)}</div>
 </header>
 ${chatRoom}
 ${categoryNav}${statusNav}
@@ -184,8 +184,29 @@ ${footer}
  * action is a button that sends that one form to its own route (formaction; no JS). Status and category keep their own
  * small forms inside the same menu.
  */
+/**
+ * Follow a forum (server/forum/follows.js; Codex's walk 12-08: no forum Follow anywhere): one button on the forum's page
+ * and on each of its threads. A guest's button signs them in and comes back. `back` is the page it returns to.
+ */
+function followForm(space, follow, back) {
+    if (!follow) return '';
+    const label = follow.following ? 'Following' : 'Follow';
+    const count = follow.followers ? `<span class="muted small follow-count">${num(follow.followers)} ${follow.followers === 1 ? 'follower' : 'followers'}</span>` : '';
+    if (!follow.signedIn) return `<span class="follow-form"><a class="tool-btn" href="/auth/login?next=${esc(encodeURIComponent(back))}" title="Sign in to hear of new topics in ${esc(space.name)}"><i class="ovg-fill" data-ov-icon="bell" aria-hidden="true"></i><span class="tool-word">Follow</span></a>${count}</span>`;
+    return `<form class="follow-form" method="post" action="/forum/${esc(space.slug)}/follow"><input type="hidden" name="on" value="${follow.following ? 0 : 1}"><input type="hidden" name="back" value="${esc(back)}"><button class="tool-btn${follow.following ? ' is-on' : ''}" type="submit" aria-pressed="${follow.following ? 'true' : 'false'}" title="${follow.following ? `Stop hearing of new topics in ${esc(space.name)}` : `Hear of new topics in ${esc(space.name)}`}"><i class="ovg-fill" data-ov-icon="${follow.following ? 'bell-ring' : 'bell'}" aria-hidden="true"></i><span class="tool-word">${label}</span></button>${count}</form>`;
+}
+
 function modActions({ base, space, thread, viewer, categories = [] }) {
     if (!(viewer.can_moderate || viewer.can_delete)) return '';
+    // The thread's own author, not a moderator: Delete is a button that says so, with one line to confirm, never an item
+    // in a "Moderate" menu (Codex's walk 12-08). The VIP-only switch, when they have it, sits beside it.
+    if (!viewer.can_moderate) {
+        const gate = viewer.can_gate ? `<form method="post" action="${esc(base)}/members-only"><input type="hidden" name="on" value="${thread.members_only ? 0 : 1}"><button class="tool-btn" type="submit"><i class="ovg-fill" data-ov-icon="star" aria-hidden="true"></i><span class="tool-word">${thread.members_only ? 'Open to everyone' : 'VIP members only'}</span></button></form>` : '';
+        const del = viewer.can_delete ? `<details class="tool-menu own-delete"><summary class="tool-btn is-danger" aria-label="Delete this thread"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i><span class="tool-word">Delete</span></summary>
+    <div class="menu-pop"><form class="menu-form" method="post" action="${esc(base)}/delete"><p class="small">This deletes your thread and every reply in it.</p><button class="menu-act is-danger" type="submit"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i><span>Delete thread</span></button></form></div>
+  </details>` : '';
+        return gate || del ? `<div class="own-actions">${gate}${del}</div>` : '';
+    }
     const act = (icon, label, attrs, cls = '') => `<button class="menu-act${cls}" type="submit" ${attrs}><i class="ovg-fill" data-ov-icon="${icon}" aria-hidden="true"></i><span>${label}</span></button>`;
     const acts = [
         viewer.can_moderate ? act('tack', thread.pinned ? 'Unpin' : 'Pin to the top', `formaction="${esc(base)}/state" name="pinned" value="${thread.pinned ? 0 : 1}"`) : '',
@@ -315,7 +336,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null }) {
+function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -345,7 +366,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
       ${thread.status || thread.category ? `<p class="thread-tags">${statusBadge(thread)}${categoryBadge(thread, space)}</p>` : ''}
       ${labelsUi.chips(labels)}
       <p class="paste-meta">${who(thread.author)} <span class="sep">·</span> <time datetime="${esc(thread.created_at || '')}" data-ov-time="day">${esc(fmtDate(thread.created_at))}</time> <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(thread.reply_count)} ${thread.reply_count === 1 ? 'reply' : 'replies'}</span></p>
-      <div class="thread-tools"><a class="tool-btn" href="${esc(base)}/feed.xml" title="Follow this thread by RSS"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i><span class="tool-word">Follow</span></a>${moreMenu(crosspost, base)}${modBlock}<span class="tool-ask">${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</span></div>
+      <div class="thread-tools">${followForm(space, follow, base)}<a class="tool-btn" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i><span class="tool-word">RSS</span></a>${moreMenu(crosspost, base)}${modBlock}<span class="tool-ask">${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</span></div>
     </div>
   </header>
   ${crosspostNotes(crosspost)}
@@ -506,5 +527,5 @@ ${entries.length ? `<table class="board-table mod-log"><caption class="sr-only">
 module.exports = { labelsBox,
     spacesPage, spacePage, threadPage, newThreadPage, membersOnlyPage, moderationLogPage, spaceHref, who, chatRoomBox,
     pager, visBadge, vipBadge, statusBadge, categoryBadge, voteForm, modActions, reactionBar, postImages, imageField, pasteField, pasteCards, crosspostBlock, STATUS_LABELS,
-    postModerationForm,
+    postModerationForm, followForm,
 };
