@@ -208,7 +208,9 @@ async function createApp(opts = {}) {
     // (nothing mounted, nothing sent). The key file is served at /<key>.txt and the paste and forum
     // services ping the engines when a public, indexable page appears, changes or goes away.
     const indexnow = opts.indexnow || createIndexNow({ host: config.baseUrl, key: config.indexnow.key, ...(opts.fetchImpl ? { fetch: opts.fetchImpl } : {}) });
-    const forum = createForumService({ db, network, pulse, relay, vip, media: mediaObjects, chatRooms, limits: opts.forumLimits, config, indexnow, fetchImpl: opts.fetchImpl });
+    // Follow a forum: its new topics reach the followers as network notifications (server/forum/follows.js).
+    const follows = require('./forum/follows').createFollows({ db, config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    const forum = createForumService({ db, network, pulse, relay, vip, media: mediaObjects, chatRooms, limits: opts.forumLimits, config, indexnow, fetchImpl: opts.fetchImpl, follows });
     // Screenshot bytes: OpenVibe.Media's Object API v2 (a private med_ object owned by the person when
     // signed in), or the v1 community file store (legacy:community:file:<key>) without Community's
     // service principal. A private object is reachable only with Community's token, so every read goes
