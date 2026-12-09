@@ -67,6 +67,8 @@ const forumStore = require('../server/forum/store');
         assert.strictEqual(asks.length, 1, 'one Ask your agent chip: ' + asks.join(' | '));
         assert.ok(asks[0].includes('data-ov-ask="About the forum thread “Hello, World!” (https://openvibe.community/forum/general/hello-world): "'), asks[0]);
         assert.ok(asks[0].includes('class="ovk-ask ovk-btn'), 'the shared kit chip');
+        // Plan 2.4 (12-09): the post's words are marked for OpenVibe's emotes (Shared's ov-emotes.js draws ovVibe… there).
+        assert.match(page.text, /<div class="md" data-ov-emotes><p><strong>hi<\/strong>/, 'the post body takes emotes');
     });
 
     await check('a title that makes one of the forum\'s own route words takes -2, so /forum/<space>/<slug> stays a thread', async () => {

@@ -234,7 +234,7 @@ function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = fal
     if (p.deleted) return `<article class="post post-deleted" id="post-${p.id}"><p class="muted small">#${n} · This post was deleted.</p></article>`;
     return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}">
     <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
-    <div class="md">${p.body_html}</div>
+    <div class="md" data-ov-emotes>${p.body_html}</div>
     ${postImages(p)}
     ${pasteCards(p)}
     ${reactionBar(p, base, page, catalogue)}
