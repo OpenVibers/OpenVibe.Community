@@ -10,6 +10,9 @@
   --shadow: 0 2px 12px rgba(0,0,0,0.45); --shadow-lg: 0 8px 32px rgba(0,0,0,0.6);
   --radius: 12px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
+/* Placeholders in the theme's muted text, not the browser's grey (12-09, UI note #441: #757575 read 4.10:1 on a thread's
+   paste-a-link field under a light theme; --text-muted is 5.3:1 there). */
+input::placeholder, textarea::placeholder { color: var(--text-muted, #8b98ad); opacity: 1; }
 * { box-sizing: border-box; }
 html { color-scheme: var(--color-scheme, dark); scroll-behavior: smooth; }
 body { margin: 0; background: var(--bg-primary); color: var(--text-primary); font: 15px/1.55 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
