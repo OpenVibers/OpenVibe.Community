@@ -49,7 +49,18 @@ function boardTable(spaces, caption) {
 }
 
 // ── /forum ───────────────────────────────────────────────────────
-function boardIndexPage({ groups = [], user, canModerate = false }) {
+/** The index's foot, as old forums ended theirs (12-11): who is here now, and the statistics. */
+function boardFoot(stats, online) {
+    if (!stats && !online) return '';
+    const here = online ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-online"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> Who's online</h2>
+    <p>In total there ${online.total === 1 ? 'is' : 'are'} <b>${num(online.total)}</b> ${online.total === 1 ? 'person' : 'people'} on OpenVibe.Community: ${plural(online.members, 'member', 'members')} and ${plural(online.guests, 'guest', 'guests')}.</p>
+    ${online.people.length ? `<p class="board-foot-who">${online.people.map((p) => `<a href="https://openvibe.live/@${encodeURIComponent(p.username)}" rel="noopener">${esc(p.name)}</a>`).join(', ')}</p>` : ''}</div>` : '';
+    const st = stats ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-stats"><i class="ovg-fill" data-ov-icon="chart" aria-hidden="true"></i> Statistics</h2>
+    <p>Our members have made <b>${num(stats.posts)}</b> ${stats.posts === 1 ? 'post' : 'posts'} in <b>${num(stats.topics)}</b> ${stats.topics === 1 ? 'topic' : 'topics'}; ${plural(stats.people, 'person has', 'people have')} posted.${stats.newest ? ` Newest topic: <a href="${esc(stats.newest.url)}">${esc(stats.newest.title)}</a>.` : ''}</p></div>` : '';
+    return `<section class="board-foot" aria-label="Who's online and statistics">${here}${st}</section>`;
+}
+
+function boardIndexPage({ groups = [], user, canModerate = false, stats = null, online = null }) {
     const body = `
 <header class="page-head">
   ${crumbs([['Home', '/'], ['Forum', '/forum']])}
@@ -61,6 +72,7 @@ ${groups.length ? groups.map((g) => `<section class="board-group" id="g-${esc(g.
   ${g.description ? `<p class="muted small board-group-p">${esc(g.description)}</p>` : ''}
   ${boardTable(g.spaces, g.name)}
 </section>`).join('') : kit.empty({ icon: 'chat', title: 'No forums yet', text: 'No forum has been started here yet.', action: canModerate ? { href: '/forum/new', label: 'New forum', icon: 'plus' } : { href: '/pulse', label: 'See what is happening', icon: 'live' } })}
+${boardFoot(stats, online)}
 ${user ? '' : '<p class="muted small">Sign in with your OpenVibe account to post.</p>'}`;
     return renderPage({
         title: 'Forum',

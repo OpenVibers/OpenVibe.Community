@@ -26,6 +26,7 @@ const INVENTORY = {
     'server/auth/routes.js': [1, 'createAuthClient(config): Network\'s keys (openvibe-sdk/auth, OV_NETWORK_INTERNAL_URL); the OAuth token/revoke calls are openvibe-sdk/sso\'s now'],
     'server/chat-rooms.js': [1, 'OV_CHAT_INTERNAL_URL /api/chat/rooms/<slug>/attachments; the slug must match ROOM_SLUG and is encoded'],
     'server/events.js': [3, 'service token (Network) and the outbox publisher: EVENTS_URL'],
+    'server/forum/routes.js': [1, 'The forum index\'s Who\'s online (12-11): Network\'s /api/frame/online?site=community at the configured Network address (OV_NETWORK_INTERNAL_URL, the operator\'s), a fixed path and query, no redirect, 2 s, held 30 s'],
     'server/forum/api.js': [1, 'Media composer attachment keep at the configured mediaUrl origin and a fixed path; the attachment id is validated as att_ plus a ULID'],
     'server/identity/network.js': [4, 'Network /internal/identity/resolve-batch, /internal/identity/resolve?username= and /internal/identity/test-subjects with a service token (configured base, never a user URL)'],
     'server/render/pages.js': [1, 'not a call: the home page shows a fetch() sample as text (never executed)'],
