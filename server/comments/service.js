@@ -458,7 +458,11 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                     }
                 }
             }
-            const forumItem = forumLinks.BOARDS[`${t.ref_service}/${t.ref_type}`] ? await forumLinks.publicExternalItem(t, fetchImpl) : null;
+            // The forum thread a comment is also a post in: an item board's, or Around OpenVibe's for any other public
+            // feed item (12-11).
+            const forumBoard = forumLinks.boardOf(t);
+            const forumItem = forumBoard === 'around' ? await forumLinks.publicFeedItem(t, fetchImpl)
+                : forumBoard ? await forumLinks.publicExternalItem(t, fetchImpl) : null;
             // The composer attachments are stored beside the comment (the same table as the old file path).
             const staged = [];
             try {

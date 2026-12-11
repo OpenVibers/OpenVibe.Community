@@ -217,6 +217,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const thread = await store.getThreadBySlug(db, space.id, threadSlug);
         if (!thread) fail(404, 'thread.not_found', 'No such thread');
         if (!await mappedItemPublic(thread)) fail(404, 'thread.not_found', 'No such thread');
+        // Around OpenVibe: the item must still be public in the feed (Network's word, kept a minute).
+        if (space.slug === 'around' && thread.external_key) {
+            const [service, type, ...rest] = thread.external_key.split(':');
+            if (!await forumLinks.publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl)) fail(404, 'thread.not_found', 'No such thread');
+        }
         return { space, thread };
     }
 
@@ -1130,7 +1135,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         async createThread(v, spaceSlug, body = {}) {
             const space = await spaceFor(v, spaceSlug);
-            if (['pictures', 'videos', 'clips', 'pastes'].includes(space.slug)) fail(403, 'space.item_threads_only', 'Item discussions begin with a comment on the item');
+            if (['pictures', 'videos', 'clips', 'pastes', 'around'].includes(space.slug)) fail(403, 'space.item_threads_only', 'Item discussions begin with a comment on the item');
             const w = writer(v);
             mayPostIn(v, space);
             await requireMembership(v, space);

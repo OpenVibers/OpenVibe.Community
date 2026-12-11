@@ -30,6 +30,47 @@ async function publicExternalItem(ref, fetchImpl = globalThis.fetch) {
     } catch { return null; }
 }
 
+// ── Around OpenVibe (12-11) ──────────────────────────────────────────────────────────────────────────────────────
+// Every other public feed item (a blog post, a news story, a stream, a deal, a game …): Network says what it is and
+// whether it is public (GET /api/v1/feed/items/ref, the same card the feed shows). Its thread is titled the way old
+// forums tagged a topic: "[News] The river is open again". Answers are kept a minute.
+const NETWORK = () => String(process.env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '');
+const feedSeen = new Map();   // key → { at, item }
+const AROUND_PICTURE = /^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i;
+
+/** The board of a comment thread: an item board, or Around OpenVibe for any other outside item. */
+function boardOf(thread) {
+    const service = thread.ref_service || thread.service;
+    const type = thread.ref_type || thread.type;
+    return BOARDS[`${service}/${type}`] || (service && service !== 'community' ? 'around' : null);
+}
+
+async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
+    const service = String(ref.ref_service || ref.service || ''), type = String(ref.ref_type || ref.type || ''), id = String(ref.ref_id || ref.id || '');
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return null;
+    const key = `${service}:${type}:${id}`;
+    const seen = feedSeen.get(key);
+    if (seen && Date.now() - seen.at < 60000) return seen.item;
+    let item = null;
+    try {
+        const q = new URLSearchParams({ service, type, id });
+        const response = await fetchImpl(`${NETWORK()}/api/v1/feed/items/ref?${q}`, { redirect: 'error', signal: AbortSignal.timeout(3000), headers: { Accept: 'application/json' } });
+        if (response.ok) {
+            const data = await response.json();
+            const it = data && data.item;
+            if (it && it.title && /^https:\/\//.test(String(it.url || ''))) {
+                const site = String(it.site_name || it.site || '').replace(/[\[\]]/g, '').slice(0, 40);
+                const title = String(it.title).replace(/\s+/g, ' ').trim().slice(0, 180);
+                item = { board: 'around', id, title: site ? `[${site}] ${title}` : title, maker: String(it.by || '').slice(0, 80),
+                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url) };
+            }
+        }
+    } catch { item = null; }
+    feedSeen.set(key, { at: Date.now(), item });
+    if (feedSeen.size > 2000) feedSeen.delete(feedSeen.keys().next().value);
+    return item;
+}
+
 async function eligiblePaste(db, thread) {
     if (thread.ref_service !== 'community' || thread.ref_type !== 'paste') return null;
     return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}`)
@@ -97,4 +138,4 @@ async function hidePasteThread(db, slug, visible) {
         .run(visible ? 1 : 0, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, publicExternalItem, ensureForumThread, syncComment, updatePost, hidePasteThread };
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, ensureForumThread, syncComment, updatePost, hidePasteThread };
