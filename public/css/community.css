@@ -702,7 +702,9 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 @media (max-width: 640px) {
   .page { padding-top: 8px; }
   .page-head h1 { font-size: 1.5rem; }
-  .page-head > p.muted { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .88rem; }
+  /* Short heads on a phone, but never a link cut off behind "…" (UI note #525, 12-11: the Forum's Pulse link vanished). */
+  .page-head > p.muted { font-size: .88rem; }
+  .page-head > p.muted:not(:has(a)) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .board-group { margin-top: 18px; }
 }
 @media (max-width: 640px) {
