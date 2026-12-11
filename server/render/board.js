@@ -52,7 +52,7 @@ function boardTable(spaces, caption) {
 /** The index's foot, as old forums ended theirs (12-11): who is here now, and the statistics. */
 function boardFoot(stats, online) {
     if (!stats && !online) return '';
-    const here = online ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-online"><i class="ovg-fill" data-ov-icon="people" aria-hidden="true"></i> Who's online</h2>
+    const here = online ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-online"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> Who's online</h2>
     <p>In total there ${online.total === 1 ? 'is' : 'are'} <b>${num(online.total)}</b> ${online.total === 1 ? 'person' : 'people'} on OpenVibe.Community: ${plural(online.members, 'member', 'members')} and ${plural(online.guests, 'guest', 'guests')}.</p>
     ${online.people.length ? `<p class="board-foot-who">${online.people.map((p) => `<a href="https://openvibe.live/@${encodeURIComponent(p.username)}" rel="noopener">${esc(p.name)}</a>`).join(', ')}</p>` : ''}</div>` : '';
     const st = stats ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-stats"><i class="ovg-fill" data-ov-icon="chart" aria-hidden="true"></i> Statistics</h2>
