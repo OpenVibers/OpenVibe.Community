@@ -24,6 +24,9 @@ const checks = [
         emptyState(html, 'No forums yet');
         has(html, 'See what is happening');
         has(html, 'ovk-btn');
+        // UI note #526 (12-11): only someone signed out is asked to sign in.
+        has(html, 'sign in</a> to post and vote');
+        assert.ok(!boardIndexPage({ groups: [], user: { id: 1, username: 'alex' } }).includes('to post and vote'), 'signed in: no sign-in prompt');
     }],
     ['a forum with no topic', () => {
         const html = forumSpacePage({ space, threads: [], page: 1, pages: 1, total: 0, viewer: { can_start: true } });
