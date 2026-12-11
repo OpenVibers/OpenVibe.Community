@@ -155,7 +155,14 @@ function forumSpacePage({ space, threads, page, pages, total, user, categories =
     const chip = (label, h, on) => `<a class="chip${on ? ' active' : ''}" href="${esc(h)}"${on ? ' aria-current="true"' : ''}>${label}</a>`;
     const tags = categories.length ? `<nav class="chips" aria-label="Categories">${chip('All', href({ category: null }), !category)}${categories.map((c) => chip(esc(c.name), href({ category: c.slug }), c.slug === category)).join('')}</nav>` : '';
     const statuses = (space.statuses || []).length ? `<nav class="chips" aria-label="Status">${chip('Any status', href({ status: null }), !status)}${space.statuses.map((st) => chip(esc(f.STATUS_LABELS[st] || st), href({ status: st }), st === status)).join('')}</nav>` : '';
-    const start = viewer.can_start !== false
+    // Boards whose topics begin with a comment on the item itself (forum/service.js refuses a new topic there with
+    // space.item_threads_only): no composer, and the page says where a topic comes from (UI note #527, 12-11: Around
+    // OpenVibe offered New topic and Start the first topic, both of which could only fail).
+    const ITEM_BOARDS = { around: 'a public post in the feed', pictures: 'a picture', videos: 'a video', clips: 'a clip', pastes: 'a paste' };
+    const itemOf = ITEM_BOARDS[space.slug] || null;
+    const start = itemOf
+        ? `<span class="muted small">A topic here starts when someone comments on ${itemOf}.</span>`
+        : viewer.can_start !== false
         ? `<a class="btn btn-primary" href="/forum/${esc(space.slug)}/new"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> ${space.thread_kind === 'request' ? 'New request' : 'New topic'}</a>`
         : '<span class="muted small">Staff add roadmap items; reply to one to discuss it.</span>';
     const pagerHtml = f.pager((n) => href({ page: n }), page, pages, ['Previous', 'Next']);
@@ -172,7 +179,7 @@ ${tags}${statuses}
 <section data-results>
 ${threads.length ? `<table class="board-table topic-table"><caption class="sr-only">Topics in ${esc(space.name)}</caption>
   <thead><tr><th scope="col" class="topic-icon"><span class="sr-only">Kind</span></th><th scope="col">Topic</th><th scope="col" class="num">Replies</th><th scope="col" class="num">Views</th><th scope="col">Last post</th></tr></thead>
-  <tbody>${threads.map((t) => topicRow(t, space)).join('')}</tbody></table>` : filtered ? kit.empty({ icon: 'search', title: 'Nothing here yet', text: 'No topic matches these filters.', action: { href: href({ category: null, status: null }), label: 'See every topic', icon: 'grid' } }) : viewer.can_start !== false ? kit.empty({ icon: 'chat', title: 'No topics yet', text: 'This forum has no topic yet.', action: { href: `/forum/${esc(space.slug)}/new`, label: space.thread_kind === 'request' ? 'Make the first request' : 'Start the first topic', icon: 'plus' } }) : kit.empty({ icon: 'chat', title: 'Nothing here yet', text: 'No topic has been started here yet.', action: { href: '/forum', label: 'See the other forums', icon: 'grid' } })}
+  <tbody>${threads.map((t) => topicRow(t, space)).join('')}</tbody></table>` : filtered ? kit.empty({ icon: 'search', title: 'Nothing here yet', text: 'No topic matches these filters.', action: { href: href({ category: null, status: null }), label: 'See every topic', icon: 'grid' } }) : itemOf ? kit.empty({ icon: 'chat', title: 'No topics yet', text: `A topic here starts the first time someone comments on ${itemOf}; the conversation stays linked to it.`, action: { href: space.slug === 'around' ? '/pulse' : '/', label: space.slug === 'around' ? 'Open the feed' : 'Browse what people shared', icon: 'arrow-right' } }) : viewer.can_start !== false ? kit.empty({ icon: 'chat', title: 'No topics yet', text: 'This forum has no topic yet.', action: { href: `/forum/${esc(space.slug)}/new`, label: space.thread_kind === 'request' ? 'Make the first request' : 'Start the first topic', icon: 'plus' } }) : kit.empty({ icon: 'chat', title: 'Nothing here yet', text: 'No topic has been started here yet.', action: { href: '/forum', label: 'See the other forums', icon: 'grid' } })}
 ${pagerHtml}
 </section>
 ${viewer.can_moderate ? settingsForm(space, groups) + moderatorsBox(space, moderators, { me, error: modError }) : ''}
