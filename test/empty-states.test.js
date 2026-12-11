@@ -33,6 +33,13 @@ const checks = [
         emptyState(html, 'No topics yet');
         has(html, 'Start the first topic');
     }],
+    ['an item board with no topic: no composer, it says where topics come from (UI note #527)', () => {
+        const html = forumSpacePage({ space: { ...space, slug: 'around', name: 'Around OpenVibe' }, threads: [], page: 1, pages: 1, total: 0, viewer: { can_start: true } });
+        emptyState(html, 'No topics yet');
+        has(html, 'comments on a public post in the feed');
+        has(html, 'Open the feed');
+        assert.ok(!html.includes('Start the first topic') && !html.includes('/forum/around/new'), 'no composer that can only fail');
+    }],
     ['a filtered forum with no match', () => {
         const html = forumSpacePage({ space, threads: [], page: 1, pages: 1, total: 0, category: 'other', viewer: { can_start: true } });
         emptyState(html, 'Nothing here yet');
