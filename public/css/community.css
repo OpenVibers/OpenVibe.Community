@@ -359,8 +359,11 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 /* A finger's target (12-09, UI note #392, Codex's 360 px walk: General, Help and Feedback measured 59 x 21, 34 x 21 and
    71 x 21 px by hit test; UI note #433, the recheck: Help and Clips still only 34 and 36 px wide). */
 @media (pointer: coarse) { .board-title { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; } }
-.board-last { width: 15em; font-size: .85rem; }
-.board-last > a, .board-last > .small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 15em; }
+/* The last post's title and who/when wrap in a wider column instead of ending in "…" (UI note #524, 12-11: General's
+   211 px title sat in 168 px, and the author and age line was cut too). Two lines at most for the title. */
+.board-last { width: 18em; font-size: .85rem; }
+.board-last > a { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; max-width: 18em; }
+.board-last > .small { display: block; max-width: 18em; overflow-wrap: anywhere; }
 .board-last .small a { display: inline; }
 .badge-style { font-size: .75rem; vertical-align: middle; }
 .board-children { margin-top: 4px; }
