@@ -39,7 +39,7 @@ const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
 
-function createForumRoutes({ forum, viewers, config }) {
+function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch }) {
     const router = express.Router();
     const withViewer = viewers.middleware({ services: false });
     const form = express.urlencoded({ extended: false, limit: '256kb' });
@@ -90,8 +90,31 @@ function createForumRoutes({ forum, viewers, config }) {
     });
 
     // The board index (vBulletin/SMF style): every space, grouped, with topics, posts and the last post.
+    // 12-11 (the owner: "bringing back that old forum community style from the early 2000s"): the index ends the way those
+    // forums did, with who is here now (Network's count for this site, held 30 s) and the board's statistics.
+    const onlineSeen = { at: 0, body: null };
+    async function whoIsHere() {
+        if (Date.now() - onlineSeen.at < 30000) return onlineSeen.body;
+        let body = null;
+        try {
+            const base = String((config && (config.networkInternalUrl || config.networkUrl)) || 'http://127.0.0.1:4000').replace(/\/+$/, '');
+            const r = await fetchImpl(`${base}/api/frame/online?site=community`, { redirect: 'error', signal: AbortSignal.timeout(2000), headers: { Accept: 'application/json' } });
+            if (r.ok) {
+                const d = await r.json();
+                if (Number.isFinite(Number(d.total))) {
+                    body = { total: Number(d.total), members: Number(d.members) || 0, guests: Number(d.guests) || 0,
+                        people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && p.username).slice(0, 30).map((p) => ({ name: String(p.name || p.username).slice(0, 60), username: String(p.username).slice(0, 40) })) };
+                }
+            }
+        } catch { body = null; }
+        onlineSeen.at = Date.now(); onlineSeen.body = body;
+        return body;
+    }
     router.get('/forum', withViewer, wrap(async (req, res, next) => {
-        try { html(res, boardPages.boardIndexPage({ ...(await forum.listSpaces(req.viewer)), user: req.user, canModerate: forum.isModerator(req.viewer) })); } catch (err) { failPage(req, res, err, next); }
+        try {
+            const [spaces, stats, online] = await Promise.all([forum.listSpaces(req.viewer), forum.indexStats().catch((e) => { console.warn('[forum] index statistics:', e.message); return null; }), whoIsHere()]);
+            html(res, boardPages.boardIndexPage({ ...spaces, user: req.user, canModerate: forum.isModerator(req.viewer), stats, online }));
+        } catch (err) { failPage(req, res, err, next); }
     }));
 
     // Moderators: a new space, either style.

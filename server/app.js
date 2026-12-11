@@ -899,7 +899,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

@@ -1133,6 +1133,22 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             return { ...(await follows.state(space.id, person(v) ? v.subject : null)), signedIn: person(v) };
         },
 
+        /** The board index's statistics (12-11): public boards only, item boards' remote audiences left out. */
+        async indexStats() {
+            const HIDDEN = "('videos', 'clips', 'pictures')";
+            const row = await db.prepare(`SELECT
+                (SELECT COUNT(*) FROM threads t JOIN spaces s ON s.id = t.space_id
+                   WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}) AS topics,
+                (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
+                   WHERE p.deleted_at IS NULL AND t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}) AS posts,
+                (SELECT COUNT(DISTINCT p.author_subject) FROM posts p WHERE p.deleted_at IS NULL AND p.author_subject IS NOT NULL AND p.origin = 'user') AS people`).get();
+            const newest = await db.prepare(`SELECT t.title, t.slug, s.slug AS space FROM threads t JOIN spaces s ON s.id = t.space_id
+                WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}
+                ORDER BY t.created_at DESC, t.id DESC LIMIT 1`).get();
+            return { topics: Number(row.topics) || 0, posts: Number(row.posts) || 0, people: Number(row.people) || 0,
+                newest: newest ? { title: newest.title, url: `/forum/${newest.space}/${newest.slug}` } : null };
+        },
+
         async createThread(v, spaceSlug, body = {}) {
             const space = await spaceFor(v, spaceSlug);
             if (['pictures', 'videos', 'clips', 'pastes', 'around'].includes(space.slug)) fail(403, 'space.item_threads_only', 'Item discussions begin with a comment on the item');
