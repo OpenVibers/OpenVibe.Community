@@ -118,6 +118,17 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(-
 .shot.nsfw img { filter: blur(20px); transition: filter .2s; }
 .shot.nsfw:hover img, .shot.nsfw.revealed img { filter: none; }
 .shot figcaption { color: var(--text-secondary); margin-top: 8px; white-space: pre-wrap; }
+/* A caption's addresses (12-12): a pill with the site and the path, the site in the accent; never the running-text underline. */
+.shot figcaption .cap-link {
+    display: inline-flex; align-items: center; gap: 0; max-width: 100%; vertical-align: middle; margin: 2px 0;
+    padding: 3px 10px; border-radius: 999px; text-decoration: none; white-space: nowrap; overflow: hidden;
+    background: color-mix(in srgb, var(--accent) 10%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    transition: background .15s ease, border-color .15s ease;
+}
+.shot figcaption .cap-link:hover, .shot figcaption .cap-link:focus-visible { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); }
+.shot figcaption .cap-link-host { color: var(--accent); font-weight: 700; }
+.shot figcaption .cap-link-path { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.shot figcaption .cap-link > i { margin-left: 6px; width: 14px; height: 14px; color: var(--text-secondary); flex: none; }
 .paste-foot { border-top: 1px solid var(--border); padding-top: 14px; }
 
 /* Syntax colors follow the theme instead of shipping a fixed palette. */
