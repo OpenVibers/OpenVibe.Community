@@ -8,7 +8,7 @@ const path = require('path');
 const { captionHtml } = require('../server/render/pages');
 
 const ov = captionHtml("🔴 Caught live on @alex's stream — https://openvibe.live/@alex");
-assert.match(ov, /^🔴 Caught live on @alex&#39;s stream — <a class="cap-link is-ov" href="https:\/\/openvibe\.live\/@alex"><span class="cap-link-host">openvibe\.live<\/span><span class="cap-link-path">\/@alex<\/span><\/a>$/);
+assert.match(ov, /^🔴 Caught live on @alex&#39;s stream — <a class="cap-link is-ov" href="https:\/\/openvibe\.live\/@alex"><span class="cap-link-host">OpenVibe\.Live<\/span><span class="cap-link-path">\/@alex<\/span><\/a>$/);
 assert.doesNotMatch(ov, /target=/, 'an OpenVibe page opens in place');
 
 const other = captionHtml('see https://www.example.com/a/b?c=1. and <b>x</b>');

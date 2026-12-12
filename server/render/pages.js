@@ -33,10 +33,12 @@ function captionHtml(text) {
         try { u = new URL(m[0]); } catch { out += esc(m[0]); continue; }
         const host = u.hostname.replace(/^www\./, '');
         const ov = /(^|\.)openvibe\.[a-z]{2,}$/i.test(host);
+        // An OpenVibe address reads as the brand (design rule addresses-read-as-the-brand): OpenVibe.Live, not openvibe.live.
+        const shown = ov ? host.replace(/openvibe\.([a-z]+)$/i, (_, t) => `OpenVibe.${t.charAt(0).toUpperCase()}${t.slice(1).toLowerCase()}`) : host;
         const full = (u.pathname === '/' ? '' : u.pathname) + u.search;
         const path = full.length > 40 ? `${full.slice(0, 39)}…` : full;
         const icon = ov ? '' : '<i class="ovg-fill" data-ov-icon="open" aria-hidden="true"></i>';
-        out += `<a class="cap-link${ov ? ' is-ov' : ''}" href="${esc(u.href)}"${ov ? '' : ' target="_blank" rel="noopener nofollow ugc"'}><span class="cap-link-host">${esc(host)}</span>${path ? `<span class="cap-link-path">${esc(path)}</span>` : ''}${icon}</a>`;
+        out += `<a class="cap-link${ov ? ' is-ov' : ''}" href="${esc(u.href)}"${ov ? '' : ' target="_blank" rel="noopener nofollow ugc"'}><span class="cap-link-host">${esc(shown)}</span>${path ? `<span class="cap-link-path">${esc(path)}</span>` : ''}${icon}</a>`;
     }
     return out + esc(s.slice(last));
 }
