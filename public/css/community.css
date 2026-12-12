@@ -41,7 +41,9 @@ img { max-width: 100%; height: auto; }
 .btn-danger { border-color: var(--danger); color: var(--danger-text, var(--danger)); }
 .btn-danger:hover { background: var(--danger); color: #fff; }
 .btn-sm { padding: 6px 11px; font-size: .85rem; border-radius: 7px; }
-.btn[disabled] { opacity: .6; cursor: wait; }
+/* Not now (an empty draft) or working (posting): the words still read (UI note #271, the owner: at .6 an empty draft's
+   Post thread read 3.9:1 in dark; .75 keeps 4.5:1 or better). */
+.btn[disabled] { opacity: .75; cursor: not-allowed; }
 
 
 /* Home: the showcase kit (openvibe-shared/showcase.css) draws the hero, features, code and closing call; this is the terminal sample beside the hero. */
