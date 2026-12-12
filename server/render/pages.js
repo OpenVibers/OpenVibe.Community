@@ -15,6 +15,31 @@ const kit = require('openvibe-shared/kit');
 const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = require('./highlight');
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
+
+/**
+ * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
+ * https://openvibe.live/@alex" read as plain text; "format link, custom styling"). An OpenVibe address is a pill with
+ * the site and the path; another site's opens in a new tab with its host and path. Everything else stays escaped text.
+ */
+function captionHtml(text) {
+    const s = String(text || '');
+    const re = /\bhttps?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/g;
+    let out = '';
+    let last = 0;
+    for (const m of s.matchAll(re)) {
+        out += esc(s.slice(last, m.index));
+        last = m.index + m[0].length;
+        let u;
+        try { u = new URL(m[0]); } catch { out += esc(m[0]); continue; }
+        const host = u.hostname.replace(/^www\./, '');
+        const ov = /(^|\.)openvibe\.[a-z]{2,}$/i.test(host);
+        const full = (u.pathname === '/' ? '' : u.pathname) + u.search;
+        const path = full.length > 40 ? `${full.slice(0, 39)}…` : full;
+        const icon = ov ? '' : '<i class="ovg-fill" data-ov-icon="external-link" aria-hidden="true"></i>';
+        out += `<a class="cap-link${ov ? ' is-ov' : ''}" href="${esc(u.href)}"${ov ? '' : ' target="_blank" rel="noopener nofollow ugc"'}><span class="cap-link-host">${esc(host)}</span>${path ? `<span class="cap-link-path">${esc(path)}</span>` : ''}${icon}</a>`;
+    }
+    return out + esc(s.slice(last));
+}
 const pastePathSlug = (p) => (p && (p.canonical_slug || canonicalSlug(p))) || '';
 
 // Languages read as prose: their lines wrap by default (the Wrap button still toggles), so a phone shows the whole text.
@@ -503,7 +528,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     } else if (isShot) {
         bodyBlock = `<figure class="shot${p.is_nsfw ? ' nsfw' : ''}">
     <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(title)}"></a>
-    ${p.content ? `<figcaption>${esc(p.content)}</figcaption>` : ''}
+    ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
   </figure>${morePictures.map((x) => `<figure class="shot">
     <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt || title)}" loading="lazy"></a>
   </figure>`).join('')}`;
@@ -833,4 +858,5 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
     return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', body });
 }
 
-module.exports = { homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName };
+module.exports = {
+    captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName };
