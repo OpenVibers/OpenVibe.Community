@@ -332,6 +332,8 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 
 /* Errors + footer host */
 .error { text-align: center; padding: 60px 0; }
+/* 12-12 (ui-note #619: "Page not found and the line under it are 176px out of line"): the lede's 46rem box is centred too. */
+.error .lede { margin-left: auto; margin-right: auto; }
 .error .btn { margin: 4px; }
 .ov-footer { margin-top: 24px; }
 
