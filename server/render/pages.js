@@ -262,7 +262,7 @@ function roadmapShelf(items) {
     if (!items || !items.length) return '';
     const mark = (st) => `<span class="cm-mark cm-mark--${esc(STATUS_TONE[st] || 'plain')}" aria-hidden="true">${kit.icon(STATUS_ICON[st] || 'flag')}</span>`;
     return `<section class="cm-sec" id="roadmap" aria-labelledby="h-roadmap">${shelfHead('h-roadmap', 'On the roadmap', { href: '/forum/roadmap', label: 'The whole roadmap' })}
-${kit.list(items.slice(0, 5).map((t) => kit.row({ href: `/forum/roadmap/${t.slug}`, mark: mark(t.status), title: t.title, sub: STATUS_WORDS[t.status] || 'Open', meta: whenOf(t.last_activity_at).text, metaIso: whenOf(t.last_activity_at).iso })))}</section>`;
+${kit.list(items.slice(0, 5).map((t) => kit.row({ href: `/forum/roadmap/${t.slug}`, mark: mark(t.status), title: t.title, sub: t.latest && t.latest.text ? `${STATUS_WORDS[t.status] || 'Open'} · Latest: ${ld.clean(t.latest.text, 90)}` : (STATUS_WORDS[t.status] || 'Open'), meta: whenOf((t.latest && t.latest.at) || t.last_activity_at).text, metaIso: whenOf((t.latest && t.latest.at) || t.last_activity_at).iso })))}</section>`;
 }
 
 /**
