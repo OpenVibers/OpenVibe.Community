@@ -520,6 +520,18 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 opts.ownerSubject = subject;
                 if (truthy(q.include_unlisted) && (v.subject === subject || isStaff(v))) opts.includeHidden = true;
             }
+            // ?stream_id= (12-12, Live's delete sheet: "what came from this video"): the pastes made during one Live
+            // stream (their stream_ref, as Live and its AI write it). With mine=1, the acting person's own, their unlisted
+            // and private ones too; without it, public ones only, as any list.
+            if (q.stream_id != null && q.stream_id !== '') {
+                if (!/^\d{1,18}$/.test(String(q.stream_id))) fail(400, 'stream_id must be a Live stream id');
+                opts.streamRef = JSON.stringify({ service: 'live', type: 'stream', id: String(q.stream_id) });
+                if (truthy(q.mine)) {
+                    if (!v.subject) fail(401, 'mine=1 lists your own pastes: sign in');
+                    opts.ownerSubject = v.subject;
+                    opts.includeHidden = true;
+                }
+            }
             const { rows, total } = await store.listPastes(db, opts);
             return { pastes: await shapeMany(rows, v, { preview: true }), total, limit, offset };
         },

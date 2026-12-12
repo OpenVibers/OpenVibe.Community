@@ -302,6 +302,8 @@ async function listPastes(db, opts = {}) {
     // outnumbered them three to one (2026-10-22: 890 AI, 307 by people).
     else if (opts.origin === 'people') where.push("origin <> 'ai'");
     if (opts.ownerSubject !== undefined) { where.push('owner_subject = ?'); params.push(opts.ownerSubject); }
+    // One Live stream's pastes (service.list ?stream_id=): stream_ref as written, JSON with a fixed key order.
+    if (opts.streamRef) { where.push('stream_ref = ?'); params.push(opts.streamRef); }
     if (opts.type === 'paste' || opts.type === 'screenshot') { where.push('type = ?'); params.push(opts.type); }
     if (opts.search) {
         const q = `%${likeEscape(opts.search)}%`;

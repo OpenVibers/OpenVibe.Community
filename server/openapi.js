@@ -77,7 +77,9 @@ route('get', '/api/pastes', {
         query('type', { type: 'string', enum: ['paste', 'screenshot'] }), query('sort', str({ description: 'newest (default) or oldest' })),
         query('origin', str({ description: 'user, ai or system' })), query('search', str({ maxLength: 200 })), query('since', str(), 'Only pastes after this time'),
         query('pinned_first', { type: 'string', description: '0 or false keeps pinned pastes in place' }),
-        query('needs_ai', { type: 'string', description: 'Services holding community.paste.moderate only: pastes with no AI pass yet' })],
+        query('needs_ai', { type: 'string', description: 'Services holding community.paste.moderate only: pastes with no AI pass yet' }),
+        query('stream_id', { type: 'string', pattern: '^[0-9]{1,18}$', description: 'Pastes made during one OpenVibe.Live stream' }),
+        query('mine', { type: 'string', description: 'With stream_id, 1: your own pastes from that stream, unlisted and private too (needs a person)' })],
     responses: { 200: json('A page of pastes', { type: 'object', properties: { pastes: arrayOf(ref('Paste')), total: { type: 'integer' } } }), ...errors([400, 403, 429]) },
 });
 route('get', '/api/pastes/duplicates', {
