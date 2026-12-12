@@ -95,6 +95,9 @@ const PAGE_CACHE = cache.htmlHeaders({ private: true });
 
 async function createApp(opts = {}) {
     const app = express();
+    // The roadmap's latest steps read the Network's changelog (server/forum/roadmap-activity.js); tests pass their own
+    // fetch, or none (no outside call).
+    const roadmapFetch = opts.roadmapFetch || (process.env.NODE_ENV === 'test' ? null : globalThis.fetch);
     app.disable('x-powered-by');
     app.set('trust proxy', config.trustProxy);
     // What this server runs (ADR-016); the shared navbar's release-watch polls it.
@@ -519,9 +522,13 @@ async function createApp(opts = {}) {
         const quiet = (p, fallback) => Promise.resolve().then(() => p).catch(() => fallback);
         const [spaces, roadmap, roadmapCounts, activity, counts] = await Promise.all([
             quiet(require('./forum/store').listSpaces(db, ['public']), []),
-            quiet(db.prepare(`SELECT t.title, t.slug, t.status, t.last_activity_at FROM threads t JOIN spaces s ON s.id = t.space_id
+            // The items with what last shipped for each (server/forum/roadmap-activity.js): being built first, then planned,
+            // then done (a finished item fills a short list).
+            quiet(db.prepare(`SELECT t.title, t.slug, t.status, t.last_activity_at, t.external_key FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE s.slug = 'roadmap' AND s.visibility = 'public' AND t.deleted_at IS NULL AND t.members_only_owner IS NULL
-                ORDER BY (t.status = 'in_progress') DESC, t.last_activity_at DESC, t.id DESC LIMIT 5`).all(), []),
+                ORDER BY (t.status = 'in_progress') DESC, (t.status = 'planned') DESC, t.last_activity_at DESC, t.id DESC LIMIT 16`).all()
+                .then((rows) => require('./forum/roadmap-activity').withActivity(rows, { base: config.networkInternalUrl, fetchImpl: roadmapFetch }))
+                .then((rows) => rows.slice(0, 5)), []),
             quiet(db.prepare(`SELECT t.status, COUNT(*) AS n FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE s.slug = 'roadmap' AND t.deleted_at IS NULL GROUP BY t.status`).all(), []),
             quiet(feedProxy.read('/api/v1/feed/wall', { limit: '16' }, null).then((out) => {
