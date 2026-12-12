@@ -12,7 +12,7 @@ assert.match(ov, /^🔴 Caught live on @alex&#39;s stream — <a class="cap-link
 assert.doesNotMatch(ov, /target=/, 'an OpenVibe page opens in place');
 
 const other = captionHtml('see https://www.example.com/a/b?c=1. and <b>x</b>');
-assert.match(other, /<a class="cap-link" href="https:\/\/www\.example\.com\/a\/b\?c=1" target="_blank" rel="noopener nofollow ugc"><span class="cap-link-host">example\.com<\/span><span class="cap-link-path">\/a\/b\?c=1<\/span><i class="ovg-fill" data-ov-icon="external-link"/);
+assert.match(other, /<a class="cap-link" href="https:\/\/www\.example\.com\/a\/b\?c=1" target="_blank" rel="noopener nofollow ugc"><span class="cap-link-host">example\.com<\/span><span class="cap-link-path">\/a\/b\?c=1<\/span><i class="ovg-fill" data-ov-icon="open"/);
 assert.match(other, /<\/a>\. and &lt;b&gt;x&lt;\/b&gt;$/, 'the full stop stays outside; markup stays text');
 
 assert.strictEqual(captionHtml('javascript:alert(1) https://"onmouseover=1'), 'javascript:alert(1) https://&quot;onmouseover=1', 'no link from a quote or another scheme');

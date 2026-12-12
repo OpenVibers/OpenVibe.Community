@@ -35,7 +35,7 @@ function captionHtml(text) {
         const ov = /(^|\.)openvibe\.[a-z]{2,}$/i.test(host);
         const full = (u.pathname === '/' ? '' : u.pathname) + u.search;
         const path = full.length > 40 ? `${full.slice(0, 39)}…` : full;
-        const icon = ov ? '' : '<i class="ovg-fill" data-ov-icon="external-link" aria-hidden="true"></i>';
+        const icon = ov ? '' : '<i class="ovg-fill" data-ov-icon="open" aria-hidden="true"></i>';
         out += `<a class="cap-link${ov ? ' is-ov' : ''}" href="${esc(u.href)}"${ov ? '' : ' target="_blank" rel="noopener nofollow ugc"'}><span class="cap-link-host">${esc(host)}</span>${path ? `<span class="cap-link-path">${esc(path)}</span>` : ''}${icon}</a>`;
     }
     return out + esc(s.slice(last));
