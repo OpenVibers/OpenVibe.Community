@@ -708,7 +708,9 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 .post-menu .post-mod { display: grid; gap: 6px; margin: 4px 0 0; padding: 6px; border-top: 1px solid var(--border); }
 .post-menu .post-mod .mod-rule, .post-menu .post-mod .mod-reason { width: 100%; box-sizing: border-box; }
 @media (hover: hover) and (pointer: fine) { .post .post-menu > .tool-btn { opacity: .35; transition: opacity .15s; } .post:hover .post-menu > .tool-btn, .post-menu[open] > .tool-btn, .post-menu > .tool-btn:focus-visible { opacity: 1; } }
-@media (max-width: 640px) { .tool-word { display: none; } .tool-btn { padding: 0; width: 40px; } .menu-pop { position: fixed; left: 12px !important; right: 12px !important; top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); max-width: none; } }
+@media (max-width: 640px) { .tool-word { display: none; } .tool-btn { padding: 0; width: 40px; } .menu-pop { position: fixed; left: 12px !important; right: 12px !important; top: auto; bottom: calc(12px + max(var(--ovb-dock, var(--ovnav-appbar-h, 0px)), env(safe-area-inset-bottom, 0px))); max-width: none; } }
+/* 12-12 (Codex's newcomer walk): on a phone the menus (Delete thread's confirmation among them) sat at the screen's foot,
+   under Shared's app bar; they rise above it (--ovb-dock: the bar and a small player above it, measured by bottom.js). */
 .reply-form .field > span:not(.sr-only) { display: none; }
 
 /* 11-14 (the owner, on /forum with a phone: "this shit is a waste of space … more compact, especially on mobile"): a page
