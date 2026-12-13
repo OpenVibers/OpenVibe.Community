@@ -454,9 +454,19 @@
         var common = { title: el.title.value, visibility: el.visibility.value, burn_after_read: el.burn_after_read.checked, is_nsfw: el.is_nsfw.checked };
         if (mode === 'image') {
           if (!shotFile) { btn.disabled = false; sayShot('Choose an image first.', true); return; }
-          if (shotChecking) { btn.disabled = false; sayShot('Checking whether you already uploaded this image.'); return; }
-          if (shotDuplicate && !shotKeepBoth) { btn.disabled = false; sayShot('Choose Open it, Use that one, or Upload again in the file row.', true); return; }
+          // UI note #649 (Codex, 12-12: Create left the form in place with nothing said where they looked): a check still
+          // running never holds Create back (the server checks uploads too), and a duplicate says so by the button as well
+          // as in its row, which comes into view.
+          if (shotDuplicate && !shotKeepBoth) {
+            btn.disabled = false;
+            var dupMsg = 'You already uploaded this image: choose Open it, Use that one, or Upload again above.';
+            sayShot(dupMsg, true); status.className = 'form-status error'; status.textContent = dupMsg;
+            var dupRow = shotRoot && shotRoot.querySelector('.ov-upload__duplicate-actions');
+            if (dupRow) { dupRow.scrollIntoView({ block: 'center', behavior: 'smooth' }); var first = dupRow.querySelector('a, button'); if (first) first.focus({ preventScroll: true }); }
+            return;
+          }
           sayShot('Uploading your image…');
+          status.className = 'form-status'; status.textContent = 'Uploading your image…';
           if (shotProgress) shotProgress.hidden = false;
           if (shotMeter) shotMeter.update({ state: 'sending', done: 0, total: shotFile.size });
           var fd = new FormData();
