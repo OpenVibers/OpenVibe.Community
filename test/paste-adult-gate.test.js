@@ -16,4 +16,9 @@ assert.doesNotMatch(plain, /data-ov-labels="18\+"/, 'an ordinary paste has no ga
 assert.match(plain, /id="paste-content"/);
 const locked = html({ ...base, is_nsfw: 1, locked: 1 });
 assert.doesNotMatch(locked, /paste-adult/, 'a locked paste keeps its own card');
+// 12-13 (Codex's note #682): the gate said 18+ but the title still said NSFW. The page calls it 18+ everywhere.
+assert.match(adult, /<h1 itemprop="headline"><span class="badge badge-nsfw">18\+<\/span> A note<\/h1>/, 'the title says 18+');
+assert.doesNotMatch(adult, />NSFW</, 'never NSFW on the page');
+const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'render', 'pages.js'), 'utf8');
+assert.ok(src.includes("badge: p.is_nsfw ? '18+'") && src.includes("title: 'Mark as 18+'"), 'the card badge and the new-paste switch say 18+ too');
 console.log('paste-adult-gate: an 18+ paste behind the shared gate, its author excepted; ordinary and locked pastes as before');
