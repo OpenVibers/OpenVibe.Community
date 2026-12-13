@@ -151,7 +151,7 @@ function pasteCard(p, { eager = false } = {}) {
         : isShot
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
             : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 220))}${String(p.content || '').length > 220 ? '…' : ''}</pre>`;
-    const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">NSFW</span> ' : ''}`;
+    const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
     return `<article class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}">
   <a class="card-link" href="/p/${esc(pastePathSlug(p))}">
     ${preview}
@@ -215,8 +215,8 @@ function homeStats(c = {}) {
 }
 
 /**
- * A paste as the kit's card: its picture when it is a screenshot (never an NSFW one: that card shows the paste icon and
- * says NSFW), else its first lines in the media (kit.card preview; the lists carry 300 characters) with its language in
+ * A paste as the kit's card: its picture when it is a screenshot (never an 18+ one: that card shows the paste icon and
+ * says 18+), else its first lines in the media (kit.card preview; the lists carry 300 characters) with its language in
  * the corner; who, views and when under the title.
  */
 function pasteKitCard(p, { eager = false } = {}) {
@@ -224,7 +224,7 @@ function pasteKitCard(p, { eager = false } = {}) {
     const image = isShot && !p.is_nsfw ? screenshotVariant(p, 640) : '';
     const card = kit.card({
         href: `/p/${pastePathSlug(p)}`, title: p.title || 'Untitled', type: 'post', ratio: '16/9', image: image || '',
-        badge: p.is_nsfw ? 'NSFW' : p.origin === 'ai' ? 'AI' : p.pinned ? 'Pinned' : '',
+        badge: p.is_nsfw ? '18+' : p.origin === 'ai' ? 'AI' : p.pinned ? 'Pinned' : '',
         corner: isShot ? '' : languageLabel(p.language || 'text'),
         preview: !isShot && !p.is_nsfw ? `${String(p.content || '')}${p.more_like_it ? `\n and ${p.more_like_it} more like it` : ''}` : '',
         who: authorName(p), avatar: avatarUrl(p, 68) || '',
@@ -575,7 +575,7 @@ ${offer}
 <article class="paste" itemscope itemtype="https://schema.org/${isShot ? 'ImageObject' : 'Article'}">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <a href="/pastes">Pastes</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <span aria-current="page">${esc(ld.clean(title, 60))}</span></nav>
   <header class="paste-head">
-    <h1 itemprop="headline">${p.is_nsfw ? '<span class="badge badge-nsfw">NSFW</span> ' : ''}${esc(title)}</h1>
+    <h1 itemprop="headline">${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}${esc(title)}</h1>
     <p class="paste-meta">
       ${authorHtml(p)}
       ${locked ? '' : `<span class="sep">·</span>${langBadge(p)}`}
@@ -774,7 +774,7 @@ ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
   <section class="ovk-section pf-options" aria-labelledby="pf-options-h">
     <h2 id="pf-options-h">Options</h2>
     ${kit.switchRow({ name: 'burn_after_read', icon: 'flame', title: 'Burn after reading', line: 'Gone once it is opened', checked: !!v.burn_after_read })}
-    ${kit.switchRow({ name: 'is_nsfw', icon: 'eye-off', title: 'Mark as NSFW', line: 'Blurred until it is opened', checked: !!v.is_nsfw })}
+    ${kit.switchRow({ name: 'is_nsfw', icon: 'eye-off', title: 'Mark as 18+', line: 'Adults only: hidden until a person says they are 18 or older', checked: !!v.is_nsfw })}
     ${lock}
   </section>
   <div class="pf-actions">
