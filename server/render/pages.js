@@ -601,6 +601,7 @@ ${!locked && related && related.length ? `<section class="section" id="related">
   <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}">Browse <i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
   ${cardGrid(related, { title: 'No related pastes yet', text: 'Related pastes appear here when this one is linked with others.' })}
 </section>` : ''}
+${!locked && p.visibility === 'public' && p.title ? `<section class="section cm-related" data-ov-related data-q="${esc(p.title)}" data-site="openvibe.community" data-limit="6"></section>` : ''}
 <script src="${ovServe.url('ov-share.js')}" defer></script>${locked ? `
 <script>window.OpenVibeLockerConfig = { network: ${JSON.stringify(config.networkUrl)} };</script>
 <script src="${ovServe.url('ov-locker.js')}" defer></script>
