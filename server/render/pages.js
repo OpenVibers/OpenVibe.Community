@@ -520,6 +520,9 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const ext = extensionFor(p.language);
     const isDoc = !!hl && hl.language === 'markdown';
 
+    // 12-13 (Codex's note #652): an 18+ paste shows nothing of itself until the reader confirms once that they are 18 or
+    // older (Shared's 18+ gate, ov-labels.js + ov-gate.js, 4.418.0; the answer counts on every site). Its author sees it.
+    const adultGate = p.is_nsfw && !locked ? ` data-ov-labels="18+" data-ov-labels-opened${p.owner_subject && /^[A-Za-z0-9_-]{1,80}$/.test(String(p.owner_subject)) ? ` data-ov-labels-owner="${esc(p.owner_subject)}"` : ''}` : '';
     let bodyBlock;
     if (locked) {
         // The card ov-locker.js draws: a link lock opens with the key after #, a password with its password, a people
@@ -583,11 +586,11 @@ ${offer}
       ${share && share.audience && share.audience !== 'public' ? `<span class="sep">·</span><span class="badge badge-vis"><i class="ovg-fill" data-ov-icon="${share.audience === 'private' ? 'lock' : share.audience === 'people' ? 'members' : 'eye-off'}" aria-hidden="true"></i> ${esc(share.audience === 'link' ? 'anyone with the link' : share.audience === 'people' ? 'specific people' : 'only me')}</span>` : ''}
       ${p.burn_after_read ? `<span class="sep">·</span><span class="badge badge-burn"><i class="ovg-fill" data-ov-icon="fire" aria-hidden="true"></i> burns after reading</span>` : ''}
     </p>
-    ${p.ai_summary ? `<p class="summary" itemprop="description"><i class="ovg-fill" data-ov-icon="wand" aria-hidden="true"></i> ${esc(p.ai_summary)}</p>` : ''}
+    ${p.ai_summary ? `<p class="summary" itemprop="description"${adultGate}><i class="ovg-fill" data-ov-icon="wand" aria-hidden="true"></i> ${esc(p.ai_summary)}</p>` : ''}
     ${fromPost ? `<p class="paste-meta"><a href="${esc(fromPost.url)}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Posted in the forum</a></p>` : ''}
     ${actions}
   </header>
-  ${bodyBlock}
+  ${adultGate ? `<div class="paste-adult"${adultGate}>${bodyBlock}</div>` : bodyBlock}
   ${locked ? `<p class="locked-file muted small"><a href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.ovlk"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> Download the locked file (.ovlk)</a> — it opens only with its key, in the Locker.</p>` : ''}
   <footer class="paste-foot">
     <p class="muted small">Stored by <a href="${esc(config.mediaUrl)}" rel="noopener">OpenVibe.Media</a>, account by <a href="${NETWORK_URL}" rel="noopener">OpenVibe.Network</a>. Something wrong with this paste? <a href="${esc(config.liveUrl)}/dmca">Report it</a>.</p>
