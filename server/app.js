@@ -682,12 +682,7 @@ async function createApp(opts = {}) {
                     const signInUrl = `/auth/login?next=${encodeURIComponent(`/p/${slug}`)}`;
                     return { status: 404, body: pages.gatePage({ slug, signedInAs: user && user.username ? user.username : null, signInUrl }) };
                 }
-                // The newest people's pastes as somewhere to go instead (12-13); none when the list cannot be read.
-                const more = await catalog.latest(3, { from: 'people' }).then((r) => (Array.isArray(r) ? r : (r && r.pastes) || [])
-                    .filter((x) => x && x.slug && x.title).slice(0, 3)
-                    .map((x) => ({ href: `/p/${encodeURIComponent(x.slug)}`, title: String(x.title), meta: pages.timeAgo(x.created_at || x.createdAt) || '' })))
-                    .catch(() => []);
-                return { status: 404, body: pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.', more }) };
+                return { status: 404, body: pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }) };
             }
             if (err.status === 410) return { status: 410, body: pages.errorPage({ status: 410, title: 'This paste has burned', message: 'It was set to burn after reading, and it has been read.' }) };
             throw err;
