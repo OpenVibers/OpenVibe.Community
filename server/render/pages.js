@@ -853,15 +853,23 @@ window.addEventListener('DOMContentLoaded', function () {
     });
 }
 
-function errorPage({ status = 500, title = 'Something went wrong', message = '', links = true }) {
-    const body = `
-<section class="error">
-  <p class="eyebrow">${status}</p>
-  <h1>${esc(title)}</h1>
-  ${message ? `<p class="lede">${esc(message)}</p>` : ''}
-  ${links ? `<p><a class="btn" href="/">Home</a> <a class="btn" href="/pastes">Browse pastes</a> <a class="btn btn-primary" href="/new">New paste</a></p>` : ''}
-</section>`;
-    return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', body });
+/**
+ * A page that is not here, or went wrong: the shared kit.gone (12-13, the owner, of "Paste not found" on a phone: "the button
+ * styles are lame, need icons, and the overall layout and design for these kinda pages needs overhaul"). Its icon says
+ * what happened (a broken link, a burned paste, a locked one, a fault), every way on has its icon, a search of the
+ * pastes, the newest pastes when the caller has them, and a quiet report link.
+ */
+function errorPage({ status = 500, title = 'Something went wrong', message = '', links = true, more = null }) {
+    const code = Number(status) || 500;
+    const icon = code === 410 ? 'clock' : (code === 401 || code === 403) ? 'lock' : code >= 500 ? 'alert' : 'link-off';
+    const body = kit.gone({
+        status: code, title, text: message, icon,
+        actions: links ? [{ href: '/new', label: 'New paste', icon: 'plus' }, { href: '/pastes', label: 'Browse pastes', icon: 'list' }, { href: '/', label: 'Home', icon: 'home' }] : [],
+        search: links ? { action: '/pastes', name: 'q', placeholder: 'Search pastes', label: 'Search pastes' } : null,
+        more: Array.isArray(more) && more.length ? { title: 'New on Community', items: more } : null,
+        report: { href: 'https://openvibe.help/tickets/new?site=openvibe.community', label: 'Report a broken link' },
+    });
+    return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
 }
 
 module.exports = {
