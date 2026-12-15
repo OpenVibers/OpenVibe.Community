@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const events = require('../events');
 const store = require('./store');
 const { canonicalSlug, publicIdOfRef } = require('./url');
+const { pasteIndexable } = require('./indexable');
 const spam = require('./spam');
 const commentStore = require('../comments/store');
 const { discussionModerator } = require('../identity/capabilities');
@@ -93,11 +94,16 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
     const L = { ...DEFAULT_LIMITS, ...limits };
     // Pulse (server/pulse) hears about public pastes written by people; a Pulse problem never fails a paste write.
     const tell = async (fn) => { if (!pulse) return; try { await fn(pulse); } catch (err) { console.warn('[Pastes] pulse:', err.message); } };
-    // IndexNow (openvibe-shared/indexnow): a paste page is noindex (SEO-29: link-shared content, not
-    // search-found content), so there is nothing to announce. Pinging a URL the page tells engines not to
-    // index is two contradictory signals (URL findings 2026-11-07, finding 4), so paste changes never ping.
-    const pingIndexNow = () => {};
     const site = String(config.baseUrl || '').replace(/\/$/, '');
+    // IndexNow (openvibe-shared/indexnow): a public paste a person wrote is indexed (12-15, ./indexable.js), so a change
+    // to one is announced, and so is one that stops being indexable (made private, unlisted, 18+…), so engines read
+    // its noindex sooner. A paste that never was indexable is never announced.
+    const pingIndexNow = (...versions) => {
+        if (!indexnow || !indexnow.enabled || !site) return;
+        const urls = new Set();
+        for (const x of versions) if (x && pasteIndexable(x)) urls.add(`${site}/p/${canonicalSlug(x)}`);
+        if (urls.size) indexnow.pingSoon([...urls]);
+    };
     const visitorSecret = process.env.VIEW_HASH_SECRET
         || crypto.createHash('sha256').update(`community-views:${(config.oauth && config.oauth.clientSecret) || crypto.randomBytes(16).toString('hex')}`).digest('hex');
 

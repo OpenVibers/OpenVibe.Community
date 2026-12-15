@@ -3,7 +3,7 @@
  * The public paste address (URL decisions 2026-11-07): /p/<title-slug>-<public id>. The id is the
  * address, the title slug decoration: the id alone and every old adjective-noun-number slug 301 to the
  * one canonical form, a retitle moves it, and a secret paste keeps its secret slug (its id is not a
- * second key). The page stays noindex and is never in the sitemap or IndexNow.
+ * second key). A public paste a person wrote is indexed and in the sitemap (12-15); others are not.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
@@ -41,12 +41,12 @@ const { boot, check, done } = require('./helpers/app');
             assert.deepStrictEqual([old.status, old.headers.get('location')], [301, `/p/${p.canonical_slug}?from=old`]);
         });
 
-        await check('the page, its Markdown twin and JSON-LD name one canonical; the page stays noindex', async () => {
+        await check('the page, its Markdown twin and JSON-LD name one canonical; a public paste is indexable', async () => {
             const p = (await create({ title: 'Canonical paste', content: 'body' })).json().paste;
             const page = await t.get(`/p/${p.canonical_slug}`);
             assert.strictEqual(page.status, 200);
             assert.ok(page.text.includes(`<link rel="canonical" href="https://openvibe.community/p/${p.canonical_slug}">`), 'canonical');
-            assert.ok(page.text.includes('<meta name="robots" content="noindex">'), 'pastes stay noindex');
+            assert.ok(/<meta name="robots" content="index,follow/.test(page.text), 'a public paste is indexable (12-15)');
             assert.ok(page.text.includes(`"url":"https://openvibe.community/p/${p.canonical_slug}"`), 'JSON-LD URL');
             assert.ok(page.text.includes(`href="/p/${p.canonical_slug}/raw"`), 'Raw points at the canonical address');
             const twin = await t.get(`/p/${p.canonical_slug}.md`);
@@ -98,10 +98,13 @@ const { boot, check, done } = require('./helpers/app');
             assert.strictEqual(row.public_id, canonical.split('-').pop(), 'stored once, not reminted');
         });
 
-        await check('the sitemap lists no paste pages (noindex content is never advertised)', async () => {
-            const map = await t.get('/sitemap.xml');
+        await check('the sitemap lists public pastes by their canonical address, never an old one (12-15)', async () => {
+            const p = (await create({ title: 'Sitemap paste', content: 'body' })).json().paste;
+            const map = await t.get('/sitemap.xml?fresh=1');
             assert.strictEqual(map.status, 200);
-            assert.ok(!/\/p\//.test(map.text), 'no /p/ row');
+            const rows = [...map.text.matchAll(/<loc>https:\/\/openvibe\.community\/p\/([^<]+)<\/loc>/g)].map((m) => m[1]);
+            assert.ok(rows.length >= 1, 'public pastes are listed');
+            assert.ok(rows.every((slug) => slug !== p.slug || slug === p.canonical_slug), 'by the canonical address');
         });
     } finally {
         await t.close();

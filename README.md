@@ -680,10 +680,12 @@ Discovery is written by `openvibe-shared/seo`; Community only supplies the data
 (an `ai-summary` meta and a `WebPage` JSON-LD), with `article:*` times on pastes. JSON-LD:
 `WebSite` on the home page, `Article`/`ImageObject` with author and `datePublished` on paste
 pages, `DiscussionForumPosting` on threads, `BreadcrumbList` everywhere.
-Every paste page is `noindex` (link-shared content, SEO-29), so no paste is in the sitemap and
-paste changes never ping IndexNow (a ping for a noindex page is two contradictory signals).
-Unlisted/private pastes, search result pages and members/staff spaces are `noindex` too. The
-sitemap lists home, `/pastes`, `/forum`, `/pulse`, public spaces and their latest threads
+A public paste a person wrote is indexed (12-15, `server/pastes/indexable.js`): its page says
+`index,follow`, the sitemap lists the newest ten thousand by their canonical address, and a change
+pings IndexNow (as does one that stops being indexable, so engines read its noindex sooner).
+Unlisted, people-only, private, locked, 18+ and burn-after-read pastes, profile pictures and the
+AI's moment pastes (Live's moment pages carry those) stay `noindex`, as do search result pages and
+members/staff spaces. The sitemap also lists home, `/pastes`, `/forum`, `/pulse`, public spaces and their latest threads
 (rebuilt at most hourly). `/robots.txt` welcomes search and AI crawlers
 and keeps them out of `/api/`, `/auth/`, `/my`, `/new`, `/forum/*/new` and `?sso=` URLs;
 `/llms.txt` maps the site and `/llms-full.txt` carries the latest public threads and text pastes

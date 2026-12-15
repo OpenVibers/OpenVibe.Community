@@ -11,8 +11,25 @@ const source = require('./pastes/source');
 const { abs } = require('./render/layout');
 const { spacePath, threadPath } = require('./forum/paths');
 const { isoDate, clean } = require('./render/jsonld');
+const { canonicalSlug } = require('./pastes/url');
+const { pasteIndexable } = require('./pastes/indexable');
 
 const SITEMAP_TTL_MS = 60 * 60 * 1000;
+const SITEMAP_PASTES = 10000;   // a sitemap file holds 50,000; the newest ten thousand public pastes are plenty
+
+/** The public pastes people wrote, newest first, as search should know them. Never throws: a store problem lists none. */
+async function indexablePastes() {
+    const out = [];
+    try {
+        for (let offset = 0; offset < SITEMAP_PASTES; offset += 200) {
+            const page = await source.listPastes({ limit: 200, offset });
+            const rows = (page && page.pastes) || [];
+            for (const p of rows) if (pasteIndexable(p)) out.push(p);
+            if (rows.length < 200) break;
+        }
+    } catch (err) { console.warn('[Discovery] public pastes for the sitemap:', err.message); }
+    return out;
+}
 const ROBOTS_DISALLOW = ['/api/', '/auth/', '/my', '/new', '/forum/*/new', '/*?sso='];
 const SUMMARY = 'The discussion side of the OpenVibe network: pastes (text and screenshots), forums with threads, and the Pulse feed of what is happening across the network.';
 const CONTENT_LABELS = 'Pastes made by the OpenVibe AI (moments caught from live streams) carry origin "ai" and are labelled as AI-generated; everything else was written by people.';
@@ -94,8 +111,9 @@ async function buildSitemapRows() {
     add('/pastes', null, 'hourly', '0.8');
     add('/feed', null, 'hourly', '0.8');
     add('/pastes?sort=views', null, 'daily', '0.5');
-    // No /p/:slug rows: a paste is link-shared content and is noindex (SEO-29), so it must not be
-    // in a sitemap. The /pastes browse and search pages above are the surfaces meant for search.
+    // 12-15: every public paste a person wrote (server/pastes/indexable.js), newest first, up to SITEMAP_PASTES. Read
+    // anonymously, so nothing unlisted or private can be listed.
+    for (const p of await indexablePastes()) add(`/p/${p.canonical_slug || canonicalSlug(p)}`, isoDate(p.updated_at || p.created_at), 'weekly', '0.6');
     if (_forum) {
         add('/forum', null, 'hourly', '0.8');
         add('/pulse', null, 'hourly', '0.5');

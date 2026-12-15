@@ -48,11 +48,12 @@ const json = (body) => ({ method: 'POST', headers: { 'content-type': 'applicatio
         assert.deepStrictEqual(pings, []);
     });
 
-    await check('a publish never pings: the paste page is noindex', async () => {
+    await check('a public paste a person wrote pings its page (12-15: it is indexed)', async () => {
         pings.length = 0;
         const r = await t.get('/api/pastes', json({ content: 'a published paste' }));
         assert.strictEqual(r.status, 201, r.text);
-        assert.deepStrictEqual(pings, [], 'IndexNow must not be told about a noindex page');
+        assert.strictEqual(pings.length, 1, `one ping (${JSON.stringify(pings)})`);
+        assert.ok(pings[0].endsWith(r.json().url || `/p/${r.json().paste.canonical_slug}`), pings[0]);
     });
 
     await check('an NSFW paste never pings', async () => {
@@ -66,15 +67,17 @@ const json = (body) => ({ method: 'POST', headers: { 'content-type': 'applicatio
     const alex = t.network.addUser({ network_user_id: 7, username: 'alex', display_name: 'Alex' });
     const svc = (cap) => t.network.signService({ cap });
 
-    await check('publishing or unpublishing a paste never pings either', async () => {
+    await check('publishing pings the page, and so does unlisting it (engines read its noindex sooner)', async () => {
         pings.length = 0;
         const created = await t.get('/api/pastes', { ...json({ content: 'mine' }), headers: { 'content-type': 'application/json', authorization: `Bearer ${svc(['community.paste.create'])}`, 'x-ov-subject': alex.subject_id } });
         assert.strictEqual(created.status, 201, created.text);
         const slug = created.json().paste.canonical_slug;
-        assert.deepStrictEqual(pings, [], 'creation is a noindex page');
+        assert.strictEqual(pings.length, 1, 'a public paste is announced');
+        assert.ok(pings[0].endsWith(`/p/${slug}`), pings[0]);
+        pings.length = 0;
         const updated = await t.get(`/api/pastes/${slug}`, { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${svc(['community.paste.write'])}`, 'x-ov-subject': alex.subject_id }, body: JSON.stringify({ visibility: 'unlisted' }) });
         assert.strictEqual(updated.status, 200, updated.text);
-        assert.deepStrictEqual(pings, [], 'a visibility change on a noindex page pings nobody');
+        assert.ok(pings.length === 1 && pings[0].endsWith(`/p/${slug}`), `unlisting announces the page once more (${JSON.stringify(pings)})`);
     });
 
     await t.close();

@@ -179,7 +179,9 @@ const pastesApiModule = require('../server/pastes/api');
         const llms = (await call('/llms-full.txt')).text;
         assert.ok(!llms.includes('People only paste'));
         const sitemap = (await call('/sitemap.xml')).text;
-        assert.ok(!sitemap.includes(`/p/${pubUrl}`) && !sitemap.includes(`/p/${people.slug}`), 'paste pages are noindex and never in a sitemap');
+        // 12-15: the public paste is in the sitemap (indexed); link-only and people-only ones never are.
+        assert.ok(sitemap.includes(`/p/${pubUrl}<`), 'a public paste is in the sitemap');
+        assert.ok(!sitemap.includes(`/p/${people.slug}`) && !sitemap.includes(`/p/${link.slug}`), 'people and link pastes never are');
         // The agent twin is anonymous: a people paste has none.
         assert.strictEqual((await call(`/p/${people.slug}.md`)).status, 404, 'no Markdown twin of a restricted paste');
         assert.strictEqual((await call(`/p/${pubUrl}.md`)).status, 200);
