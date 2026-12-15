@@ -101,7 +101,7 @@ const { boot, check, done } = require('./helpers/app');
         }
     });
 
-    await check('sitemap.xml lists the pages meant for search and never a link-shared paste (SEO-29)', async () => {
+    await check('sitemap.xml lists the pages meant for search and every public paste a person wrote, never an unlisted or private one (12-15)', async () => {
         const r = await t.get('/sitemap.xml');
         assert.strictEqual(r.status, 200);
         assert.ok(r.headers.get('content-type').includes('xml'));
@@ -109,19 +109,27 @@ const { boot, check, done } = require('./helpers/app');
         assert.ok(r.text.includes('<loc>https://openvibe.community/</loc>'));
         assert.ok(r.text.includes('<loc>https://openvibe.community/pastes</loc>'));
         assert.ok(r.text.includes('<loc>https://openvibe.community/feed</loc>'));
-        for (const slug of ['amber-fox-42', 'fair-moon-23', 'dark-owl-55', 'grim-vale-61']) {
-            assert.ok(!r.text.includes(`/p/${slug}`), `${slug} must not be in a sitemap`);
+        for (const slug of [amber, shot]) assert.ok(r.text.includes(`<loc>https://openvibe.community/p/${slug}</loc>`), `public ${slug} is in the sitemap`);
+        for (const slug of ['dark-owl-55', 'grim-vale-61', await canon('dark-owl-55'), await canon('grim-vale-61')]) {
+            assert.ok(!r.text.includes(`/p/${slug}<`), `${slug} (unlisted or private) must not be in a sitemap`);
         }
         assert.strictEqual(r.headers.get('cache-control'), cache.htmlHeaders({ maxAge: 3600 }));
     });
 
     await check('a noindex page says so in the meta tag and in X-Robots-Tag; an indexable page sends no such header', async () => {
-        for (const path of [`/p/${amber}`, `/p/${shot}`, '/c/cth_0000000000000000000000', '/nope-not-a-page']) {
+        const unlisted = await canon('dark-owl-55');
+        for (const path of [`/p/${unlisted}`, '/c/cth_0000000000000000000000', '/nope-not-a-page']) {
             const r = await t.get(path);
             assert.ok(r.headers.get('x-robots-tag') && /(?:^|,)\s*noindex/.test(r.headers.get('x-robots-tag')),
                 `${path}: X-Robots-Tag (got ${r.headers.get('x-robots-tag')})`);
         }
-        assert.strictEqual((await t.get(`/p/${amber}`)).headers.get('x-robots-tag'), 'noindex');
+        assert.strictEqual((await t.get(`/p/${unlisted}`)).headers.get('x-robots-tag'), 'noindex');
+        // 12-15: a public paste a person wrote, text or picture, is indexable (server/pastes/indexable.js).
+        for (const path of [`/p/${amber}`, `/p/${shot}`]) {
+            const r = await t.get(path);
+            assert.strictEqual(r.headers.get('x-robots-tag'), null, path);
+            assert.ok(/<meta name="robots" content="index,follow/.test(r.text), `${path} says index,follow`);
+        }
         for (const path of ['/', '/pastes', '/updates']) {
             assert.strictEqual((await t.get(path)).headers.get('x-robots-tag'), null, path);
         }

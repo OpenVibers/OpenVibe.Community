@@ -127,7 +127,7 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual(r.status, 200);
         has(r.text, '<title>Hello world in JavaScript · OpenVibe.Community</title>');
         has(r.text, `<link rel="canonical" href="https://openvibe.community/p/${amberSlug}">`);
-        has(r.text, '<meta name="robots" content="noindex">');
+        assert.ok(/<meta name="robots" content="index,follow/.test(r.text), 'a public paste is indexable (12-15)');
         has(r.text, '<meta property="og:type" content="article">');
         has(r.text, 'article:published_time');
         const ld = r.text.match(/<script type="application\/ld\+json">(.*?)<\/script>/g).map((s) => JSON.parse(s.replace(/<script[^>]*>|<\/script>/g, '')));

@@ -15,6 +15,7 @@ const kit = require('openvibe-shared/kit');
 const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = require('./highlight');
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
+const { pasteIndexable } = require('../pastes/indexable');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -659,11 +660,10 @@ window.addEventListener('DOMContentLoaded', function () {
         description: metaDescription,
         canonicalPath: `/p/${pageSlug}`,
         agentLayer: true,   // the public page has a Markdown twin (server/agent-pages.js)
-        // A paste is link-shared content: reached by the link its author shares, not found by
-        // search. Google's 2026-10-26 UGC guidance says to noindex those by default; the browse
-        // and search pages that are meant to be found keep index. Private, unlisted, NSFW and
-        // burn-after-read pastes were already noindex and stay so.
-        robots: 'noindex',
+        // 12-15: a public paste a person wrote is found in search, as the FAQ promises (server/pastes/indexable.js);
+        // unlisted, people-only, private, locked, 18+, burn-after-read, profile pictures and the AI's moment pastes are
+        // not.
+        robots: pasteIndexable(p, share) ? 'index,follow' : 'noindex',
         ogType: 'article',
         ogImage: metaImage,
         published: ld.isoDate(p.created_at) || undefined,
