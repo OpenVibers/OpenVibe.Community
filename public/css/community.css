@@ -498,6 +498,15 @@ button.rx:hover { border-color: var(--accent); }
 .cm-kind[data-kind="book"] { --cm-tint: #a78bfa; }
 .cm-kind[data-kind="terminal"] { --cm-tint: #2dd4bf; }
 .cm-kind[data-kind="gear"] { --cm-tint: #fbbf24; }
+/* 12-15 (the owner: "some icons are hard to see"; a scan in Gruvbox Light: a kind chip's icon at 1.47:1 against the
+   cream): these tints are for a dark page. On a light one each takes a darker shade, 4.5:1 or more. */
+html[data-theme-mode="light"] .cm-kind { --cm-tint: var(--accent-strong, var(--accent, #1d4ed8)); }
+html[data-theme-mode="light"] .cm-kind[data-kind="top"] { --cm-tint: #92400e; }
+html[data-theme-mode="light"] .cm-kind[data-kind="image"] { --cm-tint: #047857; }
+html[data-theme-mode="light"] .cm-kind[data-kind="file"] { --cm-tint: #475569; }
+html[data-theme-mode="light"] .cm-kind[data-kind="book"] { --cm-tint: #6d28d9; }
+html[data-theme-mode="light"] .cm-kind[data-kind="terminal"] { --cm-tint: #0f766e; }
+html[data-theme-mode="light"] .cm-kind[data-kind="gear"] { --cm-tint: #854d0e; }
 @media (prefers-reduced-motion: reduce) { .cm-kind { transition: none; } .cm-kind:active { transform: none; } }
 .cm-pair { display: grid; grid-auto-flow: row; gap: 0 28px; min-width: 0; }
 .cm-fold-lede { margin: 0 0 12px; color: var(--text-secondary); }
