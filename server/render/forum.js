@@ -13,6 +13,7 @@ const { markdownToText } = require('./markdown');
 const labelsUi = require('./labels');
 const { timeTag, fmtDate, num, authorHtml, wearName, nameAttr } = require('./pages');
 const { RULES: MODERATION_RULES } = require('../forum/moderation');
+const { viewAttrs } = require('./view-attrs');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
 
@@ -107,7 +108,7 @@ ${list}`;
 function threadRow(t, space) {
     const flags = `${t.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${t.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}`;
     const labels = labelsUi.inForce(t);
-    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
+    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${viewAttrs('thread', t.id, t)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
     ${space.votes === false ? '' : `<span class="thread-score" title="Score">${num(t.score)}</span>`}
     <div class="thread-main">
       <a class="thread-title" href="/forum/${esc(space.slug)}/${esc(t.slug)}">${flags}${esc(t.title)}</a>${statusBadge(t)}${categoryBadge(t, space)}${vipBadge(t)}
@@ -232,7 +233,7 @@ function modActions({ base, space, thread, viewer, categories = [] }) {
 // ── /forum/:space/:slug ────────────────────────────────────────
 function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = false } = {}) {
     if (p.deleted) return `<article class="post post-deleted" id="post-${p.id}"><p class="muted small">#${n} · This post was deleted.</p></article>`;
-    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}">
+    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p)}>
     <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
     <div class="md" data-ov-emotes>${p.body_html}</div>
     ${postImages(p)}
@@ -336,7 +337,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null }) {
+function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -381,6 +382,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         title: `${thread.title}${page > 1 ? ` (page ${page})` : ''}`,
         description,
         canonicalPath: `${base}${page > 1 ? `?page=${page}` : ''}`,
+        ...(openView ? { openView } : {}),
         robots: indexable ? 'index,follow' : 'noindex,nofollow',
         ogType: 'article',
         published: thread.created_at || undefined,

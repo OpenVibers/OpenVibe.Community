@@ -38,6 +38,8 @@ const catalog = require('./pastes/catalog');
 const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
+const { createMediaViews } = require('./views/media-views');
+const { pasteRef: viewPasteRef } = require('./views/refs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
 const { getDb } = require('./db');
@@ -167,6 +169,8 @@ async function createApp(opts = {}) {
     // The menu's Feed and Pulse: one proxy to Network (feed.item@1), forwarding the person's own token.
     const feedProxy = createFeedProxy({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch });
     app.locals.feedProxy = feedProxy;
+    // View numbers from OpenVibe.Media (views plan step 5, Task 21): public counts cached 60 s; the creator's own items get real counts only for their subject.
+    const mediaViews = opts.mediaViews || createMediaViews({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
     // The old write hooks the forum, pastes and status call after a change. They are no-ops now: the one
     // feed reads Community's public activity directly (server/activity/service.js), so there is nothing
     // to record a second time. Kept while their callers are still named pulse.* (they are removed with
@@ -559,15 +563,25 @@ async function createApp(opts = {}) {
     // The public pages the agent layer twins, built once here and used by both the HTML routes and
     // server/agent-pages.js. A twin passes the anonymous viewer and noView: it must never carry a
     // signed-in person's view, count a page view or consume a burn-after-read paste.
-    async function homeView(user) {
+    async function homeView(user, extra = {}) {
         // People's pastes lead; OpenVibe.AI's moment pastes from streams have their own rail. The most viewed are a quick
         // filter there (/pastes?sort=views), not a shelf of their own.
         const [latest, fromStreams, languages, extras] = await Promise.all([catalog.latest(12, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        const [a, b] = await Promise.all([
+            mediaViews.decorate(latest, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
+            mediaViews.decorate(fromStreams, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
+        ]);
+        if (a.hasReal || b.hasReal) extra.hasReal = true;
         return pages.homePage({ latest, fromStreams, languages, user, ...extras });
     }
 
-    async function browseView(query) {
+    async function browseView(query, user = null, extra = {}) {
         const [result, languages] = await Promise.all([catalog.browse(query), catalog.languages()]);
+        if (result && Array.isArray(result.pastes)) {
+            const d = await mediaViews.decorate(result.pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
+            if (d.hasReal) extra.hasReal = true;
+        }
         return pages.browsePage(result, languages);
     }
 
@@ -611,7 +625,10 @@ async function createApp(opts = {}) {
 
     app.get('/', withUser, wrap(async (req, res) => {
         twinLink(res, '/');
-        html(res, await homeView(req.user));
+        const homeExtra = {};
+        const homeBody = await homeView(req.user, homeExtra);
+        if (homeExtra.hasReal) res.set('Cache-Control', 'private, no-store');
+        html(res, homeBody);
     }));
 
     app.get('/updates', (req, res) => html(res, pages.updatesPage()));
@@ -635,7 +652,10 @@ async function createApp(opts = {}) {
 
     app.get('/pastes', withUser, wrap(async (req, res) => {
         twinLink(res, req.originalUrl);
-        html(res, await browseView(req.query));
+        const browseExtra = {};
+        const browseBody = await browseView(req.query, req.user, browseExtra);
+        if (browseExtra.hasReal) res.set('Cache-Control', 'private, no-store');
+        html(res, browseBody);
     }));
 
     // Old Live-style /pastes/<slug> links and bare slugs land on the paste page.
@@ -689,6 +709,7 @@ async function createApp(opts = {}) {
         }
         const share = await app.locals.pastes.shareState(viewer, paste);
         const related = await catalog.related(paste, 6);
+        const pasteViews = await mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
         // Its comments are the paste's typed thread (community/paste/<slug>), the one /c/:accessId and the
         // comments API show, sorted (?sort=old|new) and paged (?after=<last comment id>) as there; null while
         // nobody has commented. The comment service applies the paste's visibility again.
@@ -708,7 +729,7 @@ async function createApp(opts = {}) {
             } while (cursor);
         }
         return {
-            status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug,
+            status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug, hasReal: pasteViews.hasReal,
             body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share,
                 undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
         };
@@ -726,6 +747,7 @@ async function createApp(opts = {}) {
         const out = await pasteView(req.params.slug, req.query, { viewer: req.viewer, user: req.user, ctx: ctxOf(req) });
         if (!out) return html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
         if (out.status === 200) twinLink(res, `/p/${encodeURIComponent(out.canonical || out.slug)}`);
+        if (out.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, out.body, out.status);
     }));
 
@@ -906,7 +928,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {
@@ -944,6 +966,8 @@ async function createApp(opts = {}) {
         } catch (err) {
             if (err.status !== 404) error = 'Your pastes could not be loaded right now.';
         }
+        const own = await mediaViews.decorate(pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: req.user && req.user.subject_id ? req.user.subject_id : null });
+        if (own.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, pages.myPage({ user: req.user, pastes, total, error }));
     }));
 

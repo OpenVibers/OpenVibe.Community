@@ -17,6 +17,8 @@ function start({ publicPem, issuer }) {
     const keeps = [];               // the keeps: { id, subject, message_id }
     let failNext = false;
     let failNextDelete = false;
+    const viewCounts = new Map();
+    const viewReal = new Map();
     const server = http.createServer((req, res) => {
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
@@ -24,6 +26,30 @@ function start({ publicPem, issuer }) {
             const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
             const body = Buffer.concat(chunks);
             if (req.method === 'GET' && req.url === '/healthz') return json(200, { ok: true, service: 'mock-media' });
+            if (req.method === 'GET' && req.url.startsWith('/api/v1/views/counts')) {
+                const q = new URL(req.url, 'http://mock-media').searchParams;
+                const real = q.get('real') === '1';
+                if (real) {
+                    const v = serviceAuth.verifyServiceToken(String(req.headers.authorization || '').slice(7), { publicKey: publicPem, issuer, audience: 'openvibe.media' });
+                    if (!v.ok) return json(401, { code: v.code, error: v.reason });
+                    if (!(v.claims.cap || []).includes('media.object.read')) return json(403, { code: 'capability.denied', error: 'not granted' });
+                }
+                const keys = [];
+                if (q.get('refs')) { try { for (const r of JSON.parse(q.get('refs'))) keys.push({ service: r.service, kind: r.kind, id: String(r.id) }); } catch { /* */ } }
+                else if (q.get('service') && q.get('kind') && q.get('id')) keys.push({ service: q.get('service'), kind: q.get('kind'), id: String(q.get('id')) });
+                const counts = {};
+                for (const r of keys) {
+                    const k = `${r.service}:${r.kind}:${r.id}`;
+                    const pub = viewCounts.get(k), realEntry = viewReal.get(k);
+                    if (pub == null && realEntry == null) continue;
+                    counts[k] = { views: pub == null ? 0 : pub, peak_concurrent: null, ...(real && realEntry ? { real: realEntry } : {}) };
+                }
+                if (!q.get('refs') && keys.length === 1) {
+                    const k = `${keys[0].service}:${keys[0].kind}:${keys[0].id}`;
+                    return json(200, { ref: keys[0], counts: counts[k] || { views: 0, peak_concurrent: null } });
+                }
+                return json(200, { counts });
+            }
             // The composer's attachments (composer.attachment@1): a service reads one for the person it names
             // (X-OV-Subject) and keeps it with the message it belongs to. Another person's is a 404, like one
             // that does not exist.
@@ -164,6 +190,7 @@ function start({ publicPem, issuer }) {
         attachment: (id) => attachments.get(id),
         failNext: () => { failNext = true; },
         failNextDelete: () => { failNextDelete = true; },
+        setViews: (pub = {}, real = {}) => { for (const [k, v] of Object.entries(pub)) viewCounts.set(k, Number(v) || 0); for (const [k, v] of Object.entries(real)) viewReal.set(k, v); },
         close: () => new Promise((r) => server.close(r)),
     })));
 }

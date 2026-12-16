@@ -37,6 +37,7 @@ const INVENTORY = {
     'server/comments/forum-links.js': [2, 'Public item lookup at fixed OpenVibe.Live or OpenVibe.Pics origins, and (Around OpenVibe, 12-11) at Network\'s own internal address (OV_NETWORK_INTERNAL_URL, the operator\'s): the validated service, type and id go as query values on a fixed API path, redirects are rejected, 3 s'],
     'server/media/files.js': [2, 'OV_MEDIA_INTERNAL_URL v1 file store, service token'],
     'server/media/objects.js': [3, 'OV_MEDIA_INTERNAL_URL Object API v2 and normalize-image paths, service token; fixed Media base, never a user URL'],
+    'server/views/media-views.js': [2, 'OpenVibe.Media view counts: GET /api/v1/views/counts (public refs batch and real=1 with Community\'s service token, audience openvibe.media) at OV_MEDIA_INTERNAL_URL, fixed path; refs are validated and encoded, never a user URL'],
     'server/pastes/review.js': [2, 'OpenVibe.Vision /api/v1/review (OV_VISION_URL, fixed path) with a service token; only the paste\'s Media URL is sent'],
     'server/observability.js': [1, '/api/ready probes of the configured Media health URL'],
     'server/pulse/consumer.js': [2, 'Events subscriptions API (EVENTS_URL) with a service token; the remaining consumer handles revocations, blocks, VIP and account data only'],
