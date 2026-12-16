@@ -9,7 +9,7 @@ const ld = require('./jsonld');
 const { renderPage, abs } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { renderMarkdown, markdownToText } = require('./markdown');
-const { timeTag } = require('./pages');
+const { timeTag, nameAttr } = require('./pages');
 const { who } = require('./forum');
 const kit = require('openvibe-shared/kit');
 
@@ -55,7 +55,7 @@ function submitForm({ user, values = {}, error = null }) {
   <label class="field"><span>Description (Markdown)</span><textarea name="body" rows="8" maxlength="10000">${esc(values.body || '')}</textarea></label>
   <div class="form-actions">
     <button class="btn btn-primary" type="submit"><i class="ovg-fill" data-ov-icon="plane" aria-hidden="true"></i> Submit for review</button>
-    <span class="muted small">Sending as <strong>${esc(user.display_name || user.username || 'you')}</strong>. Moderators review it before it is public. By submitting you agree to the <a href="/terms">rules</a>.</span>
+    <span class="muted small">Sending as <strong${nameAttr(user)}>${esc(user.display_name || user.username || 'you')}</strong>. Moderators review it before it is public. By submitting you agree to the <a href="/terms">rules</a>.</span>
   </div>
 </form>`;
 }

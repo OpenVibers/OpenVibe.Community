@@ -12,7 +12,7 @@ const ld = require('./jsonld');
 const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { markdownToText } = require('./markdown');
-const { timeTag, fmtDate, num, avatarUrl, mediaW, authorHtml, wearName } = require('./pages');
+const { timeTag, fmtDate, num, avatarUrl, mediaW, authorHtml, wearName, nameAttr } = require('./pages');
 const f = require('./forum');
 const labelsUi = require('./labels');
 const kit = require('openvibe-shared/kit');
@@ -54,7 +54,7 @@ function boardFoot(stats, online) {
     if (!stats && !online) return '';
     const here = online ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-online"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> Who's online</h2>
     <p>In total there ${online.total === 1 ? 'is' : 'are'} <b>${num(online.total)}</b> ${online.total === 1 ? 'person' : 'people'} on OpenVibe.Community: ${plural(online.members, 'member', 'members')} and ${plural(online.guests, 'guest', 'guests')}.</p>
-    ${online.people.length ? `<p class="board-foot-who">${online.people.map((p) => `<a href="https://openvibe.live/@${encodeURIComponent(p.username)}" rel="noopener">${esc(p.name)}</a>`).join(', ')}</p>` : ''}</div>` : '';
+    ${online.people.length ? `<p class="board-foot-who">${online.people.map((p) => `<a href="https://openvibe.live/@${encodeURIComponent(p.username)}" rel="noopener"${nameAttr(p)}>${esc(p.name)}</a>`).join(', ')}</p>` : ''}</div>` : '';
     const st = stats ? `<div class="board-foot-part"><h2 class="board-foot-h" id="bf-stats"><i class="ovg-fill" data-ov-icon="chart" aria-hidden="true"></i> Statistics</h2>
     <p>Our members have made <b>${num(stats.posts)}</b> ${stats.posts === 1 ? 'post' : 'posts'} in <b>${num(stats.topics)}</b> ${stats.topics === 1 ? 'topic' : 'topics'}; ${plural(stats.people, 'person has', 'people have')} posted.${stats.newest ? ` Newest topic: <a href="${esc(stats.newest.url)}">${esc(stats.newest.title)}</a>.` : ''}</p></div>` : '';
     return `<section class="board-foot" aria-label="Who's online and statistics">${here}${st}</section>`;

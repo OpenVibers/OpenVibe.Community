@@ -13,7 +13,7 @@ const { boot, check, done } = require('./helpers/app');
         if (text.includes('/api/frame/online?site=community')) {
             asked += 1;
             if (!up) throw new Error('down');
-            return new Response(JSON.stringify({ total: 5, members: 2, guests: 3, people: [{ name: 'Ada Lovelace', username: 'ada', subject: 'usr_x' }, { name: 'No handle' }] }),
+            return new Response(JSON.stringify({ total: 5, members: 2, guests: 3, people: [{ name: 'Ada Lovelace', username: 'ada', subject: 'usr_x' }, { name: 'No handle' }, { name: 'Grace Hopper', username: 'grace', subject: 'usr_01JZ0000000000000000000AAA' }] }),
                 { status: 200, headers: { 'content-type': 'application/json' } });
         }
         return fetch(url, options);
@@ -28,7 +28,8 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual(page.status, 200);
         assert.match(page.text, /Who's online/);
         assert.match(page.text, /In total there are <b>5<\/b> people on OpenVibe\.Community: 2 members and 3 guests\./);
-        assert.match(page.text, /<a href="https:\/\/openvibe\.live\/@ada" rel="noopener">Ada Lovelace<\/a>/, 'a member by name, linked');
+        assert.ok(page.text.includes('<a href="https://openvibe.live/@ada" rel="noopener" data-ov-user="ada">Ada Lovelace</a>'), 'a member known by username (an invalid subject falls back to it), linked and marked');
+        assert.ok(page.text.includes('<a href="https://openvibe.live/@grace" rel="noopener" data-ov-subject="usr_01JZ0000000000000000000AAA">Grace Hopper</a>'), 'a member known by subject is marked with it');
         assert.doesNotMatch(page.text, /usr_x|No handle/, 'no ids, and nobody without a name');
         assert.match(page.text, /Statistics/);
         assert.match(page.text, /Our members have made <b>1<\/b> post in <b>1<\/b> topic; 1 person has posted\. Newest topic: <a href="\/forum\/general\/hello-there">Hello there<\/a>\./);

@@ -499,7 +499,7 @@
   // T21). The script and its stylesheet load only on a page that shows someone, then every page move decorates again.
   function wearItems() {
     var meta = document.querySelector('meta[name="ov-items"]');
-    if (!meta || !document.querySelector('[data-ov-subject]')) return;
+    if (!meta || !document.querySelector('[data-ov-subject], [data-ov-user]')) return;
     if (window.OpenVibeItems) { window.OpenVibeItems.decorate(document); return; }
     if (document.getElementById('ov-items-js')) return;
     var urls = (meta.getAttribute('content') || '').split(' ');

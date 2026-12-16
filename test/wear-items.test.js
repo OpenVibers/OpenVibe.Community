@@ -19,14 +19,41 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
     const alex = net.addUser({ network_user_id: 7, username: 'alex', display_name: 'Alex' });
     const alexJwt = net.sign({ id: 7, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex', role: 'user' });
 
-    await check('a person\'s name carries their subject; AI, relayed and system names do not', async () => {
+    await check('a person\'s name carries their subject, else their username; AI, relayed and system names do not', async () => {
         const S = 'usr_01JZ0000000000000000000AAA';
         assert.match(authorHtml({ subject: S, username: 'ana', display_name: 'Ana' }), new RegExp(`<span data-ov-subject="${S}">Ana</span>`));
+        assert.ok(!/data-ov-user/.test(authorHtml({ subject: S, username: 'ana', display_name: 'Ana' })), 'the subject wins when both are known');
+        assert.match(authorHtml({ username: 'ana', display_name: 'Ana' }), /<span data-ov-user="ana">Ana<\/span>/, 'a name known only by its username');
+        assert.match(authorHtml({ subject: 'not-a-subject', username: 'ana', display_name: 'Ana' }), /<span data-ov-user="ana">Ana<\/span>/, 'an invalid subject falls back to the username');
         assert.match(authorHtml({ owner_subject: S, username: 'ana', display_name: 'Ana' }), /data-ov-subject=/, 'a paste\'s owner');
         assert.match(authorHtml({ author_subject: S, username: 'ana', display_name: 'Ana' }), /data-ov-subject=/, 'a comment\'s author');
-        for (const p of [{ subject: S, display_name: 'OpenVibe AI', is_ai: true }, { owner_subject: S, display_name: 'AI', origin: 'ai' }, { subject: S, display_name: 'x', is_relay: true }, { subject: S, display_name: 'OpenVibe', is_system: true }, { subject: 'not-a-subject', display_name: 'y' }]) {
-            assert.ok(!/data-ov-subject/.test(authorHtml(p, { link: false })), JSON.stringify(p));
+        assert.ok(!/data-ov-user/.test(authorHtml({ username: 'not a username', display_name: 'N' }, { link: false })), 'an invalid username is not marked');
+        for (const p of [
+            { subject: S, username: 'ana', display_name: 'OpenVibe AI', is_ai: true },
+            { owner_subject: S, username: 'ana', display_name: 'AI', origin: 'ai' },
+            { subject: S, username: 'ana', display_name: 'x', is_relay: true },
+            { subject: S, username: 'ana', display_name: 'OpenVibe', is_system: true },
+            { subject: 'not-a-subject', display_name: 'y' },
+        ]) {
+            assert.ok(!/data-ov-subject|data-ov-user/.test(authorHtml(p, { link: false })), JSON.stringify(p));
         }
+    });
+
+    await check('signed-in pages mark the viewer\'s name where it is shown', async () => {
+        const S = alex.subject_id;
+        const cookie = [`ov_token=${alexJwt}`];
+        const newThread = await t.get('/forum/general/new', { cookies: cookie });
+        assert.strictEqual(newThread.status, 200);
+        assert.ok(newThread.text.includes(`Posting as <strong data-ov-subject="${S}">Alex</strong>`), 'new thread: Posting as');
+        const submissions = await t.get('/submissions', { cookies: cookie });
+        assert.strictEqual(submissions.status, 200);
+        assert.ok(submissions.text.includes(`Sending as <strong data-ov-subject="${S}">Alex</strong>`), 'submissions: Sending as');
+        const newPaste = await t.get('/new', { cookies: cookie });
+        assert.strictEqual(newPaste.status, 200);
+        assert.ok(newPaste.text.includes(`Posting as</small><strong data-ov-subject="${S}">Alex</strong>`), 'new paste: Posting as');
+        const mine = await t.get('/my', { cookies: cookie });
+        assert.strictEqual(mine.status, 200);
+        assert.ok(mine.text.includes(`<span data-ov-subject="${S}">Alex</span>`), 'my pastes: the viewer\'s name');
     });
 
     await check('a thread page marks its author and names the items files; the CSP reaches Inventory', async () => {
@@ -44,7 +71,7 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
 
     await check('community.js loads items.js only when a page shows someone, and again after each page move', async () => {
         const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'community.js'), 'utf8');
-        assert.match(src, /querySelector\('\[data-ov-subject\]'\)/);
+        assert.match(src, /querySelector\('\[data-ov-subject\], \[data-ov-user\]'\)/);
         assert.match(src, /OpenVibeItems\.decorate\(document\)/);
         assert.match(src, /ov:boost:load', function \(\) \{ wirePage\(\); wearItems\(\); kitWeb\(\); \}/);
         // kit-web.js the same way: only on a page that draws the kit's pieces (the home's rails, menus, copy buttons).
