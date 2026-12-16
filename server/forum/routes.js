@@ -1,4 +1,5 @@
 'use strict';
+const { threadRef, postRef, openRefFor } = require('../views/refs');
 
 /**
  * Server-rendered forum routes (the pages are in render/forum.js, the rules in service.js):
@@ -39,8 +40,14 @@ const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
 
-function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch }) {
+function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null }) {
     const router = express.Router();
+    const viewOwnerOf = (item) => (item && item.author && item.author.subject) || (item && item.author_subject) || null;
+    async function decorateViews(items, refOf, req) {
+        if (!mediaViews || !Array.isArray(items) || !items.length) return { hasReal: false };
+        const viewerSubject = req.user && req.user.subject_id ? req.user.subject_id : null;
+        return await mediaViews.decorate(items, { refOf, ownerOf: viewOwnerOf, viewerSubject });
+    }
     const withViewer = viewers.middleware({ services: false });
     const form = express.urlencoded({ extended: false, limit: '256kb' });
     /**
@@ -211,6 +218,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         try {
             const out = await forum.listThreads(req.viewer, req.params.space, { sort: req.query.sort, page: req.query.page, category: req.query.category, status: req.query.status });
             if (out.page > out.pages) throw new ApiError(404, 'page.not_found', 'There is no page with that number.');
+            const threadsViews = await decorateViews(out.threads, threadRef, req);
+            if (threadsViews.hasReal) res.set('Cache-Control', 'private, no-store');
             const chatRoom = forumPages.chatRoomBox(out.space, { canManage: out.viewer.can_manage_chat_room, error: typeof req.query.chat_error === 'string' ? req.query.chat_error.slice(0, 200) : null });
             const me = req.viewer && req.viewer.subject;
             const modError = typeof req.query.mod_error === 'string' ? req.query.mod_error.slice(0, 200) : null;
@@ -281,7 +290,11 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         }
         const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await forum.canRestorePost(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
         const follow = await forum.followState(req.viewer, req.params.space).catch(() => null);
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow };
+        const threadViews = await decorateViews([out.thread], threadRef, req);
+        const postViews = await decorateViews(out.posts || [], postRef, req);
+        if (threadViews.hasReal || postViews.hasReal) res.set('Cache-Control', 'private, no-store');
+        const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow, openView };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status);
     }
 

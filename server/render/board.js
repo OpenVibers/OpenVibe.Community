@@ -13,6 +13,7 @@ const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { markdownToText } = require('./markdown');
 const { timeTag, fmtDate, num, avatarUrl, mediaW, authorHtml, wearName, nameAttr } = require('./pages');
+const { viewAttrs } = require('./view-attrs');
 const f = require('./forum');
 const labelsUi = require('./labels');
 const kit = require('openvibe-shared/kit');
@@ -99,7 +100,7 @@ function topicRow(t, space) {
     const label = t.locked ? 'Locked' : t.pinned ? 'Sticky' : t.reply_count >= 15 ? 'Hot topic' : 'Topic';
     const who = (a) => (a ? wearName(a, a.display_name || a.username || 'someone') : 'someone');
     const labels = labelsUi.inForce(t);
-    return `<tr class="${t.pinned ? 'sticky' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
+    return `<tr class="${t.pinned ? 'sticky' : ''}"${viewAttrs('thread', t.id, t)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
       <td class="topic-icon" aria-hidden="true"><i class="ovg-fill" data-ov-icon="${esc(icon)}" title="${label}"></i></td>
       <td class="topic-main"${labels.length ? ' data-ov-labels-media' : ''}>${t.pinned ? '<span class="badge badge-sticky">Sticky</span> ' : ''}<a class="topic-title" href="${esc(base)}">${esc(t.title)}</a>${f.statusBadge(t)}${f.categoryBadge(t, space)}${f.vipBadge(t)}
         ${labelsUi.chips(labels)}
@@ -217,7 +218,7 @@ function authorPanel(p) {
 function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
     if (p.deleted) return `<article class="postbit post-deleted" id="post-${p.id}"><div class="postbit-main"><p class="muted small">#${n} · This post was deleted.</p></div></article>`;
     const quote = canReply ? ` <a class="small" href="${esc(base)}?quote=${Number(p.id)}#reply"><i class="ovg-fill" data-ov-icon="quote" aria-hidden="true"></i> Quote</a>` : '';
-    return `<article class="postbit${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}">
+    return `<article class="postbit${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p)}>
     ${authorPanel(p)}
     <div class="postbit-main">
       <header class="postbit-head small muted"><a href="#post-${p.id}">${p.is_opening ? 'Topic' : `Reply #${n - 1}`}</a> · ${esc(fmtDate(p.created_at))}${p.revision > 1 ? ` · <span title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}${quote}</header>
@@ -231,7 +232,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
 }
 
 // ── /forum/:space/:slug (forum style) ──────────────────────────
-function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null }) {
+function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -277,6 +278,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         title: `${thread.title}${page > 1 ? ` (page ${page})` : ''}`,
         description,
         canonicalPath: `${base}${page > 1 ? `?page=${page}` : ''}`,
+        ...(openView ? { openView } : {}),
         robots: indexable ? 'index,follow' : 'noindex,nofollow',
         ogType: 'article',
         published: thread.created_at || undefined,

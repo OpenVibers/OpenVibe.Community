@@ -528,8 +528,32 @@
     document.head.appendChild(s);
   }
 
+  // The page's open view (views plan step 5, Task 21): the server writes the page's ref into
+  // <meta name="ov-open-view">; call window.OpenVibeViews.open once when the shared client has loaded.
+  var openedViewKey = null;
+  function openPageView() {
+    var meta = document.querySelector('meta[name="ov-open-view"]');
+    if (!meta) return;
+    var ref;
+    try { ref = JSON.parse(meta.getAttribute('content') || 'null'); } catch (e) { return; }
+    if (!ref) return;
+    var key = ref.service + ':' + ref.kind + ':' + ref.id;
+    if (openedViewKey === key) return;
+    openedViewKey = key;
+    var tries = 0;
+    (function go() {
+      if (window.OpenVibeViews && typeof window.OpenVibeViews.open === 'function') {
+        try { window.OpenVibeViews.open(ref); } catch (e) { /* counting is optional */ }
+        return;
+      }
+      if (tries++ < 40) setTimeout(go, 150);
+    })();
+  }
+
   wirePage();
   wearItems();
   kitWeb();
+  openPageView();
   document.addEventListener('ov:boost:load', function () { wirePage(); wearItems(); kitWeb(); });
+  document.addEventListener('ov:boost:load', function () { openedViewKey = null; openPageView(); });
 })();

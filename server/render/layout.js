@@ -151,7 +151,8 @@ function renderPage(o) {
             ...(o.inlineStyles || []).map((css) => `<style>${css}</style>`),
             `<link rel="stylesheet" href="${asset('css/community.css')}">`,
             ...(o.pageCss || []).map((name) => `<link rel="stylesheet" href="${asset(`css/${name}`)}">`),
-            ...(o.scripts || []).map((name) => `<script src="${ovServe.url(name)}" defer></script>`),
+            ...(() => { const list = [...(o.scripts || [])]; if (o.openView && !list.includes('ov-views.js')) list.unshift('ov-views.js'); return list; })().map((name) => `<script src="${ovServe.url(name)}" defer></script>`),
+            o.openView ? `<meta name="ov-open-view" content="${escapeHtml(JSON.stringify(o.openView))}">` : '',
             `<script src="${asset('js/community.js')}" defer></script>
             <script src="${asset('js/composer.js')}" defer></script>`,
             // openvibe-shared items.js + items.css: community.js loads them only on a page that shows someone.
