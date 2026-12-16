@@ -380,7 +380,11 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 @media (pointer: coarse) {
   /* UI note #749 (12-13): the Pastes pickers (From, Show, Sort, Language) were 36 px high on a phone; raise the
      picker triggers to 44 px, including those that wrap to the second row. */
-  .filters select { min-height: 44px; }
+  /* UI notes #749, #1723 and #1831 (12-16, Codex's recheck): the Pastes pickers are buttons (.ov-sel, drawn by
+     openvibe-shared ov-forms.js over the native selects) 36 px tall; the tap reaches 4 px above and below
+     each, 44 px in all, and nothing moves. */
+  .filters .ov-sel { position: relative; }
+  .filters .ov-sel::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
   /* UI note #1625 (12-16): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px) were under
      44 px on touch; an invisible ::after gives each 44 px without moving anything on the page. */
   .rss-link { position: relative; }
