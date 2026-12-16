@@ -108,7 +108,7 @@ ${list}`;
 function threadRow(t, space) {
     const flags = `${t.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${t.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}`;
     const labels = labelsUi.inForce(t);
-    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${viewAttrs('thread', t.id, t)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
+    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}${viewAttrs('thread', t.id, t)}>
     ${space.votes === false ? '' : `<span class="thread-score" title="Score">${num(t.score)}</span>`}
     <div class="thread-main">
       <a class="thread-title" href="/forum/${esc(space.slug)}/${esc(t.slug)}">${flags}${esc(t.title)}</a>${statusBadge(t)}${categoryBadge(t, space)}${vipBadge(t)}

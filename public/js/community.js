@@ -554,5 +554,6 @@
   wearItems();
   kitWeb();
   openPageView();
-  document.addEventListener('ov:boost:load', function () { openedViewKey = null; wirePage(); wearItems(); kitWeb(); openPageView(); });
+  document.addEventListener('ov:boost:load', function () { wirePage(); wearItems(); kitWeb(); });
+  document.addEventListener('ov:boost:load', function () { openedViewKey = null; openPageView(); });
 })();

@@ -261,7 +261,8 @@ function pasteKitCard(p, { eager = false } = {}) {
     });
     // kit.card's own picture is one plain <img> before the avatar; give it both card widths, the
     // shape the card draws and the LCP hint. Its markup is pinned with the shared version.
-    const tagged = card.replace(/^<([a-zA-Z][\w-]*)/, `<$1${viewAttrs('paste', p.slug, p)}`);
+    const attrs = viewAttrs('paste', p.slug, p);
+    const tagged = attrs ? card.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`) : card;
     return image ? tagged.replace(/<img\b[^>]*>/, screenshotImg(p, { eager, sizes: '(max-width: 620px) 80vw, 300px' })) : tagged;
 }
 
