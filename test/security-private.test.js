@@ -48,6 +48,11 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
             startRelay: false,
             forumLimits: { threads: { cooldownSec: 0, perMinute: 1000 }, posts: { cooldownSec: 0, perMinute: 1000 }, votes: { perMinute: 1000 }, threadsPerDay: 1000 },
             commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } },
+            // This crawl compares private and missing ids on every GET route (>1000 requests as the same actor); a
+            // fresh fixed-window read limit can otherwise let one request of a pair through and refuse its twin
+            // with 429 at the 120-request boundary. Keep actor limits out of the privacy comparison so every route
+            // really answers (the read limits themselves are tested elsewhere).
+            actorLimits: { limits: { minute: 100000, hour: 100000 } },
         },
     });
     const events = require('../server/events');
