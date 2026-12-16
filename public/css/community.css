@@ -77,6 +77,9 @@ img { max-width: 100%; height: auto; }
 .author span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex: none; }
 .avatar-letter { display: inline-grid; place-items: center; background: var(--accent-strong, var(--accent, #3472d8)); color: var(--on-accent-strong, var(--on-accent)); font-size: .75rem; font-weight: 700; }
+/* UI note #750 (12-13): the shared feed's fallback avatar put a white initial on --accent; in Abyss --accent is a
+   light grey, so the initial vanished. Community's accent-strong / on-accent-strong pair exists for this contrast. */
+body .ovh-face, body .ovh-av { background: var(--accent-strong, var(--accent, #3472d8)); color: var(--on-accent-strong, var(--on-accent, #fff)); }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600; border: 1px solid var(--border-light); color: var(--text-secondary); }
 a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(--accent-light); }
 .badge-nsfw { border-color: var(--danger); color: var(--danger-text, var(--danger)); }
@@ -374,6 +377,17 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 /* A finger's target (12-09, UI note #392, Codex's 360 px walk: General, Help and Feedback measured 59 x 21, 34 x 21 and
    71 x 21 px by hit test; UI note #433, the recheck: Help and Clips still only 34 and 36 px wide). */
 @media (pointer: coarse) { .board-title { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; } }
+@media (pointer: coarse) {
+  /* UI note #749 (12-13): the Pastes pickers (From, Show, Sort, Language) were 36 px high on a phone; raise the
+     picker triggers to 44 px, including those that wrap to the second row. */
+  .filters select { min-height: 44px; }
+  /* UI note #1625 (12-16): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px) were under
+     44 px on touch; an invisible ::after gives each 44 px without moving anything on the page. */
+  .rss-link { position: relative; }
+  .rss-link::after { content: ''; position: absolute; left: 0; right: 0; top: -13px; bottom: -13px; }
+  .board-toolbar .btn, .board-toolbar .tool-btn { position: relative; }
+  .board-toolbar .btn::after, .board-toolbar .tool-btn::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
+}
 /* The last post's title and who/when wrap in a wider column instead of ending in "…" (UI note #524, 12-11: General's
    211 px title sat in 168 px, and the author and age line was cut too). Two lines at most for the title. */
 .board-last { width: 18em; font-size: .85rem; }
