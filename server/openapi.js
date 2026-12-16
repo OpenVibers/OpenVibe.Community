@@ -328,6 +328,19 @@ route('get', '/api/v1/comments/threads/{id}/section-reactions', {
     description: 'community.comment.read. Anyone may read the counts; a signed-in reader also gets their own reaction per section.',
     responses: { 200: json('Counts by section', { type: 'object' }), ...errors() },
 });
+route('get', '/api/v1/comments/reactions', {
+    operationId: 'sectionReactionsBatch', summary: 'One section\'s counts for many items at once', tags: ['comments'],
+    description: 'community.comment.read. At most 50 EntityRefs a call (a page of feed cards reads all its likes in one call). A ref with no thread, or a hidden or locked thread, is left out; no thread is created.',
+    parameters: [
+        query('refs', { type: 'string', required: true }, 'JSON array of up to 50 EntityRefs [{ service, type, id }]'),
+        query('section', { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,63}$', required: true }, 'The section id, for example item'),
+    ],
+    responses: { 200: json('Counts keyed by service:type:id; mine is the signed-in reader\'s value (1, -1 or 0)', { type: 'object', properties: {
+        counts: { type: 'object', additionalProperties: { type: 'object', properties: {
+            up: { type: 'integer' }, down: { type: 'integer' }, mine: { type: 'integer', enum: [1, -1, 0] },
+        } } },
+    } }), ...errors() },
+});
 route('put', '/api/v1/comments/threads/{id}/visibility', {
     operationId: 'setThreadVisibility', summary: 'Hide or lock a thread (moderators)', tags: ['comments'], security: PERSON, parameters: [path('id', str())],
     description: 'community.comment.moderate.',

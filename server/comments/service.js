@@ -620,6 +620,47 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             return { thread_id: t.id, sections };
         },
 
+        /**
+         * GET /comments/reactions?refs=<JSON [{service,type,id}]>&section=item — one section's counts for
+         * up to 50 refs in one call (12-16: a page of feed cards reads all its likes at once). A ref with
+         * no thread, a hidden or locked thread, or a thread the viewer may not read is left out; no thread
+         * is ever created. One query for the threads, one for the counts.
+         */
+        async reactionCountsByRefs(v, rawRefs, rawSection) {
+            const sectionId = String(rawSection || '').trim();
+            if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(sectionId)) fail(400, 'section.invalid_id', 'section must be a lowercase slug');
+            let refs;
+            try { refs = typeof rawRefs === 'string' ? JSON.parse(rawRefs) : rawRefs; } catch { refs = null; }
+            if (!Array.isArray(refs)) fail(400, 'refs.invalid', 'refs must be a JSON array of EntityRefs');
+            if (refs.length > 50) fail(400, 'refs.too_many', 'At most 50 refs in one call');
+            const seen = new Set();
+            const valid = [];
+            for (const ref of refs) {
+                const check = ref && typeof ref === 'object' && !Array.isArray(ref) ? contracts.validate('common.entity-ref@1', ref) : { valid: false };
+                if (!check.valid) fail(400, 'ref.invalid', 'ref must be an EntityRef {service, type, id}');
+                const key = `${ref.service}:${ref.type}:${String(ref.id)}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                valid.push({ service: ref.service, type: ref.type, id: String(ref.id) });
+            }
+            if (!valid.length) return { counts: {} };
+            const threads = await store.threadsByRefs(db, valid);
+            const keep = [];
+            for (const t of threads) {
+                if (t.visibility !== 'public') continue;
+                if (!await entityVisible(v, t)) continue;
+                keep.push(t);
+            }
+            if (!keep.length) return { counts: {} };
+            const counts = await store.sectionReactionCountsByThreads(db, keep.map((t) => t.id), sectionId, v && v.subject ? String(v.subject) : '');
+            const out = {};
+            for (const t of keep) {
+                const c = counts.get(Number(t.id)) || { up: 0, down: 0, mine: 0 };
+                out[`${t.ref_service}:${t.ref_type}:${String(t.ref_id)}`] = { up: c.up, down: c.down, mine: c.mine || 0 };
+            }
+            return { counts: out };
+        },
+
         /** PUT /threads/:id/visibility { visibility } — moderators. */
         async setVisibility(v, id, body = {}) {
             if (!moderator(v)) fail(403, 'capability.denied', 'Only moderators change a thread\'s visibility');

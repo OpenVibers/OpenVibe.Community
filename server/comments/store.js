@@ -26,6 +26,31 @@ async function getThreadByRef(db, ref) {
         .get(ref.service, ref.type, String(ref.id)) || null;
 }
 
+/** Many threads by their stored ref, in one query (12-16: a feed page reads all its likes at once). */
+async function threadsByRefs(db, refs) {
+    if (!refs || !refs.length) return [];
+    const where = refs.map(() => '(ref_service = ? AND ref_type = ? AND ref_id = ?)').join(' OR ');
+    const params = [];
+    for (const ref of refs) params.push(ref.service, ref.type, String(ref.id));
+    return await db.prepare(`SELECT * FROM comment_threads WHERE ${where}`).all(...params);
+}
+
+/** One section's counts and one person's value on many threads, in one query. → Map threadId → { up, down, mine } */
+async function sectionReactionCountsByThreads(db, threadIds, sectionId, subject) {
+    const ids = [...new Set((threadIds || []).map(Number).filter(Number.isSafeInteger))];
+    if (!ids.length) return new Map();
+    const rows = await db.prepare(`SELECT thread_id,
+                                       COUNT(*) FILTER (WHERE value = 1) AS up,
+                                       COUNT(*) FILTER (WHERE value = -1) AS down,
+                                       MAX(CASE WHEN subject_id = ? THEN value END) AS mine
+                                FROM thread_section_reactions
+                                WHERE section_id = ? AND thread_id IN (${ids.map(() => '?').join(',')})
+                                GROUP BY thread_id`).all(String(subject || ''), sectionId, ...ids);
+    const out = new Map();
+    for (const r of rows) out.set(Number(r.thread_id), { up: Number(r.up) || 0, down: Number(r.down) || 0, mine: Number(r.mine) || 0 });
+    return out;
+}
+
 /**
  * The thread of a Community post that is also a paste (plan §AB.36): the post and the paste it made are
  * one conversation, so the post's own ref finds the paste's thread. Null when the post has no public paste.
@@ -265,4 +290,4 @@ async function listNewest(db, threadId, { limit = 50, offset = 0 } = {}) {
     return top;
 }
 
-module.exports = { getThread, getThreadByAccessId, getThreadByRef, aliasThreadForRef, threadForRef, resolveThread, setThreadVisibility, getComment, replyTargets, listAttachments, createAttachment, stagedAttachments, insertComment, editComment, softDeleteComment, hideCommentForUndo, getUndoableComment, unhideComment, listTopLevel, listReplies, listNewest };
+module.exports = { getThread, getThreadByAccessId, getThreadByRef, threadsByRefs, sectionReactionCountsByThreads, aliasThreadForRef, threadForRef, resolveThread, setThreadVisibility, getComment, replyTargets, listAttachments, createAttachment, stagedAttachments, insertComment, editComment, softDeleteComment, hideCommentForUndo, getUndoableComment, unhideComment, listTopLevel, listReplies, listNewest };
