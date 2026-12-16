@@ -121,7 +121,11 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             parent_id: c.parent_id || null,
             reply_to_id: c.reply_to_id || null,
             reply_to: target ? { id: target.id, display_name: target.deleted_at ? 'Deleted comment'
-                : (targetAuthor && (targetAuthor.display_name || targetAuthor.username)) || target.anon_name || 'Member' } : null,
+                : (targetAuthor && (targetAuthor.display_name || targetAuthor.username)) || target.anon_name || 'Member',
+                ...(target.deleted_at || !targetAuthor ? {} : {
+                    ...(targetAuthor.subject ? { subject: targetAuthor.subject } : {}),
+                    ...(targetAuthor.username ? { username: targetAuthor.username } : {}),
+                }) } : null,
             origin: c.origin,
             author: a,
             anon_name: deleted || c.author_subject || c.origin === 'ai' ? null : (c.anon_name || 'Anonymous'),

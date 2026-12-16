@@ -11,7 +11,7 @@ const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { markdownToText } = require('./markdown');
 const labelsUi = require('./labels');
-const { timeTag, fmtDate, num, authorHtml } = require('./pages');
+const { timeTag, fmtDate, num, authorHtml, wearName, nameAttr } = require('./pages');
 const { RULES: MODERATION_RULES } = require('../forum/moderation');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
@@ -419,7 +419,7 @@ function newThreadPage({ space, user, values = {}, error = null, categories = []
   <label class="check"><input type="checkbox" name="members_only" value="1"${values.members_only ? ' checked' : ''}> Only my OpenVibe.VIP members can read and reply</label>
   <div class="form-actions">
     <button class="btn btn-primary" type="submit" data-ov-guide="community.thread"><i class="ovg-fill" data-ov-icon="plane" aria-hidden="true"></i> Post thread</button>
-    <span class="muted small">Posting as <strong>${esc(user.display_name || user.username || 'you')}</strong>. By posting you agree to the <a href="/terms">rules</a>.</span>
+    <span class="muted small">Posting as <strong${nameAttr(user)}>${esc(user.display_name || user.username || 'you')}</strong>. By posting you agree to the <a href="/terms">rules</a>.</span>
   </div>
 </form>` : `<p class="alert"><a href="/auth/login?next=${encodeURIComponent(`/forum/${space.slug}/new`)}">Sign in with your OpenVibe account</a> to start a thread. Reading needs no account.</p>`;
     const body = `
@@ -449,6 +449,7 @@ ${form}`;
  */
 function membersOnlyPage({ space, thread = null, members_only: mo = null, reason, user, next = '/forum' }) {
     const creator = mo && mo.owner_username ? `@${mo.owner_username}` : 'this creator';
+    const creatorHtml = mo && mo.owner_username ? wearName({ username: mo.owner_username }, creator) : esc(creator);
     const why = reason === 'not_signed_in' || !user
         ? `<p><a class="btn" href="/auth/login?next=${encodeURIComponent(next)}">Sign in</a> if you are already a member.</p>`
         : reason === 'vip_unavailable' || reason === 'entitlement_unknown'
@@ -462,7 +463,7 @@ function membersOnlyPage({ space, thread = null, members_only: mo = null, reason
   ${!thread && space.description ? `<p class="muted">${esc(space.description)}</p>` : ''}
 </header>
 <section class="members-only">
-  <p>This ${thread ? 'thread' : 'forum'} is for members of ${esc(creator)} on OpenVibe.VIP. Members read and reply; everyone else sees this page.</p>
+  <p>This ${thread ? 'thread' : 'forum'} is for members of ${creatorHtml} on OpenVibe.VIP. Members read and reply; everyone else sees this page.</p>
   <p>${vipJoin(mo)}</p>
   ${why}
 </section>`;

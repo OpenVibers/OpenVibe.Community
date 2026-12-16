@@ -152,6 +152,8 @@ const { checkCapability } = require('../server/identity/capabilities');
         assert.strictEqual(r2.json().comment.parent_id, top.id);
         assert.strictEqual(r2.json().comment.reply_to_id, r1.id);
         assert.strictEqual(r2.json().comment.reply_to.display_name, 'Sam');
+        assert.strictEqual(r2.json().comment.reply_to.username, 'sam');
+        assert.strictEqual(r2.json().comment.reply_to.subject, sam.subject_id, 'the reply target carries their subject for the name markup');
         const r3 = (await post(vod.id, { message: 'third reply', parent_id: top.id },
             { token: svc([WRITE]), headers: { 'x-ov-subject': ids.newId('user') } })).json().comment;
         const other = (await resolve({ service: 'live', type: 'stream', id: '456' })).json().thread;

@@ -3,6 +3,7 @@
 const ld = require('./jsonld');
 const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
+const { nameAttr } = require('./pages');
 
 // What each kind is called on a card and its mark (Opus, 2026-11-11: "Live · video" and "Quest · quest" said the same
 // thing twice; a card now says what happened, who, where and when, in one line).
@@ -45,7 +46,10 @@ function groupStrip(c) {
 function feedCard(c, now) {
     const [one, icon] = lookOf(c.kind);
     const what = c.group && !/s$/.test(one) ? `${one}s` : one;
-    const who = c.actor && c.actor.name ? `<span class="feed-who">${c.actor.avatar ? `<img src="${esc(c.actor.avatar)}" alt="" width="20" height="20" loading="lazy" decoding="async">` : ''}${esc(c.actor.name)}</span>` : '';
+    const actor = c.actor && c.actor.name ? c.actor : null;
+    const actorAttr = actor ? nameAttr({ ...actor, subject: actor.subject || c.subject, username: actor.username || actor.handle }) : '';
+    const actorName = actor ? (actorAttr ? `<span${actorAttr}>${esc(actor.name)}</span>` : esc(actor.name)) : '';
+    const who = actor ? `<span class="feed-who">${actor.avatar ? `<img src="${esc(actor.avatar)}" alt="" width="20" height="20" loading="lazy" decoding="async">` : ''}${actorName}</span>` : '';
     const when = c.at ? `<time datetime="${esc(c.at)}" title="${esc(fullDate(c.at))}">${esc(ago(c.at, now))}</time>` : '';
     const ratio = c.media && Number(c.media.ratio) > 0 ? Math.min(2.4, Math.max(0.5, Number(c.media.ratio))) : 16 / 9;
     const strip = c.group ? groupStrip(c) : '';

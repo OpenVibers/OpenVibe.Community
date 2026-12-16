@@ -114,14 +114,29 @@ function avatarUrl(p, size = 96) {
     return p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=${size}` : null;
 }
 // A person's Network subject: their name then wears what they wear (openvibe-shared items.js, loaded by community.js).
+// 12-16, the owner: "users are still missing their hats/equips/name effects … that needs to applies to user's names
+// everywhere across all sites": a name known only by username is marked data-ov-user for items.js to resolve.
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const USERNAME_RE = /^[A-Za-z0-9_.-]{1,40}$/;
 function wearerOf(p) {
     if (!p || p.is_ai || p.is_relay || p.is_system || p.origin === 'ai') return null;
-    const s = p.subject || p.owner_subject || p.author_subject || null;
+    const s = p.subject || p.subject_id || p.owner_subject || p.author_subject || null;
     return SUBJECT_RE.test(String(s || '')) ? s : null;
 }
-/** A name as escaped text, inside a span marked with its person's subject when it has one (for items.js). */
-const wearName = (p, text) => { const w = wearerOf(p); return w ? `<span data-ov-subject="${esc(w)}">${esc(text)}</span>` : esc(text); };
+function userName(p) {
+    if (!p || p.is_ai || p.is_relay || p.is_system || p.origin === 'ai') return null;
+    const u = String(p.username || '');
+    return USERNAME_RE.test(u) ? u : null;
+}
+/** The attribute a person's name carries (the subject when known, else the username), or nothing for AI/anonymous. */
+function nameAttr(p) {
+    const w = wearerOf(p);
+    if (w) return ` data-ov-subject="${esc(w)}"`;
+    const u = userName(p);
+    return u ? ` data-ov-user="${esc(u)}"` : '';
+}
+/** A name as escaped text, inside a span marked when its person can be dressed (openvibe-shared items.js). */
+const wearName = (p, text) => { const attr = nameAttr(p); return attr ? `<span${attr}>${esc(text)}</span>` : esc(text); };
 function authorHtml(p, { link = true } = {}) {
     const name = authorName(p);
     const initial = esc(name.trim()[0] || '?').toUpperCase();
@@ -132,8 +147,8 @@ function authorHtml(p, { link = true } = {}) {
     const avatar = (avatarSrc || netAvatar)
         ? `<img class="avatar" src="${esc(mediaW(avatarSrc || netAvatar, 96))}" alt="" loading="lazy" width="22" height="22">`
         : `<span class="avatar avatar-letter" aria-hidden="true">${initial}</span>`;
-    const wearer = wearerOf(p);
-    const inner = `${avatar}${wearer ? wearName(p, name) : `<span>${esc(name)}</span>`}`;
+    const attr = nameAttr(p);
+    const inner = `${avatar}${attr ? `<span${attr}>${esc(name)}</span>` : `<span>${esc(name)}</span>`}`;
     if (!link || !p.username) return `<span class="author">${inner}</span>`;
     return `<a class="author" href="${esc(config.liveUrl)}/@${encodeURIComponent(p.username)}" rel="author">${inner}</a>`;
 }
@@ -239,7 +254,7 @@ function pasteKitCard(p, { eager = false } = {}) {
         badge: p.is_nsfw ? '18+' : p.origin === 'ai' ? 'AI' : p.pinned ? 'Pinned' : '',
         corner: isShot ? '' : languageLabel(p.language || 'text'),
         preview: !isShot && !p.is_nsfw ? `${String(p.content || '')}${p.more_like_it ? `\n and ${p.more_like_it} more like it` : ''}` : '',
-        who: authorName(p), avatar: avatarUrl(p, 68) || '',
+        who: authorName(p), whoHtml: wearName(p, authorName(p)), avatar: avatarUrl(p, 68) || '',
         count: [Number(p.views) || 0, Number(p.views) === 1 ? 'view' : 'views'], when: p.created_at || null,
     });
     // kit.card's own picture is one plain <img> before the avatar; give it both card widths, the
@@ -713,7 +728,7 @@ function newPage({ user, values = {}, error = null, fork = null }) {
     const gutter = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
     const whoPic = user ? avatarUrl(user, 72) : null;
     const who = user
-        ? `<a class="pf-who" href="/my" title="My pastes">${whoPic ? `<img class="avatar" src="${esc(whoPic)}" alt="" width="28" height="28" loading="lazy">` : ''}<span class="pf-who-text"><small>Posting as</small><strong>${esc(user.display_name || user.username)}</strong></span></a>`
+        ? `<a class="pf-who" href="/my" title="My pastes">${whoPic ? `<img class="avatar" src="${esc(whoPic)}" alt="" width="28" height="28" loading="lazy">` : ''}<span class="pf-who-text"><small>Posting as</small><strong${nameAttr(user)}>${esc(user.display_name || user.username)}</strong></span></a>`
         : `<p class="pf-anon muted small">Posting anonymously. <a href="/auth/login?next=%2Fnew">Sign in</a> to keep your pastes together.</p>`;
     const lock = user ? `<div data-lock-it hidden>
       ${kit.switchRow({ name: 'lock_it', icon: 'lock', title: 'Lock it', line: 'OpenVibe can’t read what’s inside' })}
@@ -812,7 +827,7 @@ function myPage({ user, pastes, total, error }) {
     const body = `
 <header class="page-head">
   <h1>My pastes</h1>
-  <p class="muted">${esc(user.display_name || user.username)} · ${num(total || (pastes || []).length)} ${total === 1 ? 'paste' : 'pastes'} · ${kit.button({ href: '/new', label: 'New paste', icon: 'plus', kind: 'quiet', small: true })} · <a href="${NETWORK_URL}/my" rel="noopener">account</a></p>
+  <p class="muted">${wearName(user, user.display_name || user.username)} · ${num(total || (pastes || []).length)} ${total === 1 ? 'paste' : 'pastes'} · ${kit.button({ href: '/new', label: 'New paste', icon: 'plus', kind: 'quiet', small: true })} · <a href="${NETWORK_URL}/my" rel="noopener">account</a></p>
 </header>
 ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
 <section data-results>
@@ -884,4 +899,4 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
 }
 
 module.exports = { looksDrawn,
-    captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName };
+    captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName, nameAttr };

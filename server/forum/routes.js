@@ -103,7 +103,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
                 const d = await r.json();
                 if (Number.isFinite(Number(d.total))) {
                     body = { total: Number(d.total), members: Number(d.members) || 0, guests: Number(d.guests) || 0,
-                        people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && p.username).slice(0, 30).map((p) => ({ name: String(p.name || p.username).slice(0, 60), username: String(p.username).slice(0, 40) })) };
+                        people: (Array.isArray(d.people) ? d.people : []).filter((p) => p && p.username).slice(0, 30).map((p) => ({ name: String(p.name || p.username).slice(0, 60), username: String(p.username).slice(0, 40),
+                            ...(typeof p.subject === 'string' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(p.subject) ? { subject: p.subject } : {}) })) };
                 }
             }
         } catch { body = null; }
