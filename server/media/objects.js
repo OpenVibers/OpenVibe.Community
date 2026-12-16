@@ -30,6 +30,10 @@ function createMediaObjects({ config, fetchImpl = globalThis.fetch } = {}) {
         fetchImpl,
     }) : null;
     const base = `${config.mediaInternalUrl}/api/v2/community/objects`;
+    const SIGNED_TTL_S = 3600; // Media's longest signed URL
+    const URLS_KEPT_MAX = 20000;
+    const urlsKept = new Map(); // object id -> { url, until }
+    const urlsAsked = new Map(); // object id -> the call in flight
 
     async function request(method, url, { json, body, headers = {} } = {}, retried = false) {
         const h = { Accept: 'application/json', ...headers, ...(await tokens.authHeaders()) };
@@ -40,6 +44,8 @@ function createMediaObjects({ config, fetchImpl = globalThis.fetch } = {}) {
         if (!res.ok) {
             const err = new Error(`Media ${method} ${url.replace(/^https?:\/\/[^/]+/, '')} ${res.status}: ${(data && (data.detail || data.error)) || 'failed'}`);
             err.status = res.status; err.code = data && data.code;
+            const wait = Number(res.headers && res.headers.get && res.headers.get('retry-after'));
+            if (wait > 0) err.retryAfter = Math.min(60, Math.ceil(wait));
             throw err;
         }
         return data || {};
@@ -103,14 +109,42 @@ function createMediaObjects({ config, fetchImpl = globalThis.fetch } = {}) {
      * A usable URL for one object's bytes: its public address, or a short-lived signed URL for a private
      * object. Used by Community's screenshot proxy, which checks canView before asking.
      */
-    async function downloadUrl(id, retried = false) {
+    async function askDownload(id, retried = false) {
         try {
-            const out = await call('GET', `/${encodeURIComponent(String(id))}/download?format=json`);
-            return out && out.url ? out.url : null;
+            return await call('GET', `/${encodeURIComponent(String(id))}/download?format=json&ttl=${SIGNED_TTL_S}`);
         } catch (err) {
-            if (err.status === 401 && !retried) { tokens.invalidate(); return await downloadUrl(id, true); }
+            if (err.status === 401 && !retried) { tokens.invalidate(); return await askDownload(id, true); }
             throw err;
         }
+    }
+
+    // Every paste screenshot is a private object, so each card's picture needs a signed URL. Asking Media for a
+    // new one on every image request spent Community's whole read allowance (120 a minute, one caller for every
+    // visitor): on 12-16, just after a restart, one person paging quickly through the pastes got 34 cards drawn
+    // as their alt text. A signed URL is good until its expires_at, so it is kept until a minute before that (a
+    // public one for ten minutes), and the same object asked for twice at once shares one call.
+    function keepUrl(id, out) {
+        if (!out || !out.url) return;
+        const exp = out.expires_at ? Date.parse(out.expires_at) : NaN;
+        const until = Number.isFinite(exp) ? exp - 60_000 : Date.now() + 10 * 60_000;
+        if (until <= Date.now()) return;
+        if (urlsKept.size >= URLS_KEPT_MAX) urlsKept.delete(urlsKept.keys().next().value);
+        urlsKept.set(id, { url: out.url, until });
+    }
+
+    async function downloadUrl(id) {
+        const key = String(id);
+        const kept = urlsKept.get(key);
+        if (kept && kept.until > Date.now()) return kept.url;
+        if (kept) urlsKept.delete(key);
+        let asking = urlsAsked.get(key);
+        if (!asking) {
+            asking = askDownload(key)
+                .then((out) => { keepUrl(key, out); return out && out.url ? out.url : null; })
+                .finally(() => urlsAsked.delete(key));
+            urlsAsked.set(key, asking);
+        }
+        return await asking;
     }
 
     /**
@@ -123,6 +157,7 @@ function createMediaObjects({ config, fetchImpl = globalThis.fetch } = {}) {
      * check.
      */
     async function deleteObject(id) {
+        urlsKept.delete(String(id));
         await call('DELETE', `/${encodeURIComponent(String(id))}`);
         return { deleted: true };
     }
