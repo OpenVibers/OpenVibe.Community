@@ -245,11 +245,22 @@ async function createApp(opts = {}) {
             const ref = String(row.media_ref || '');
             const id = /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(ref) ? ref : (String(row.screenshot_url || '').match(/\/o\/(med_[0-9A-HJKMNP-TV-Z]{26})/) || [])[1];
             if (id && mediaObjects.configured) {
+                // Media refusing for a while (its per-caller limit, a restart) is not a missing picture: say so
+                // with a 503 the card can retry, never the 404 that drew 34 cards as alt text on 12-16. The stored
+                // URL below is still tried first, for an unlisted object that answers it.
+                let busy = null;
                 try {
                     const url = withVariant(await mediaObjects.downloadUrl(id));
                     const res = await (opts.fetchImpl || globalThis.fetch)(url, { signal: AbortSignal.timeout(30_000) });
                     if (res.ok) return { body: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') || 'application/octet-stream' };
-                } catch { /* an unlisted object still answers its stored URL below */ }
+                    if (res.status === 429 || res.status >= 500) busy = { status: res.status, retryAfter: Number(res.headers.get('retry-after')) || null };
+                } catch (err) {
+                    if (!err.status || err.status === 429 || err.status >= 500) busy = { status: err.status || 0, retryAfter: err.retryAfter || null };
+                }
+                const stored = row.screenshot_url ? await (opts.fetchImpl || globalThis.fetch)(withVariant(row.screenshot_url), { signal: AbortSignal.timeout(30_000) }).catch(() => null) : null;
+                if (stored && stored.ok) return { body: Buffer.from(await stored.arrayBuffer()), type: stored.headers.get('content-type') || 'application/octet-stream' };
+                if (busy) { const e = new Error('Media is busy'); e.status = 503; e.retryAfter = Math.min(30, Math.max(2, busy.retryAfter || 5)); throw e; }
+                return null;
             }
             if (!row.screenshot_url) return null;
             const res = await (opts.fetchImpl || globalThis.fetch)(withVariant(row.screenshot_url), { signal: AbortSignal.timeout(30_000) });
@@ -862,6 +873,7 @@ async function createApp(opts = {}) {
         } catch (err) {
             if (err.status === 410) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             if (err.status === 404) return notFound(res);
+            if (err.status === 503) return res.status(503).set('Retry-After', String(err.retryAfter || 5)).set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff').type('text/plain').send('Busy for a moment: try again.');
             throw err;
         }
     });

@@ -11,6 +11,23 @@
     history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
   }
 
+  // A paste's picture that failed (Community answers 503 while Media is briefly busy) is asked for again twice,
+  // a few seconds apart, instead of staying drawn as its alt text until a reload (12-16). Setting the same
+  // srcset and src starts a new request; a failed picture is never reused from the image cache.
+  var isShot = function (img) { return img && img.tagName === 'IMG' && /\/screenshot(\?|$)/.test(img.getAttribute('src') || ''); };
+  var retryShot = function (img) {
+    var n = Number(img.getAttribute('data-retried') || 0);
+    if (n >= 2) return;
+    img.setAttribute('data-retried', String(n + 1));
+    setTimeout(function () {
+      var set = img.getAttribute('srcset');
+      if (set) img.setAttribute('srcset', set);
+      img.setAttribute('src', img.getAttribute('src'));
+    }, n ? 8000 : 3000);
+  };
+  document.addEventListener('error', function (e) { if (isShot(e.target)) retryShot(e.target); }, true);
+  $$('img').forEach(function (img) { if (isShot(img) && img.complete && !img.naturalWidth) retryShot(img); });
+
   // A dead avatar URL (old Live avatars, offline Media) falls back to the letter badge.
   document.addEventListener('error', function (e) {
     var img = e.target;

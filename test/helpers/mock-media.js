@@ -16,6 +16,8 @@ function start({ publicPem, issuer }) {
     const attachments = new Map();  // the composer's attachments (att_…), by id
     const keeps = [];               // the keeps: { id, subject, message_id }
     let failNext = false;
+    let downloadCalls = 0;
+    let busyDownloads = 0;
     let failNextDelete = false;
     const viewCounts = new Map();
     const viewReal = new Map();
@@ -80,6 +82,8 @@ function start({ publicPem, issuer }) {
                 const o = uploads.find((u) => u.key === open[1]);
                 if (!o) return json(404, { error: 'not found' });
                 const q = new URL(req.url, 'http://mock-media').searchParams;
+                // Like Media: a private object's bytes only through the signed URL /download gave out.
+                if (o.visibility === 'private' && !q.get('sig')) return json(404, { error: 'not found' });
                 if (q.get('w')) {
                     res.writeHead(200, { 'Content-Type': 'image/webp' });
                     return res.end(Buffer.concat([Buffer.from(`WEBP-${q.get('w')}-${q.get('fmt') || 'webp'}`), o.bytes]));
@@ -123,10 +127,16 @@ function start({ publicPem, issuer }) {
                 return res.end(stripImageMetadata(body, req.headers['content-type']));
             }
             if (v2 && req.method === 'GET' && v2[2] === 'download') {
+                downloadCalls += 1;
+                // Media's per-caller read limit (120 a minute): a 429 with Retry-After, before any work.
+                if (busyDownloads > 0) { busyDownloads -= 1; res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '7' }); return res.end(JSON.stringify({ code: 'media.rate_limited' })); }
                 const o = uploads.find((u) => u.key === v2[1]);
                 if (!o) return json(404, { code: 'media.object.not_found' });
-                // Private objects answer a short-lived URL of their own; the shape is what Community reads.
-                return json(200, { url: `http://127.0.0.1:${server.address().port}/o/${o.key}`, public: o.visibility !== 'private' });
+                // Private objects answer a short-lived signed URL of their own, with its expiry, as Media does.
+                const base = `http://127.0.0.1:${server.address().port}/o/${o.key}`;
+                if (o.visibility !== 'private') return json(200, { url: base, expires_at: null, public: true });
+                const exp = Math.floor(Date.now() / 1000) + 3600;
+                return json(200, { url: `${base}?exp=${exp}&sig=mock`, expires_at: new Date(exp * 1000).toISOString(), public: false });
             }
             if (v2 && req.method === 'GET' && v2[1] && !v2[2]) {
                 const o = uploads.find((u) => u.key === v2[1]);
@@ -189,6 +199,10 @@ function start({ publicPem, issuer }) {
         addAttachment: (a) => { attachments.set(a.id, a); return a; },
         attachment: (id) => attachments.get(id),
         failNext: () => { failNext = true; },
+        /** How many /download calls Media has answered (signed URLs asked for). */
+        downloadCalls: () => downloadCalls,
+        /** The next n /download calls answer 429, as Media's per-caller limit does. */
+        busyDownloads: (n = 1) => { busyDownloads = n; },
         failNextDelete: () => { failNextDelete = true; },
         setViews: (pub = {}, real = {}) => { for (const [k, v] of Object.entries(pub)) viewCounts.set(k, Number(v) || 0); for (const [k, v] of Object.entries(real)) viewReal.set(k, v); },
         close: () => new Promise((r) => server.close(r)),
