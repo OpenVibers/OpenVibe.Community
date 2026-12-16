@@ -612,7 +612,7 @@ ${offer}
       ${locked ? '' : `<span class="sep">·</span>${langBadge(p)}`}
       <span class="sep">·</span><time datetime="${esc(ld.isoDate(p.created_at) || '')}" itemprop="datePublished">${esc(fmtDate(p.created_at))}</time>
       <span class="sep">·</span><span class="stat" title="Views"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> ${num(p.views)} views</span>
-      ${!isShot && !locked && hl ? `<span class="sep">·</span><span class="stat">${num(hl.lines)} lines</span>` : ''}
+      ${!isShot && !locked && hl ? `<span class="sep">·</span><span class="stat">${num(hl.lines)} ${hl.lines === 1 ? 'line' : 'lines'}</span>` : ''}
       ${locked ? `<span class="sep">·</span><span class="badge badge-lock"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> locked</span>` : ''}
       ${share && share.audience && share.audience !== 'public' ? `<span class="sep">·</span><span class="badge badge-vis"><i class="ovg-fill" data-ov-icon="${share.audience === 'private' ? 'lock' : share.audience === 'people' ? 'members' : 'eye-off'}" aria-hidden="true"></i> ${esc(share.audience === 'link' ? 'anyone with the link' : share.audience === 'people' ? 'specific people' : 'only me')}</span>` : ''}
       ${p.burn_after_read ? `<span class="sep">·</span><span class="badge badge-burn"><i class="ovg-fill" data-ov-icon="fire" aria-hidden="true"></i> burns after reading</span>` : ''}
