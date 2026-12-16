@@ -47,6 +47,17 @@ const pastePathSlug = (p) => (p && (p.canonical_slug || canonicalSlug(p))) || ''
 
 // Languages read as prose: their lines wrap by default (the Wrap button still toggles), so a phone shows the whole text.
 const PROSE = new Set(['markdown', 'plaintext', 'text']);
+/**
+ * Text whose lines are drawn (12-16, UI note #1385: an ASCII-art paste opened wrapped at 390 px, its rows split): box
+ * drawing, borders made of + | - =, or columns held by runs of spaces on many of its lines. It opens unwrapped (the box
+ * scrolls sideways) and Wrap still turns wrapping on.
+ */
+function looksDrawn(text) {
+    const lines = String(text || '').split('\n').filter((l) => l.trim());
+    if (lines.length < 3) return false;
+    const drawn = lines.filter((l) => /[\u2500-\u259F]|^\s*[|+]|[-=_*#~.]{4,}|\S {3,}\S/.test(l)).length;
+    return drawn >= 3 && drawn >= lines.length * 0.3;
+}
 
 const NETWORK_URL = 'https://openvibe.network';
 
@@ -542,7 +553,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');
         // It scrolls (long lines, long pastes), so keyboard users must be able to reach and scroll it: a labelled region
         // in the tab order (axe scrollable-region-focusable, the browser check of 2026-10-27 on /p/icy-moon-90).
-        const code = `<div class="code-wrap${PROSE.has(hl.language) ? ' wrap' : ''}" data-code tabindex="0" role="region" aria-label="${isDoc ? 'Markdown source' : 'Paste content'}">
+        const code = `<div class="code-wrap${PROSE.has(hl.language) && (hl.language === 'markdown' || !looksDrawn(p.content)) ? ' wrap' : ''}" data-code tabindex="0" role="region" aria-label="${isDoc ? 'Markdown source' : 'Paste content'}">
     <pre class="gutter" aria-hidden="true">${gutter}</pre>
     <pre class="code"><code class="hljs language-${esc(hl.language)}" id="paste-content">${hl.html}</code></pre>
   </div>`;
@@ -872,5 +883,5 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
     return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
 }
 
-module.exports = {
+module.exports = { looksDrawn,
     captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName };
