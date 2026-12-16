@@ -385,6 +385,7 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
      each, 44 px in all, and nothing moves. */
   .filters .ov-sel { position: relative; }
   .filters .ov-sel::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
+  .filters .ov-sel { min-height: 44px !important; }
   /* UI note #1625 (12-16): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px) were under
      44 px on touch; an invisible ::after gives each 44 px without moving anything on the page. */
   .rss-link { position: relative; }
