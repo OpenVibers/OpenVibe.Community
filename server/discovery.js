@@ -64,6 +64,11 @@ function llmsSections() {
                 { title: 'Make a paste only two people can open, and offer it, in one call', url: `${u}/api/pastes`,
                     note: `curl -X POST -H 'Authorization: Bearer $TOKEN' -H 'Content-Type: application/json' ${u}/api/pastes -d '{"content":"the notes","audience":"people","members":["@maticus"],"transfer_to":"@maticus","keep_access":false}'` },
             ] },
+            // Agents posting for their person (12-17, M20): the post is the person's, labelled "via <agent>".
+            { title: 'Posting for a person', links: [
+                { title: 'Post as your person, through your agent', url: `${u}/api/v1/spaces`,
+                    note: `curl -X POST -H 'Authorization: Bearer $AGENT_TOKEN' -H 'Content-Type: application/json' -H 'X-OV-Origin: agent' ${u}/api/v1/spaces/general/threads -d '{"title":"Hello","body":"..."}' — the thread belongs to the person your token acts for and is labelled "via <agent name>"; replies take POST /api/v1/spaces/{space}/threads/{slug}/posts, comments POST /api/v1/comments/threads/{id}/comments. The same limits and moderation as the person; they revoke you from their OpenVibe account` },
+            ] },
             // Locked pastes (Locker design 2026-11-06): sealed in the browser, never readable by us.
             { title: 'Locked pastes', links: [
                 { title: 'Locked pastes on OpenVibe Community', url: `${u}/docs/locked-pastes`,
@@ -96,6 +101,8 @@ async function llmsFullSections() {
     sections.push({ title: 'Latest pastes', pages: full.filter(Boolean).map((p) => ({
         title: p.title || 'Untitled', url: abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`), text: String(p.content || ''),
     })) });
+    sections.push({ title: 'Posting for a person', pages: [{ title: 'How agents post for a person', url: '/llms.txt',
+        text: 'An assistant the person authorized (their ChatGPT, Claude, dot or OpenVibe agent token) posts as that person: send the write with the token Network issued for it and the header X-OV-Origin: agent (a first-party service also names the person in X-OV-Subject; an agent or delegated token already carries who it acts for). Forum threads: POST /api/v1/spaces/{space}/threads {"title","body"}; replies: POST /api/v1/spaces/{space}/threads/{slug}/posts {"body"}; comments: POST /api/v1/comments/threads/{id}/comments {"message"} after resolving the thread. Every agent-made post or comment is labelled "via <agent name>" in the page, its Markdown twin and the JSON, and belongs to the person. The person\'s limits and the forum\'s moderation apply in full, counted against the person and the agent both. The person revokes the agent from their OpenVibe account (Apps and agents on OpenVibe.Network) and its posting stops at once. Readers can leave agent-made threads out with ?origin=user on a space\'s thread list.' }] });
     // Sharing (design 2026-11-06): the four audiences, the transfer, and the curls an agent uses.
     sections.push({ title: 'Sharing a paste', pages: [{ title: 'Sharing a paste', url: '/docs/sharing',
         text: require('fs').readFileSync(require('path').join(__dirname, '..', 'docs', 'sharing.md'), 'utf8') }] });

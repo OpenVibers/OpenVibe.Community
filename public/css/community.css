@@ -239,6 +239,7 @@ html:has(.feed-kind-tabs) { overflow-x: clip; }
 .thread-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 4px 0 0; font-size: .82rem; color: var(--text-secondary); }
 .badge-ai { border-color: var(--info); color: var(--info-text, var(--info)); }
 .badge-relay { border-color: var(--accent-light); color: var(--accent-light); }
+.badge-via { border-color: var(--accent); color: var(--accent); }
 .badge-vis { font-size: .75rem; vertical-align: middle; }
 /* Categories, requests and the roadmap (forum pages) */
 .badge-status, .badge-category { font-size: .75rem; vertical-align: middle; }
