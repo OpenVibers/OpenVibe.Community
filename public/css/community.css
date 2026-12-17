@@ -386,10 +386,11 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
   .filters .ov-sel { position: relative; }
   .filters .ov-sel::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
   .filters .ov-sel { min-height: 44px !important; }
-  /* UI note #1625 (12-16): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px) were under
-     44 px on touch; an invisible ::after gives each 44 px without moving anything on the page. */
+  /* UI notes #1625/#1833 (12-16/17): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px)
+     were under 44 px on touch; an invisible ::after gives each at least 44 px (RSS -14px top/bottom = 45-46 px)
+     without moving anything on the page. */
   .rss-link { position: relative; }
-  .rss-link::after { content: ''; position: absolute; left: 0; right: 0; top: -13px; bottom: -13px; }
+  .rss-link::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
   .board-toolbar .btn, .board-toolbar .tool-btn { position: relative; }
   .board-toolbar .btn::after, .board-toolbar .tool-btn::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
 }
