@@ -484,8 +484,10 @@ async function createApp(opts = {}) {
     // The newest public pastes as RSS and Atom through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
     const sendPasteFeed = async (req, res, format) => {
         const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : '/feed.atom'}`;
+        const items = await discovery.pasteFeedItems();
+        const updated = items.reduce((max, it) => { const d = it.updated || it.published; const t = d ? Date.parse(d) : NaN; return Number.isFinite(t) && (!max || t > Date.parse(max)) ? new Date(t).toISOString() : max; }, null) || '1970-01-01T00:00:00.000Z';
         const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
-            language: 'en', selfUrl, items: await discovery.pasteFeedItems() }, { format });
+            language: 'en', publisher: { name: SITE_NAME, url: `${String(config.baseUrl).replace(/\/+$/, '')}/` }, updated, selfUrl, items }, { format });
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
         res.type(format === 'rss' ? 'application/rss+xml' : 'application/atom+xml').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
         const inm = req.headers && req.headers['if-none-match'];
