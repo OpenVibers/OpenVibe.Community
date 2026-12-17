@@ -39,6 +39,21 @@ const API_ROUTES = 'API routes with a variable in the path are code, not pages t
     + '- `PUT /api/v1/paste/{slug}/share` with {"audience":"people","members":[{"name":"@maticus","role":"viewer"}]}\n'
     + '- `POST /api/v1/paste/{slug}/share/transfer/{accept,decline,cancel}` with {"transfer_id":"<uuid>"} as the recipient (accept, decline) or the owner (cancel)';
 
+/** The public command line: collections people may read without sign-in, plus the home Markdown twin. */
+function commandLine() {
+    const u = String(config.baseUrl).replace(/\/+$/, '');
+    return `## Command line
+
+Public pastes, spaces, threads and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "${u}/api/pastes?limit=5" | jq '.pastes | map({slug, title})'
+curl -fsS "${u}/api/v1/spaces" | jq '.spaces | map(.slug)'
+curl -fsS "${u}/api/v1/spaces/general/threads?limit=5" | jq '.threads | map({slug, title})'
+curl -fsS -H "Accept: text/markdown" "${u}/" | head -20
+\`\`\``;
+}
+
 // The forum service (server/forum/service.js), when the app has one: threads join the sitemap,
 // the feeds and /llms-full.txt.
 let _forum = null;
@@ -56,7 +71,12 @@ function llmsSections() {
                 { title: 'Pulse', url: `${u}/pulse`, note: 'network activity', html: true },
             ] },
             // The API is a primary entry for an agent, not something to skip.
-            { title: 'API', links: [{ title: 'OpenAPI 3.1 document', url: `${u}/openapi.json`, note: 'every /api route, with its fields' }] },
+            { title: 'API', links: [
+                { title: 'OpenAPI 3.1 document', url: `${u}/openapi.json`, note: 'every /api route, with its fields' },
+                { title: 'Agent descriptor', url: `${u}/.well-known/agent.json`, note: 'what this site tells an agent about itself' },
+                { title: 'MCP servers', url: `${u}/.well-known/mcp.json`, note: 'the OpenVibe network MCP server' },
+                { title: 'The OpenVibe network for agents', url: 'https://openvibe.network/agents', note: 'every site and tool, MCP tools and CLI recipes' },
+            ] },
             // Sharing (design 2026-11-06): one audience and a transfer, from the page or from an agent. The two
             // routes with a {slug} are code in the llms.txt details, not links (API_ROUTES).
             { title: 'Sharing a paste', links: [
@@ -84,6 +104,8 @@ function llmsSections() {
 async function llmsFullSections() {
     const { markdownToText } = require('./render/markdown');
     const sections = [
+        // Recipes first so the 512 KiB truncation drops pages, never the command line.
+        { title: 'Command line', pages: [{ title: 'curl and jq recipes', url: abs('/llms.txt'), text: commandLine().replace(/^## Command line\n\n/, '') }] },
         { title: 'Content labels', pages: [{ title: 'Who wrote what', url: '/', text: CONTENT_LABELS }] },
     ];
     if (_forum) {
@@ -167,4 +189,4 @@ function postFeedItems(space, thread, posts) {
 
 function resetCaches() { _sitemap = null; _sitemapAt = 0; }
 
-module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, resetCaches };
+module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, commandLine, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, resetCaches };
