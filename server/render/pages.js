@@ -396,8 +396,8 @@ function whatIsHappening(roadmap, activity) {
 
 function homePage({ latest, fromStreams = [], languages, user, spaces = [], roadmap = [], activity = [], counts = {} }) {
     const body = showcase.hero({
-        title: 'Share it with a link.', accent: 'Talk about it here.',
-        lede: 'Paste code, logs, configs or a screenshot and get a short link that works anywhere. No account needed to read or share.',
+        title: 'Share code, logs or screenshots with a short link,', accent: 'and discuss them in one place.',
+        lede: 'Paste a file from your clipboard or a terminal and get a short link that works anywhere. No account needed to read or share.',
         // Two, side by side on a phone: the paste itself, then the list (signed in: your own; See all opens everyone's).
         actions: [
             { label: 'Start a paste', href: '/new', primary: true, icon: 'ov:paste' },
