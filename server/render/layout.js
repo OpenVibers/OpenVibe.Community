@@ -10,6 +10,7 @@
 const crypto = require('crypto');
 const ovServe = require('openvibe-shared/serve');
 const shell = require('openvibe-shared/shell');
+const seo = require('openvibe-shared/seo');
 const appIcon = require('openvibe-shared/app-icon');
 const fs = require('fs');
 const path = require('path');
@@ -111,7 +112,7 @@ function footerInit(opts) {
  * @param {object} o
  *   title, description, canonicalPath, robots ('index,follow'), ogType ('website'|'article'),
  *   ogImage, imageAlt, jsonLd (array), alternates ([{ hreflang, href }]), body (main HTML), active ('home'|'pastes'|'spaces'|'pulse'|'new'|'my'),
- *   feeds ([{ title, href }] RSS alternates; default: the latest-pastes feed),
+ *   feeds ([{ title, href }] RSS alternates; default: the latest-pastes RSS and Atom feeds via seo.feedLinkTags),
  *   historyType ('page'|'paste'), historyTitle, footerVariant ('full'|'compact'), bodyClass,
  *   styles (Shared stylesheets by name, linked before community.css so this site's rules win: ['showcase.css']),
  *   pageCss (this site's own stylesheets for one page, linked after community.css: ['modlog.css']),
@@ -123,7 +124,9 @@ function renderPage(o) {
     const canonical = abs(o.canonicalPath || '/');
     const nav = navbarInit(o);
     const foot = footerInit(o);
-    const feeds = o.feeds || [{ title: `${SITE_NAME} — latest pastes`, href: '/feed.xml' }];
+    const feedTags = o.feeds
+        ? o.feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`)
+        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', title: `${SITE_NAME} — latest pastes` }).split('\n');
     const image = o.ogImage || DEFAULT_OG_IMAGE;
 
     // shell.page writes the document, the SEO head and ai-summary, the theme-loader, navbar.js/footer.js
@@ -147,7 +150,7 @@ function renderPage(o) {
             appIcon.headTags({ site: 'community', iconBase: '/assets' }),
             // The shared card is 1200×630; a page's own image carries its own dimensions.
             image === DEFAULT_OG_IMAGE ? '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">' : '',
-            ...feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`),
+            ...feedTags,
             ...(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`),
             ...(o.inlineStyles || []).map((css) => `<style>${css}</style>`),
             `<link rel="stylesheet" href="${asset('css/community.css')}">`,

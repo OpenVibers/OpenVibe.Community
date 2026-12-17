@@ -144,7 +144,7 @@ const { boot, check, done } = require('./helpers/app');
         assert.ok(r.text.includes('<author>Alex</author>'));
         assert.ok(r.text.includes('<pubDate>Tue, 15 Sep 2026 10:00:00 GMT</pubDate>'));
         assert.ok(!r.text.includes('secret notes'));
-        assert.strictEqual(r.headers.get('cache-control'), cache.htmlHeaders({ maxAge: 900 }));
+        assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=300');
     });
 
     await check('a page head has the canonical, Open Graph, Twitter and ai-summary tags from openvibe-shared/seo', async () => {

@@ -72,6 +72,7 @@ function llmsSections() {
         ],
         optional: [
             { title: 'Sitemap', url: `${u}/sitemap.xml` },
+            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS and Atom (${u}/feed.atom) for newest public posts` },
             { title: 'Latest pastes (RSS)', url: `${u}/feed.xml` },
             { title: 'Latest threads (RSS)', url: `${u}/forum/feed.xml` },
             { title: 'Full text for language models', url: `${u}/llms-full.txt` },
@@ -132,9 +133,9 @@ async function sitemapRows() {
 }
 
 // ── Feed items (openvibe-shared/seo feedXml, 2.5.0 item shape) ──
-/** The latest pastes for /feed.xml. */
+/** The latest public pastes for /feed.xml and /feed.atom (newest 50). */
 async function pasteFeedItems() {
-    return (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw)).map((p) => {
+    return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
         const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
         return { title: p.title || 'Untitled', link: url, guid: url, description, content: description,
