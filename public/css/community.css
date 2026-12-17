@@ -769,3 +769,6 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 
 /* Task 82 (12-16): Latest pastes title links show keyboard focus (#970). */
 .ovk-card-link:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+
+/* Task 110 (12-16): Pulse fallback avatar letters are readable on a dark face (#1803). */
+.ovfd-face { background: #4b5563 !important; color: #fff !important; }
