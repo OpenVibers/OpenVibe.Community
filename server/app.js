@@ -13,7 +13,7 @@
  *   GET /p/:slug/raw    raw text       /api/v1/pulse/*         Pulse (pulse/api.js)
  *   GET /p/:slug/screenshot → image    /api/v1/relay/*         Discord relay admin (relay/api.js)
  *   GET /p/:slug/download              GET /api/health, /api/ready, /release.json, /metrics (loopback)
- *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /forum/feed.xml
+ *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /forum/feed.xml
  *   GET /my             signed-in user's pastes                /auth/login|callback|logout|me|refresh
  *   GET /forum …        spaces, threads, posts (forum/routes.js)    POST /release-metrics (open tabs' update reports)
  *   GET /s …            301/308 to /forum (old forum links)
@@ -26,6 +26,7 @@
  * Community itself is the only authority for: the native API (pastes/api.js), pages, raw text
  * and screenshots all come from the store.
  */
+const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
@@ -480,9 +481,19 @@ async function createApp(opts = {}) {
         try { rows = await discovery.sitemapRows(); } catch { return res.status(503).end(); }
         res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.sitemapXml(rows));
     });
-    app.get('/feed.xml', wrap(async (_req, res) => res.type('application/rss+xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 900 }))
-        .send(seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
-            language: 'en', selfUrl: `${config.baseUrl}/feed.xml`, items: await discovery.pasteFeedItems() }, { format: 'rss' }))));
+    // The newest public pastes as RSS and Atom through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
+    const sendPasteFeed = async (req, res, format) => {
+        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : '/feed.atom'}`;
+        const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
+            language: 'en', selfUrl, items: await discovery.pasteFeedItems() }, { format });
+        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        res.type(format === 'rss' ? 'application/rss+xml' : 'application/atom+xml').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        const inm = req.headers && req.headers['if-none-match'];
+        if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
+        return res.send(xml);
+    };
+    app.get('/feed.xml', wrap((req, res) => sendPasteFeed(req, res, 'rss')));
+    app.get('/feed.atom', wrap((req, res) => sendPasteFeed(req, res, 'atom')));
     // GET /<key>.txt — the IndexNow key file (only when a key is configured; it serves itself).
     if (indexnow.enabled) app.use(indexnow.keyFile);
     // /.well-known/security.txt (RFC 9116, SEO-30). Contact, Expires and Canonical are required; Canonical is
