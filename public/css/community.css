@@ -766,3 +766,6 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 .board-foot-h { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
 .board-foot-part p { margin: 0; overflow-wrap: anywhere; }
 .board-foot-who { font-size: 14px; }
+
+/* Task 82 (12-16): Latest pastes title links show keyboard focus (#970). */
+.ovk-card-link:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
