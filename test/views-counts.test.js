@@ -10,7 +10,7 @@ const { pasteRef, threadRef, postRef } = require('../server/views/refs');
 
 (async () => {
     const viewer = ids.newId('user'), other = ids.newId('user');
-    const calls = { token: [], public: [], real: [] };
+    const calls = { token: [], public: [], real: [], chat: [] };
     const viewsByKey = new Map(), peopleByKey = new Map();
     let realActive = 0, realMaxActive = 0;
     const fetchImpl = async (url, opts = {}) => {
@@ -18,6 +18,10 @@ const { pasteRef, threadRef, postRef } = require('../server/views/refs');
         if (u.href === 'https://network.test/oauth/token') {
             calls.token.push(String(opts.body || ''));
             return { ok: true, status: 200, json: async () => ({ access_token: 'svc_media_token', token_type: 'Bearer', expires_in: 3600 }) };
+        }
+        if (u.hostname === 'media.test' && u.pathname === '/api/v1/views' && (opts.method || 'GET') === 'POST') {
+            calls.chat.push({ body: JSON.parse(String(opts.body || '{}')), auth: String((opts.headers || {}).Authorization || '') });
+            return { ok: true, status: 200, json: async () => ({ results: [{ accepted: true, counted: true, engaged: true }] }) };
         }
         if (u.hostname === 'media.test' && u.pathname === '/api/v1/views/counts') {
             if (u.searchParams.get('real') === '1') {
@@ -97,6 +101,27 @@ const { pasteRef, threadRef, postRef } = require('../server/views/refs');
     const nd = await noAuth.decorate(solo, { refOf: pasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: viewer });
     assert.deepStrictEqual(nd, { hasReal: false });
     assert.strictEqual('views_real' in solo[0], false);
+
+    // A reply is a chat for its author (12-17, M11): recordChat posts one chat event under the thread ref,
+    // acting for the person (media.views.record scope), and is a quiet no-op without a subject or credentials.
+    assert.strictEqual(await media.recordChat(threadRef({ id: 9 }), viewer), true);
+    assert.strictEqual(calls.chat.length, 1);
+    assert.deepStrictEqual(calls.chat[0].body, { events: [{ ref: { service: 'community', kind: 'thread', id: '9' }, how: 'chat', seconds: 0, subject: viewer }] });
+    assert.strictEqual(calls.chat[0].auth, 'Bearer ' + 'svc_media_token', 'Community\'s Media service token');
+    assert.ok(calls.token.some((b) => String(b).includes('media.views.record')), 'the token is scoped media.views.record');
+    assert.strictEqual(await media.recordChat(threadRef({ id: 9 }), 'not-a-subject'), false, 'no subject, no event');
+    assert.strictEqual(await media.recordChat(null, viewer), false, 'no ref, no event');
+    assert.strictEqual(calls.chat.length, 1, 'the refusals above made no call');
+    assert.strictEqual(await noAuth.recordChat(threadRef({ id: 9 }), viewer), false, 'no service credentials, no event');
+    assert.strictEqual(calls.chat.length, 1);
+
+    // The reply hook itself: both reply paths in the forum service record the chat, and app.js wires it.
+    const fs = require('fs');
+    const path = require('path');
+    const serviceSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'forum', 'service.js'), 'utf8');
+    assert.strictEqual((serviceSrc.match(/recordChat\(threadRef\(thread\), post\.author_subject\)/g) || []).length, 2, 'both reply paths (linked comment thread and local post) record the chat');
+    const appSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'app.js'), 'utf8');
+    assert.ok(appSrc.includes('follows, mediaViews }'), 'app.js hands the recorder to the forum service');
 
     // Ref shapes for the kinds.
     assert.strictEqual(pasteRef({ slug: 'a' }).id, 'a');
