@@ -29,7 +29,7 @@ const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 function boardRow(sp) {
     const icon = sp.style === 'forum' ? 'chat' : 'fire';
     const last = sp.last_post
-        ? `<a href="${esc(sp.last_post.thread.url)}#post-${Number(sp.last_post.id)}">${esc(ld.clean(sp.last_post.thread.title, 48))}</a><span class="small muted">by ${sp.last_post.author ? wearName(sp.last_post.author, sp.last_post.author.display_name || sp.last_post.author.username || 'someone') : 'someone'} · ${timeTag(sp.last_post.created_at)}</span>`
+        ? `<a href="${esc(sp.last_post.thread.url)}#post-${Number(sp.last_post.id)}">${esc(ld.clean(sp.last_post.thread.title, 48))}</a><span class="small muted">by ${sp.last_post.author ? wearName(sp.last_post.author, sp.last_post.author.display_name || sp.last_post.author.username || 'someone') : 'someone'}${sp.last_post.author && sp.last_post.author.via && sp.last_post.author.via.name ? ` <span class="badge badge-via" title="Posted by ${esc(sp.last_post.author.via.name)} for this person, with their permission">via ${esc(sp.last_post.author.via.name)}</span>` : ''} · ${timeTag(sp.last_post.created_at)}</span>`
         : '<span class="muted small">No posts yet</span>';
     const children = (sp.children || []).length ? `<p class="small board-children">Child boards: ${sp.children.map((c) => `<a href="/forum/${esc(c.slug)}">${esc(c.name)}</a>`).join(', ')}</p>` : '';
     return `<tr>
