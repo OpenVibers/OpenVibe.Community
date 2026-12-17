@@ -37,7 +37,7 @@ const { boot, check, done } = require('./helpers/app');
         has(r.text, '/shared/theme-loader.js?v=');
         has(r.text, '/shared/navbar.js?v=');
         has(r.text, '/shared/footer.js?v=');
-        has(r.text, '<h1>Share it with a link.<span class="sc-accent"> Talk about it here.</span></h1>');
+        has(r.text, '<h1>Share code, logs or screenshots with a short link,<span class="sc-accent"> and discuss them in one place.</span></h1>');
         has(r.text, '/shared/showcase.css?v=');
         // The front page is a taste and a door (2026-10-29): at most two hero actions; the newest pastes as a rail of the
         // shared kit's cards (kit.css + room.css, kit-web.js through community.js) with See all; the kinds as quick
