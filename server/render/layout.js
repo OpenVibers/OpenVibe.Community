@@ -101,6 +101,7 @@ function footerInit(opts) {
                 { name: 'New paste', url: '/new' },
                 { name: 'My pastes', url: '/my' },
                 { name: 'Roadmap', url: '/forum/roadmap' },
+                { name: 'Developer API & llms.txt', url: '/llms.txt' },
                 { name: 'Source code', url: 'https://github.com/OpenVibers/OpenVibe.Community' },
             ],
         }],

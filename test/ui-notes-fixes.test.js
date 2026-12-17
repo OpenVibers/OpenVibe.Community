@@ -11,7 +11,7 @@ assert.match(blocks, /\.filters \.ov-sel \{ position: relative; \}/);
 assert.match(blocks, /\.filters \.ov-sel::after \{[^}]*top: -4px; bottom: -4px;[^}]*\}/);
 assert.ok(!blocks.includes('.filters select'), 'the dead native-select rule is gone');
 assert.match(blocks, /\.rss-link \{ position: relative; \}/);
-assert.match(blocks, /\.rss-link::after \{[^}]*top: -13px; bottom: -13px;[^}]*\}/);
+assert.match(blocks, /\.rss-link::after \{[^}]*top: -14px; bottom: -14px;[^}]*\}/);
 assert.match(blocks, /\.board-toolbar \.btn, \.board-toolbar \.tool-btn \{ position: relative; \}/);
 assert.match(blocks, /\.board-toolbar \.btn::after, \.board-toolbar \.tool-btn::after \{[^}]*top: -4px; bottom: -4px;[^}]*\}/);
 assert.match(css, /body \.ovh-face, body \.ovh-av \{ background: var\(--accent-strong, var\(--accent, #3472d8\)\); color: var\(--on-accent-strong, var\(--on-accent, #fff\)\); \}/);
