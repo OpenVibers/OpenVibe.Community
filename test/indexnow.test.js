@@ -9,11 +9,12 @@ const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
 
 const KEY = 'k'.repeat(32);
+const noDrill = { LIVE_DRILL: '', MEDIA_DRILL: '', COMMUNITY_DRILL: '', EVENTS_DRILL: '' };
 const json = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 (async () => {
     delete process.env.INDEXNOW_KEY;
-    const off = await boot({ authority: 'community', env: { INDEXNOW_KEY: '' }, pasteLimits: { cooldownSeconds: 0 } });
+    const off = await boot({ authority: 'community', env: { ...noDrill, INDEXNOW_KEY: '' }, pasteLimits: { cooldownSeconds: 0 } });
     await check('without a key IndexNow is off: no key route and nothing sent', async () => {
         assert.strictEqual(off.app.locals.indexnow.enabled, false);
         const res = await off.get(`/${KEY}.txt`);
@@ -21,15 +22,42 @@ const json = (body) => ({ method: 'POST', headers: { 'content-type': 'applicatio
     });
     await off.close();
 
-    const on = await boot({ authority: 'community', env: { INDEXNOW_KEY: KEY } });
-    await check('with a key the key file answers text/plain with the key', async () => {
+    const silent = await boot({ authority: 'community', env: { ...noDrill, INDEXNOW_KEY: KEY } });
+    await check('a configured key stays silent in test mode without injected transport', async () => {
+        assert.strictEqual(silent.app.locals.indexnow.enabled, false);
+        assert.strictEqual((await silent.get(`/${KEY}.txt`)).status, 404);
+    });
+    await silent.close();
+
+    // Exercise the production configuration on loopback. Never let any transport reach a real engine.
+    const attempts = [];
+    const refuseRemote = async (url) => {
+        attempts.push(String(url));
+        throw new Error('No outbound requests expected while serving an IndexNow key file');
+    };
+    const appOpts = { fetchImpl: refuseRemote, roadmapFetch: refuseRemote };
+    const on = await boot({ authority: 'community', env: { ...noDrill, NODE_ENV: 'production', INDEXNOW_KEY: KEY }, appOpts });
+    await check('production with a key serves GET and HEAD as text/plain, without sending a ping', async () => {
         assert.strictEqual(on.app.locals.indexnow.enabled, true);
         const res = await on.get(`/${KEY}.txt`);
         assert.strictEqual(res.status, 200, res.text);
         assert.match(res.headers.get('content-type'), /text\/plain/);
         assert.strictEqual(res.text, KEY);
+        const head = await on.get(`/${KEY}.txt`, { method: 'HEAD' });
+        assert.strictEqual(head.status, 200);
+        assert.match(head.headers.get('content-type'), /text\/plain/);
+        assert.strictEqual(head.text, '');
+        assert.deepStrictEqual(attempts, []);
     });
     await on.close();
+
+    const drill = await boot({ authority: 'community', env: { ...noDrill, NODE_ENV: 'production', INDEXNOW_KEY: KEY, COMMUNITY_DRILL: '1' }, appOpts });
+    await check('a production drill does not mount or send even with a key and injected transport', async () => {
+        assert.strictEqual(drill.app.locals.indexnow.enabled, false);
+        assert.strictEqual((await drill.get(`/${KEY}.txt`)).status, 404);
+        assert.deepStrictEqual(attempts, []);
+    });
+    await drill.close();
 
     // A spy in place of the module's HTTP send: records every pingSoon batch.
     const pings = [];
@@ -40,7 +68,7 @@ const json = (body) => ({ method: 'POST', headers: { 'content-type': 'applicatio
         ping: async () => ({ sent: 0, status: 0 }),
         flush: async () => ({ sent: 0, status: 0 }),
     };
-    const t = await boot({ authority: 'community', pasteLimits: { cooldownSeconds: 0 }, env: { INDEXNOW_KEY: '' }, appOpts: { indexnow: spy } });
+    const t = await boot({ authority: 'community', pasteLimits: { cooldownSeconds: 0 }, env: { ...noDrill, INDEXNOW_KEY: '' }, appOpts: { indexnow: spy } });
 
     await check('a draft (unlisted) never pings', async () => {
         const r = await t.get('/api/pastes', json({ content: 'a draft', visibility: 'unlisted' }));
