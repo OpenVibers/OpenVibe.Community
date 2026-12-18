@@ -9,7 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { boot, check, done } = require('./helpers/app');
-const { authorHtml } = require('../server/render/pages');
+const { authorHtml, avatarUrl } = require('../server/render/pages');
 
 const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
 
@@ -28,6 +28,11 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
         assert.match(authorHtml({ owner_subject: S, username: 'ana', display_name: 'Ana' }), /data-ov-subject=/, 'a paste\'s owner');
         assert.match(authorHtml({ author_subject: S, username: 'ana', display_name: 'Ana' }), /data-ov-subject=/, 'a comment\'s author');
         assert.ok(!/data-ov-user/.test(authorHtml({ username: 'not a username', display_name: 'N' }, { link: false })), 'an invalid username is not marked');
+        // Avatars follow the same rule (audit B): subject first, username only as fallback.
+        assert.ok(avatarUrl({ subject: S, username: 'ana' }, 96).includes(`/avatar/u/${S}?s=96`), 'avatarUrl prefers the subject form');
+        assert.ok(avatarUrl({ username: 'ana' }, 96).includes('/avatar/ana?s=96'), 'avatarUrl falls back to the username form');
+        const html = authorHtml({ subject: S, username: 'ana', display_name: 'Ana' });
+        assert.ok(html.includes(`/avatar/u/${S}`) && !html.includes('/avatar/ana'), 'the byline avatar prefers the subject form');
         for (const p of [
             { subject: S, username: 'ana', display_name: 'OpenVibe AI', is_ai: true },
             { owner_subject: S, username: 'ana', display_name: 'AI', origin: 'ai' },
