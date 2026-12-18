@@ -113,7 +113,9 @@ function authorName(p) { return p.display_name || p.username || 'Anonymous'; }
 function avatarUrl(p, size = 96) {
     if (!p) return null;
     if (p.avatar_url) return /^https?:\/\//i.test(p.avatar_url) ? p.avatar_url : `${config.liveUrl}${p.avatar_url.startsWith('/') ? '' : '/'}${p.avatar_url}`;
-    return p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=${size}` : null;
+    const subject = wearerOf(p);
+    return subject ? `${config.networkUrl}/avatar/u/${subject}?s=${size}`
+        : p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=${size}` : null;
 }
 // A person's Network subject: their name then wears what they wear (openvibe-shared items.js, loaded by community.js).
 // 12-16, the owner: "users are still missing their hats/equips/name effects … that needs to applies to user's names
@@ -145,7 +147,9 @@ function authorHtml(p, { link = true } = {}) {
     const avatarSrc = p.avatar_url ? (/^https?:\/\//i.test(p.avatar_url) ? p.avatar_url : `${config.liveUrl}${p.avatar_url.startsWith('/') ? '' : '/'}${p.avatar_url}`) : null;
     // No picture on the paste's own record: the network's avatar address answers for any account (the person's
     // picture, or a generated initial), so an author looks the same here as on every other OpenVibe site.
-    const netAvatar = !avatarSrc && p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=44` : null;
+    const subject = wearerOf(p);
+    const netAvatar = !avatarSrc ? (subject ? `${config.networkUrl}/avatar/u/${subject}?s=44`
+        : p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=44` : null) : null;
     const avatar = (avatarSrc || netAvatar)
         ? `<img class="avatar" src="${esc(mediaW(avatarSrc || netAvatar, 96))}" alt="" loading="lazy" width="22" height="22">`
         : `<span class="avatar avatar-letter" aria-hidden="true">${initial}</span>`;
