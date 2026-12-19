@@ -54,6 +54,7 @@ const { sniffImage } = require('../media/sniff-image');
 const reactions = require('./reactions');
 const moderation = require('./moderation');
 const blocks = require('../identity/blocks');
+const { threadRef } = require('../views/refs');
 const commentStore = require('../comments/store');
 const forumLinks = require('../comments/forum-links');
 const STYLES = ['feed', 'forum'];
@@ -99,7 +100,7 @@ const THREADS_PER_DAY = 20;
 
 const contentLabels = require('./labels');
 
-function createForumService({ db, network = null, pulse = null, relay = null, vip = null, media = null, chatRooms = null, limits = {}, config = {}, indexnow = null, fetchImpl = globalThis.fetch, follows = null } = {}) {
+function createForumService({ db, network = null, pulse = null, relay = null, vip = null, media = null, chatRooms = null, limits = {}, config = {}, indexnow = null, fetchImpl = globalThis.fetch, follows = null, mediaViews = null } = {}) {
     let commentService = null;
     let pasteService = null;
     const authors = createAuthors({ db, network });
@@ -1218,6 +1219,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 postLimiter.record(w.key, text);
                 const post = await store.getPost(db, (await commentStore.getComment(db, out.comment.id)).forum_post_id);
                 await attach(images, post.id);
+                // A reply is a chat (engaged) for the person who wrote it (12-17, M11).
+                if (mediaViews) await mediaViews.recordChat(threadRef(thread), post.author_subject);
                 const projections = await authors.projectionsFor([post.author_subject]);
                 const position = (await db.prepare('SELECT COUNT(*) AS c FROM posts WHERE thread_id = ? AND id <= ?').get(thread.id, post.id)).c;
                 const page = Math.max(Math.ceil(position / POSTS_PER_PAGE), 1);
@@ -1234,6 +1237,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             postLimiter.record(w.key, text);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
+            // A reply is a chat (engaged) for the person who wrote it (12-17, M11).
+            if (mediaViews) await mediaViews.recordChat(threadRef(thread), post.author_subject);
             if (pulse) await hook(async () => await pulse.postCreated(post, thread, space, { picture: images[0] && images[0].url }));
             if (relay) await hook(async () => await relay.enqueuePost(post, thread, space));
             const projections = await authors.projectionsFor([post.author_subject]);

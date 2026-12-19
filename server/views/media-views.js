@@ -7,6 +7,9 @@
  * The creator's own items also get the real side from `?real=1` with Community's service token (audience
  * openvibe.media): at most 12 refs a page, at most 4 calls in flight, never cached, and only when the viewer's
  * subject is the item's owner. Other people's items never carry real numbers.
+ *
+ * Writes (12-17, M11): `recordChat` posts one chat event for a reply's author (media.views.record, asserted
+ * subject) under the thread's ref, so the poster is engaged and counted a chatter in Media's store.
  */
 const { serviceAuth } = require('openvibe-contracts');
 const config = require('../config');
@@ -33,6 +36,13 @@ function createMediaViews({ config: cfg = config, fetchImpl = globalThis.fetch, 
         ? serviceAuth.createTokenClient({
             tokenUrl: `${cfg.networkInternalUrl}/oauth/token`, clientId: cfg.oauth.clientId, clientSecret: cfg.oauth.clientSecret,
             audience: 'openvibe.media', scope: 'media.object.read', fetchImpl,
+        })
+        : null;
+    // Recording for a person needs its own token: the capability is asked for as the scope (media.views.record).
+    const recordTokens = cfg.oauth && cfg.oauth.clientSecret
+        ? serviceAuth.createTokenClient({
+            tokenUrl: `${cfg.networkInternalUrl}/oauth/token`, clientId: cfg.oauth.clientId, clientSecret: cfg.oauth.clientSecret,
+            audience: 'openvibe.media', scope: 'media.views.record', fetchImpl,
         })
         : null;
     const cache = new Map(); // key → { at, views }
@@ -175,7 +185,36 @@ function createMediaViews({ config: cfg = config, fetchImpl = globalThis.fetch, 
         return { hasReal };
     }
 
-    return { publicViews, ownRealViews, decorate };
+    /**
+     * Record one chat for a person — a Community reply (12-17, M11): Media accepts the asserted subject
+     * from a service holding media.views.record (its audience token, scoped for this call), and counts
+     * the poster engaged at once under the thread's ref. Fire-and-forget by contract: never rejects and
+     * never throws into the reply that already succeeded; false when there is no token, no such subject,
+     * or Media did not take it (the grant seeds with the contracts pin round — until then this is inert).
+     */
+    async function recordChat(refRaw, subject) {
+        const ref = normRef(refRaw);
+        if (!ref || !recordTokens || typeof subject !== 'string' || !SUBJECT_RE.test(subject)) return false;
+        let auth;
+        try { auth = await recordTokens.authHeaders(); } catch { return false; }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+        try {
+            const res = await fetchImpl(`${base}/api/v1/views`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...auth },
+                body: JSON.stringify({ events: [{ ref, how: 'chat', seconds: 0, subject }] }),
+                signal: ctrl.signal,
+            });
+            return !!(res && res.status >= 200 && res.status < 300);
+        } catch {
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    return { publicViews, ownRealViews, decorate, recordChat };
 }
 
 module.exports = { createMediaViews, REFS_PER_CALL, OWN_REFS_LIMIT, OWN_IN_FLIGHT, TTL_MS };
