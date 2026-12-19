@@ -94,6 +94,36 @@ function createNetworkIdentity({ config, db, fetchImpl = globalThis.fetch } = {}
         return data.subjects;
     }
 
+    // The owning service's read of an agent (Network slice 6): its name, whether it is still active, and
+    // the delegated grants it holds at this audience. Community asks when an agent token posts for a person
+    // (X-OV-Origin: agent), so a revoked agent or a revoked grant is refused at once, not when its token
+    // happens to expire. Needs network.project.read for svc:community (Network seeds it).
+    const agentTokens = serviceAuth.createTokenClient({
+        tokenUrl: `${base}/oauth/token`,
+        clientId: config.oauth.clientId,
+        clientSecret: config.oauth.clientSecret,
+        audience: 'openvibe.network',
+        scope: 'network.project.read',
+        fetchImpl,
+    });
+
+    /** One agent's Network view ({ agent, grants, budgets }), or null when the id is unknown there. */
+    async function agentView(agentId, retried = false) {
+        const res = await fetchImpl(`${base}/internal/agents/${encodeURIComponent(agentId)}`, {
+            headers: { Accept: 'application/json', ...(await agentTokens.authHeaders()) },
+            signal: AbortSignal.timeout(8000),
+        });
+        if (res.status === 401 && !retried) { agentTokens.invalidate(); return await agentView(agentId, true); }
+        const data = await res.json().catch(() => null);
+        if (res.status === 404) return null;
+        if (!res.ok || !data || !data.agent) {
+            const err = new Error(`agent read ${res.status}: ${(data && (data.detail || data.error)) || 'bad response'}`);
+            err.status = res.status;
+            throw err;
+        }
+        return data;
+    }
+
     /** Subject ids → projections (and cache them). */
     async function resolveSubjects(subjectIds) {
         const map = await resolveChunks(subjectIds, (chunk) => ({ subject_ids: chunk }));
@@ -179,7 +209,7 @@ function createNetworkIdentity({ config, db, fetchImpl = globalThis.fetch } = {}
         return map;
     }
 
-    return { resolveSubjects, resolveLegacy, subjectForUsername, rememberClaims, projections, testSubjects, tokens };
+    return { resolveSubjects, resolveLegacy, subjectForUsername, rememberClaims, projections, testSubjects, tokens, agentView };
 }
 
 module.exports = { createNetworkIdentity, PROJECTION_TTL_MS };

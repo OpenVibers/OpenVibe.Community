@@ -15,8 +15,13 @@
  *       person: subject stays null). X-OV-Source-Ref may carry a JSON EntityRef (e.g. the stream).
  *       X-OV-Staff: 1 vouches that the acting person is staff; it needs community.paste.moderate
  *       (pastes) or community.comment.moderate (comments and the forum).
- *       Developer-app (app:…) and module (mod:…) tokens act only for the person in their
+ *       Developer-app (app:…), module (mod:…) and agent (agent:…) tokens act only for the person in their
  *       on_behalf_of claim: X-OV-Subject naming anyone else is refused, and sandbox tokens are too.
+ *       With X-OV-Origin: agent the write is the person's own, labelled with the agent that made it
+ *       (viewer.agent { by, name, scope }): an agent token's name and still-held grants are read back from
+ *       the Network, so a revoked agent or grant is refused here. A delegated person token (typ
+ *       'delegated', the SDK's typed pattern) presented as a Bearer arrives as the person with
+ *       viewer.agent set too; its scope decides read-only or write, and it is never a browser session.
  *
  * Identity never comes from a request body or query. A request that presents a service token is
  * judged on that token alone: a bad one is refused, never downgraded to anonymous.
@@ -30,7 +35,7 @@ const { verifyServiceToken } = require('openvibe-sdk/auth');
 const { staff: staffMap } = require('openvibe-contracts');
 // The roles that hold staff moderation today (kept for callers; gates ask staffMap.can instead).
 const STAFF_ROLES = new Set(['admin', 'global_mod']);
-const PRINCIPAL_SUB = /^(svc|app|mod):/;
+const PRINCIPAL_SUB = /^(svc|app|mod|agent):/;
 const AUDIENCE = 'openvibe.community';
 
 class ViewerError extends Error {
@@ -41,6 +46,28 @@ const ANONYMOUS = Object.freeze({ kind: 'anonymous', subject: null, staff: false
 
 function isActingSubject(v) {
     return typeof v === 'string' && (ids.isSubjectId('user', v) || ids.isSubjectId('guest', v));
+}
+
+/** First-party service principals by the name people know them at. */
+const SERVICE_NAMES = { live: 'Live', codes: 'Codes', actor: 'Actor', dot: 'the dot', ai: 'AI', community: 'Community', media: 'Media', chat: 'Chat', network: 'Network', connect: 'Connect', events: 'Events' };
+
+/**
+ * The name a write is labelled with: the minter's own words when the token carries them (act.name), else
+ * the acting principal said plainly. The id beside it (viewer.agent.by) is the part the token proves.
+ */
+function agentName(by, claimed) {
+    const name = String(claimed || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (name) return name;
+    const sub = String(by || '');
+    if (sub.startsWith('svc:')) {
+        const id = sub.slice(4);
+        return SERVICE_NAMES[id] || id.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+    if (sub.startsWith('app:')) return 'an app';
+    if (sub.startsWith('mod:')) return 'a module';
+    if (sub.startsWith('agent:')) return 'an agent';
+    if (sub.startsWith('ck_')) return 'an app key';
+    return 'an agent';
 }
 
 /** Does this viewer's service token grant the capability? (Browsers and anonymous: never.) */
@@ -64,8 +91,8 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
         }
 
         const originHeader = req.get('x-ov-origin');
-        if (originHeader && originHeader !== 'ai' && originHeader !== 'user') throw new ViewerError(400, 'request.invalid_origin', 'X-OV-Origin must be "ai" or "user"');
-        const origin = originHeader === 'ai' ? 'ai' : 'user';
+        if (originHeader && originHeader !== 'ai' && originHeader !== 'user' && originHeader !== 'agent') throw new ViewerError(400, 'request.invalid_origin', 'X-OV-Origin must be "ai", "user" or "agent"');
+        const origin = originHeader === 'ai' ? 'ai' : originHeader === 'agent' ? 'agent' : 'user';
 
         const subjectHeader = req.get('x-ov-subject');
         let subject = null;
@@ -74,7 +101,8 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
             if (!firstParty && subjectHeader !== claims.on_behalf_of) {
                 throw new ViewerError(403, 'subject.not_delegated', 'an app acts only for the person who authorized it (on_behalf_of)');
             }
-            // AI output is never attributed to a person, even if the caller also names one.
+            // AI output is never attributed to a person, even if the caller also names one. An agent
+            // writing for its person (origin 'agent') is attributed to that person, with the label beside it.
             subject = origin === 'ai' ? null : subjectHeader;
         } else if (!firstParty && ids.isSubjectId('user', claims.on_behalf_of)) {
             subject = origin === 'ai' ? null : claims.on_behalf_of;
@@ -101,7 +129,29 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
             staff = c.allowed;
             vouchesStaff = true;
         }
-        return { kind: 'service', service: claims.sub, claims, subject, origin, sourceRef, staff, vouchesStaff };
+        // An agent posting for its person: the post is the person's, labelled with who made it. An agent
+        // token's name and still-held grants come back from the Network now, so revoking the agent (or one
+        // of its grants) at the account stops its posts at once, token unexpired or not.
+        let agent = null;
+        if (origin === 'agent') {
+            if (!subject) throw new ViewerError(400, 'request.agent_no_subject', 'X-OV-Origin: agent needs the person it posts for (X-OV-Subject, or the token\'s on_behalf_of)');
+            agent = { by: String(claims.sub), name: agentName(claims.sub, claims.act && claims.act.name), scope: 'write' };
+            if (String(claims.sub).startsWith('agent:')) {
+                if (!network || typeof network.agentView !== 'function') throw new ViewerError(503, 'identity.unavailable', 'the Network agent read is not available');
+                let view;
+                try { view = await network.agentView(String(claims.sub).slice('agent:'.length)); }
+                catch { throw new ViewerError(503, 'identity.unavailable', 'the Network agent read did not answer'); }
+                const mine = (view && view.agent && view.agent.owner && view.agent.owner.id) || null;
+                const held = new Set(((view && view.grants) || [])
+                    .filter((g) => (g.effective_mode ? g.effective_mode === 'auto' : g.mode === 'auto'))
+                    .map((g) => g.capability));
+                const revoked = !view || !view.agent || view.agent.status !== 'active' || (mine && mine !== subject)
+                    || (claims.cap || []).some((c) => !held.has(c));
+                if (revoked) throw new ViewerError(403, 'agent.revoked', 'this agent may no longer post for this person');
+                if (view.agent.name) agent.name = agentName(agent.by, view.agent.name);
+            }
+        }
+        return { kind: 'service', service: claims.sub, claims, subject, origin, sourceRef, staff, vouchesStaff, agent };
     }
 
     async function fromUserToken(token) {
@@ -123,6 +173,25 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
     }
 
     /**
+     * A delegated person token as a Bearer: the person, never staff, with viewer.agent saying who acts
+     * for them and whether the token allows writes. Only ever taken from the Authorization header —
+     * a delegated token in a session cookie is no session (the SDK's rule, kept here too).
+     */
+    async function fromDelegated(token) {
+        if (!auth || typeof auth.verifyDelegated !== 'function') return null;
+        const claims = await auth.verifyDelegated(token);
+        if (!claims) return null;
+        if (revocations && revocations.isRevoked(claims)) return null;
+        const subject = ids.isSubjectId('user', claims.subject_id) ? claims.subject_id : null;
+        if (!subject) return null;
+        const by = String((claims.delegated && claims.delegated.by) || (claims.act && claims.act.sub) || '');
+        if (!by) return null;
+        const user = claimsToUser(claims);
+        return { kind: 'user', subject, staff: false, discussionStaff: false, origin: 'agent', user, token,
+            agent: { by, name: agentName(by, claims.act && claims.act.name), scope: claims.delegated.scope, via: 'delegated' } };
+    }
+
+    /**
      * Resolve the caller. opts.services=false (server-rendered pages) treats a service token as
      * no identity at all: pages are for browsers.
      */
@@ -131,6 +200,10 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
         if (header.startsWith('Bearer ')) {
             const token = header.slice(7).trim();
             const payload = decodeJwtPayload(token);
+            if (payload && payload.typ === 'delegated') {
+                if (opts.services === false) return ANONYMOUS;
+                return (await fromDelegated(token)) || ANONYMOUS;
+            }
             if (payload && typeof payload.sub === 'string' && PRINCIPAL_SUB.test(payload.sub)) {
                 if (opts.services === false) return ANONYMOUS;
                 return await fromServiceToken(req, token);
@@ -158,4 +231,4 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
     return { resolve, middleware };
 }
 
-module.exports = { createViewerResolver, hasCap, isActingSubject, ANONYMOUS, STAFF_ROLES, ViewerError };
+module.exports = { createViewerResolver, hasCap, isActingSubject, agentName, ANONYMOUS, STAFF_ROLES, ViewerError };

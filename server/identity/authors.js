@@ -23,22 +23,31 @@ function createAuthors({ db, network = null }) {
      * label for AI output, the Discord name (relayName; is_relay) for a reply written on Discord,
      * null for anonymous writes.
      */
-    function author(subject, origin, projections, relayName = null) {
+    function author(subject, origin, projections, relayName = null, via = null) {
         if (origin === 'ai') return { subject: null, username: null, display_name: AI_DISPLAY_NAME, avatar_url: null, profile_color: null, is_ai: true };
         if (origin === 'discord') return { subject: null, username: null, display_name: relayName || 'Discord', avatar_url: null, profile_color: null, is_relay: true, relay: 'discord' };
         if (origin === 'system' && !subject) return { subject: null, username: null, display_name: 'OpenVibe', avatar_url: null, profile_color: null, is_system: true };
         if (!subject) return null;
         const p = projections.get(subject);
-        return {
+        const personAuthor = {
             subject,
             username: p ? p.username : null,
             display_name: p ? (p.display_name || p.username) : null,
             avatar_url: p ? p.avatar_url : null,
             profile_color: p ? p.profile_color : null,
         };
+        // Written by an agent the person authorized: the person's name, with who made it beside it
+        // (12-17, M20), so a reader always sees "via <agent>" in HTML, the twins and the JSON alike.
+        if (origin === 'agent' && via && via.name) personAuthor.via = { name: via.name, by: via.by || null };
+        return personAuthor;
     }
 
-    return { projectionsFor, author };
+    return { projectionsFor, author, viaOf };
 }
 
-module.exports = { createAuthors, AI_DISPLAY_NAME };
+/** The { name, by } a row was labelled with, or null for a person's own words. */
+function viaOf(row) {
+    return row && row.via_name ? { name: row.via_name, by: row.via_by || null } : null;
+}
+
+module.exports = { createAuthors, AI_DISPLAY_NAME, viaOf };

@@ -216,7 +216,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
 
     router.get('/forum/:space', withViewer, wrap(async (req, res, next) => {
         try {
-            const out = await forum.listThreads(req.viewer, req.params.space, { sort: req.query.sort, page: req.query.page, category: req.query.category, status: req.query.status });
+            const out = await forum.listThreads(req.viewer, req.params.space, { sort: req.query.sort, page: req.query.page, category: req.query.category, status: req.query.status, origin: req.query.origin });
             if (out.page > out.pages) throw new ApiError(404, 'page.not_found', 'There is no page with that number.');
             const threadsViews = await decorateViews(out.threads, threadRef, req);
             if (threadsViews.hasReal) res.set('Cache-Control', 'private, no-store');
