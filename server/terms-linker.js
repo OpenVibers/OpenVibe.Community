@@ -21,6 +21,11 @@ function createTermsLinker({ config, fetchImpl = globalThis.fetch, now = () => D
         const doc = await res.json();
         if (!doc || !Array.isArray(doc.terms)) throw new Error('terms registry answer has no terms list');
         const version = doc.version == null ? '' : String(doc.version);
+        // An unchanged registry version reuses the compiled matcher rather than recompiling the whole registry.
+        if (current && current.version === version) {
+            fetchedAt = now();
+            return current.matcher;
+        }
         const matcher = OVTerms.compile(doc.terms, { version });
         current = { matcher, version };
         fetchedAt = now();

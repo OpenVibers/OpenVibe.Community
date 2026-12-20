@@ -18,13 +18,14 @@ const jsonBlocks = (html) => [...html.matchAll(/<script type="application\/ld\+j
 const contentType = { 'content-type': 'application/json' };
 
 (async () => {
-    let calls = 0, clock = 1000, fail = false;
+    let calls = 0, clock = 1000, fail = false, delayMs = 0;
     const terms = createTermsLinker({
         config: { networkInternalUrl: 'http://terms.test' },
         now: () => clock,
         fetchImpl: async (url) => {
             assert.strictEqual(url, 'http://terms.test/api/v1/terms', 'the registry read goes to the fixed configured address');
             calls++;
+            if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
             if (fail) throw new Error('registry down');
             return { ok: true, status: 200, json: async () => ({ version: 'v1', terms: TERMS }) };
         },
@@ -44,9 +45,13 @@ const contentType = { 'content-type': 'application/json' };
         await terms.matcher();
         assert.strictEqual(calls, 1, 'the second read inside the TTL is cached');
         clock += 10 * 60_000;
+        const reused = await terms.matcher();
+        assert.strictEqual(calls, 2, 'the TTL expiry refreshes the registry');
+        assert.strictEqual(reused, m, 'an unchanged registry version reuses the compiled matcher');
+        clock += 10 * 60_000;
         fail = true;
         assert.ok(await terms.matcher(), 'a failed refresh keeps the last good matcher');
-        assert.strictEqual(calls, 2);
+        assert.strictEqual(calls, 3);
         const missing = createTermsLinker({ config: { networkInternalUrl: 'http://terms.test' }, now: () => 1000, fetchImpl: async () => ({ ok: false, status: 503 }) });
         assert.strictEqual(await missing.matcher(), null, 'a missing first answer is null');
         assert.deepStrictEqual(missing.linkHtml('<p>Connect</p>', { matcher: null }), { html: '<p>Connect</p>', mentions: [] });
@@ -124,6 +129,80 @@ const contentType = { 'content-type': 'application/json' };
             const posting = jsonBlocks(page.text).find((n) => n['@type'] === 'DiscussionForumPosting');
             assert.ok(posting && Array.isArray(posting.mentions));
             assert.strictEqual(posting.mentions.filter((m) => m.name === 'OpenVibe Connect').length, 1, 'one mention per term');
+        });
+
+        const createPaste = async (body) => {
+            const made = await t.get('/api/pastes', { method: 'POST', headers: contentType, body: JSON.stringify(body) });
+            assert.strictEqual(made.status, 201, made.text);
+            return made.json();
+        };
+        await check('nonpublic and opted-out pastes stay unlinked in HTML and the Markdown twin without fetching the registry', async () => {
+            const unlisted = await createPaste({ title: 'Unlisted terms', visibility: 'unlisted', language: 'markdown', content: '# Unlisted\n\nWe use OpenVibe Connect here.' });
+            const opted = await createPaste({ title: 'Opted out terms', visibility: 'public', language: 'markdown', content: '# Opted out\n\nWe use OpenVibe Connect here.' });
+            await t.db.prepare('UPDATE pastes SET metadata = ? WHERE slug = ?').run(JSON.stringify({ autolink: false }), opted.slug);
+            clock += 10 * 60_000; // expire the cached matcher: an ineligible render must not refresh it
+            const before = calls;
+            delayMs = 250;
+            for (const page of [unlisted.url, `${unlisted.url}.md`, opted.url, `${opted.url}.md`]) {
+                const res = await t.get(page);
+                assert.strictEqual(res.status, 200, `${page} still renders`);
+                assert.ok(!res.text.includes('class="ov-term"'), `${page} adds no term links`);
+                assert.ok(!res.text.includes('https://connect.openvibe.link'), `${page} adds no term URL`);
+                assert.ok(!res.text.includes('DefinedTerm'), `${page} adds no mentions JSON-LD`);
+            }
+            assert.strictEqual(calls, before, 'ineligible renders do not fetch the registry');
+            delayMs = 0;
+        });
+
+        await check('public paste Markdown twin carries the same term links, and the opt-out metadata is not linked', async () => {
+            const empty = Array.from({ length: 65 }, (_, i) => `pad${i}`).join(' ');
+            const pub = await createPaste({ title: 'Public twin terms', visibility: 'public', language: 'markdown', content: `# Public twin\n\nWe use OpenVibe Connect here.\n\n${empty}` });
+            const twin = await t.get(`${pub.url}.md`);
+            assert.strictEqual(twin.status, 200);
+            assert.match(twin.text, /\[OpenVibe Connect\]\(https:\/\/connect\.openvibe\.link\/\)/);
+        });
+
+        await check('adjacent short forum posts share one 60-word spacing budget in both layouts', async () => {
+            for (const space of ['general', 'feedback']) {
+                const made = await t.get(`/api/v1/spaces/${space}/threads`, {
+                    method: 'POST', cookies: [`ov_token=${jwt}`], headers: contentType,
+                    body: JSON.stringify({ title: `Short terms ${space}`, body: 'OpenVibe Connect here.' }),
+                });
+                assert.strictEqual(made.status, 201, made.text);
+                const slug = made.json().thread.slug;
+                for (const body of ['OpenVibe Connect too.', 'OpenVibe Connect again.']) {
+                    const reply = await t.get(`/api/v1/spaces/${space}/threads/${slug}/posts`, {
+                        method: 'POST', cookies: [`ov_token=${jwt}`], headers: contentType, body: JSON.stringify({ body }),
+                    });
+                    assert.strictEqual(reply.status, 201, reply.text);
+                }
+                const page = await t.get(`/forum/${space}/${slug}`);
+                assert.strictEqual(page.status, 200);
+                assert.strictEqual((page.text.match(/class="ov-term"/g) || []).length, 1, `${space}: three short adjacent posts produce one link, not three`);
+                assert.ok(!page.text.includes('data-ov-post-sep'), 'post separators never leak into the page');
+                const posting = jsonBlocks(page.text).find((n) => n['@type'] === 'DiscussionForumPosting');
+                assert.ok(posting && Array.isArray(posting.mentions) && posting.mentions.filter((m) => m.name === 'OpenVibe Connect').length === 1, 'mentions match the one rendered link');
+            }
+        });
+
+        await check('members-only threads and malformed paste metadata stay unlinked without changing access', async () => {
+            const gated = await t.get('/api/v1/spaces/general/threads', {
+                method: 'POST', cookies: [`ov_token=${jwt}`], headers: contentType,
+                body: JSON.stringify({ title: 'Members terms', body: 'We use OpenVibe Connect here.', members_only: true }),
+            });
+            assert.strictEqual(gated.status, 201, gated.text);
+            const slug = gated.json().thread.slug;
+            clock += 10 * 60_000;
+            const before = calls;
+            delayMs = 250;
+            const started = Date.now();
+            const page = await t.get(`/forum/general/${slug}`, { cookies: [`ov_token=${jwt}`] });
+            assert.strictEqual(page.status, 200, 'the owner can still read the gated thread');
+            assert.ok(!page.text.includes('class="ov-term"'), 'a gated thread adds no term links');
+            assert.ok(!page.text.includes('DefinedTerm'), 'a gated thread adds no mentions JSON-LD');
+            assert.ok(Date.now() - started < 700, 'gated renders do not wait on the registry');
+            assert.strictEqual(calls, before, 'gated renders do not fetch the registry');
+            delayMs = 0;
         });
 
         await check('a failed registry read leaves pages plain and never fails them', async () => {

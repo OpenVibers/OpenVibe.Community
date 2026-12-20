@@ -586,7 +586,8 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         // away. Copy, Raw and Download still give the source. The term linker runs over the rendered document (plan
         // link graph, piece 5): headings, code, quotes, existing links and captions stay untouched.
         let docHtml = isDoc ? renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true }) : '';
-        if (isDoc && terms && terms.matcher) {
+        const optOut = p.autolink === false || !!(meta && meta.autolink === false);
+        if (isDoc && !optOut && pasteIndexable(p, share) && terms && terms.matcher) {
             const linked = OVTerms.linkHtml(docHtml, { matcher: terms.matcher, self: terms.self || null, density: 60 });
             docHtml = linked.html;
             pasteMentions = linked.mentions || [];

@@ -763,7 +763,17 @@ async function createApp(opts = {}) {
             } while (cursor);
         }
         const canonicalSlug = paste.canonical_slug || paste.slug;
-        const matcher = terms && typeof terms.matcher === 'function' ? await terms.matcher().catch(() => null) : null;
+        // Terms link only into indexable public Markdown paste documents (and never an author opt-out); an ineligible
+        // render neither waits for a registry refresh nor adds mentions JSON-LD.
+        let pasteMeta = paste.metadata;
+        if (typeof pasteMeta === 'string') { try { pasteMeta = JSON.parse(pasteMeta); } catch { pasteMeta = null; } }
+        const pasteOptOut = paste.autolink === false || !!(pasteMeta && pasteMeta.autolink === false);
+        let isDoc = false;
+        if (!paste.locked && paste.type !== 'screenshot' && typeof paste.content === 'string') {
+            try { isDoc = require('./render/highlight').highlight(paste.content, paste.language).language === 'markdown'; } catch { isDoc = false; }
+        }
+        const termsEligible = isDoc && !pasteOptOut && require('./pastes/indexable').pasteIndexable(paste, share);
+        const matcher = termsEligible && terms && typeof terms.matcher === 'function' ? await terms.matcher().catch(() => null) : null;
         const termLink = matcher ? { matcher, self: `${String(config.baseUrl).replace(/\/+$/, '')}/p/${encodeURIComponent(canonicalSlug)}` } : null;
         return {
             status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
