@@ -80,6 +80,7 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
             () => { if (profiles) profilesDone = profiles.stop(); },
             () => { if (searchDocs) searchDocs.stop(); },
             () => { if (reviewRetry) reviewRetry.stop(); },
+            () => { if (app.locals.analytics) return app.locals.analytics.stop(); },
         ],
         close: [
             () => within(1000, profilesDone),

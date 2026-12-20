@@ -111,6 +111,13 @@ async function createApp(opts = {}) {
     const metrics = require('openvibe-shared/metrics').instrument(app, { service: 'community', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
     app.locals.metrics = metrics.registry;
+    // Server request analytics to Network's P1 ingest (server/analytics.js, plan-analytics-1219 P1):
+    // created once at boot from ANALYTICS_INGEST_URL. Unset (tests, drills, not yet turned on) → null,
+    // nothing mounted, nothing sent. `opts.analytics: null` from a caller disables it outright.
+    const analytics = opts.analytics !== undefined ? opts.analytics
+        : require('./analytics').createAnalyticsCollector({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    if (analytics) app.use(analytics);
+    app.locals.analytics = analytics;
     // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
     app.use(require('./http/iso-times').isoJsonTimes);
 
