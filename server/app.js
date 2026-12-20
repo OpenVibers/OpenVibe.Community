@@ -40,6 +40,7 @@ const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
+const { createTermsLinker } = require('./terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
@@ -172,6 +173,10 @@ async function createApp(opts = {}) {
     app.locals.feedProxy = feedProxy;
     // View numbers from OpenVibe.Media (views plan step 5, Task 21): public counts cached 60 s; the creator's own items get real counts only for their subject.
     const mediaViews = opts.mediaViews || createMediaViews({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    // The term registry's one compiled matcher (plan-link-graph-1218, piece 5): paste documents and forum posts link
+    // their first safe mention of a known term and carry the mentions as DefinedTerm JSON-LD. A missing registry leaves
+    // the text plain and never breaks a page; opts.terms injects a linker in tests.
+    const terms = opts.terms || createTermsLinker({ config, fetchImpl: opts.fetchImpl || globalThis.fetch, log: opts.termsLog || null });
     // The old write hooks the forum, pastes and status call after a change. They are no-ops now: the one
     // feed reads Community's public activity directly (server/activity/service.js), so there is nothing
     // to record a second time. Kept while their callers are still named pulse.* (they are removed with
@@ -757,9 +762,12 @@ async function createApp(opts = {}) {
                 cursor = page.next_cursor;
             } while (cursor);
         }
+        const canonicalSlug = paste.canonical_slug || paste.slug;
+        const matcher = terms && typeof terms.matcher === 'function' ? await terms.matcher().catch(() => null) : null;
+        const termLink = matcher ? { matcher, self: `${String(config.baseUrl).replace(/\/+$/, '')}/p/${encodeURIComponent(canonicalSlug)}` } : null;
         return {
-            status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug, hasReal: pasteViews.hasReal,
-            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share,
+            status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
+            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink,
                 undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
         };
     }
@@ -958,7 +966,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, terms }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

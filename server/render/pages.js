@@ -18,6 +18,7 @@ const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = r
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
 const { pasteIndexable } = require('../pastes/indexable');
+const OVTerms = require('openvibe-shared/ov-terms');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -519,7 +520,7 @@ function withoutTitle(content, title) {
     return m && bare(m[1]) && bare(m[1]) === bare(title) ? text.slice(m[0].length) : text;
 }
 
-function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null }) {
+function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null }) {
     const isShot = p.type === 'screenshot';
     // A locked paste (Locker design 2026-11-06, the pilot): Community holds an envelope and never the plaintext. The
     // title is here only if its owner chose to show it; the page opens the envelope in the browser.
@@ -559,6 +560,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     // older (Shared's 18+ gate, ov-labels.js + ov-gate.js, 4.418.0; the answer counts on every site). Its author sees it.
     const adultGate = p.is_nsfw && !locked ? ` data-ov-labels="18+" data-ov-labels-opened${p.owner_subject && /^[A-Za-z0-9_-]{1,80}$/.test(String(p.owner_subject)) ? ` data-ov-labels-owner="${esc(p.owner_subject)}"` : ''}` : '';
     let bodyBlock;
+    let pasteMentions = [];
     if (locked) {
         // The card ov-locker.js draws: a link lock opens with the key after #, a password with its password, a people
         // lock with the reader's own locker. The plaintext is written here, on the device, and nowhere else.
@@ -581,8 +583,15 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <pre class="code"><code class="hljs language-${esc(hl.language)}" id="paste-content">${hl.html}</code></pre>
   </div>`;
         // A Markdown paste is a document: shown formatted (the same safe renderer as forum posts), its source a click
-        // away. Copy, Raw and Download still give the source.
-        bodyBlock = isDoc ? `<div class="md paste-doc">${renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true })}</div>
+        // away. Copy, Raw and Download still give the source. The term linker runs over the rendered document (plan
+        // link graph, piece 5): headings, code, quotes, existing links and captions stay untouched.
+        let docHtml = isDoc ? renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true }) : '';
+        if (isDoc && terms && terms.matcher) {
+            const linked = OVTerms.linkHtml(docHtml, { matcher: terms.matcher, self: terms.self || null, density: 60 });
+            docHtml = linked.html;
+            pasteMentions = linked.mentions || [];
+        }
+        bodyBlock = isDoc ? `<div class="md paste-doc">${docHtml}</div>
   <details class="paste-source">
     <summary><i class="ovg-fill" data-ov-icon="code" aria-hidden="true"></i> Markdown source <span class="muted small">${num(hl.lines)} lines</span></summary>
     ${code}
@@ -708,7 +717,11 @@ window.addEventListener('DOMContentLoaded', function () {
         historyTitle: title,
         footerVariant: 'compact',
         jsonLd: lockedMeta ? [] : [
-            ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE }),
+            (() => {
+                const pasteLd = ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE });
+                if (pasteMentions.length) pasteLd.mentions = OVTerms.jsonLd(pasteMentions);
+                return pasteLd;
+            })(),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Pastes', url: '/pastes' }, { name: title, url: `/p/${pageSlug}` }]),
         ],
         styles: ['kit.css', 'thread.css', 'thread-inline.css'], scripts: ['ov-thread.js'],
