@@ -7,10 +7,12 @@
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
-const { DEFAULT_DESCRIPTION } = require('../server/render/layout');
+const { DEFAULT_DESCRIPTION, renderPage } = require('../server/render/layout');
 
-const titleOf = (html) => (html.match(/<title>([^<]*)<\/title>/) || [])[1] || '';
-const metaOf = (html, name) => (html.match(new RegExp(`<meta name="${name}" content="([^"]*)"`)) || [])[1] || '';
+const unesc = (s) => (s || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+const titleOf = (html) => unesc((html.match(/<title>([^<]*)<\/title>/) || [])[1] || '');
+const metaOf = (html, name) => unesc((html.match(new RegExp(`<meta name="${name}" content="([^"]*)"`)) || [])[1] || '');
+const propOf = (html, prop) => unesc((html.match(new RegExp(`<meta property="${prop}" content="([^"]*)"`)) || [])[1] || '');
 const ldOf = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1].replace(/\\u003c/g, '<')));
 
 (async () => {
@@ -38,9 +40,38 @@ const ldOf = (html) => [...html.matchAll(/<script type="application\/ld\+json">(
             assert.ok(/forum thread/i.test(metaOf(r.text, 'description')), metaOf(r.text, 'description'));
         });
 
-        await check('signed out, a private paste is still refused (no public leak)', async () => {
+        // The fallback title is a stated change: exercise an UNTITLED render
+        // across HTML, Open Graph and Twitter (not just served pages, which
+        // carry explicit titles), and verify explicit titles still win.
+        await check('an untitled render uses the fallback title in HTML, OG and Twitter', async () => {
+            const html = renderPage({ canonicalPath: '/untitled-probe' });
+            assert.ok(titleOf(html).startsWith('Free Pastebin & Community Forums'), titleOf(html));
+            assert.ok(propOf(html, 'og:title').startsWith('Free Pastebin & Community Forums'), propOf(html, 'og:title'));
+            assert.ok(metaOf(html, 'twitter:title').startsWith('Free Pastebin & Community Forums'), metaOf(html, 'twitter:title'));
+            assert.strictEqual(metaOf(html, 'description'), DEFAULT_DESCRIPTION, 'untitled render keeps the searched default description');
+        });
+
+        await check('an explicit title still wins in HTML, OG and Twitter', async () => {
+            const html = renderPage({ title: 'My Page', canonicalPath: '/explicit-probe' });
+            assert.ok(titleOf(html).startsWith('My Page'), titleOf(html));
+            assert.ok(propOf(html, 'og:title').startsWith('My Page'), propOf(html, 'og:title'));
+            assert.ok(metaOf(html, 'twitter:title').startsWith('My Page'), metaOf(html, 'twitter:title'));
+            assert.ok(!titleOf(html).includes('Free Pastebin'), `fallback must not leak into explicit titles: ${titleOf(html)}`);
+            assert.ok(!propOf(html, 'og:title').includes('Free Pastebin'), 'fallback must not leak into og:title');
+        });
+
+        await check('signed out, the account page still requires auth', async () => {
             const login = await t.get('/my');
             assert.notStrictEqual(login.status, 200, `expected refusal or redirect, got ${login.status}`);
+        });
+
+        await check('signed out, an actual private paste is refused (no public leak)', async () => {
+            const { slug } = await t.app.locals.pastes.createText(
+                { kind: 'user', subject: 'usr_' + 'A'.repeat(26), origin: 'user' },
+                { content: 'seo-private-secret-body', visibility: 'private' });
+            const page = await t.get(`/p/${slug}`);
+            assert.notStrictEqual(page.status, 200, `private paste page served signed-out: ${page.status}`);
+            assert.ok(!page.text.includes('seo-private-secret-body'), 'private paste body leaked signed-out');
         });
     } finally {
         await done(t);
