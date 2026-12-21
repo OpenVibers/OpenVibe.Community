@@ -29,12 +29,22 @@ const assertAtomRfc4287 = (xml, name, url) => {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     await ins.run('newest-note-11', alex.subject_id, 'paste', 'Newest public note', 'newest body', 'text', 'public', 0, null, 10, '2026-12-17 10:00:00', '2026-12-17 10:00:00');
     await ins.run('older-note-22', sam.subject_id, 'paste', 'Older public note', 'older body', 'text', 'public', 0, null, 5, '2026-12-16 10:00:00', '2026-12-16 10:00:00');
+    await ins.run('code-note-77', alex.subject_id, 'paste', 'Literal code note', 'const x = "<tag> & literal";', 'text', 'public', 0, null, 4, '2026-12-17 11:00:00', '2026-12-17 11:00:00');
+    await ins.run('shot-note-66', sam.subject_id, 'screenshot', 'Screen shot', 'screenshot source words', 'text', 'public', 0, '/img/shot.png', 2, '2026-12-15 10:00:00', '2026-12-15 10:00:00');
     await ins.run('hidden-link-33', alex.subject_id, 'paste', 'Link only secret', 'unlisted body', 'text', 'unlisted', 0, null, 1, '2026-12-17 12:00:00', '2026-12-17 12:00:00');
     await ins.run('hidden-priv-44', alex.subject_id, 'paste', 'Private secret', 'private body', 'text', 'private', 0, null, 0, '2026-12-17 13:00:00', '2026-12-17 13:00:00');
     await ins.run('adult-note-55', sam.subject_id, 'paste', 'NSFW note', 'adult body', 'text', 'public', 1, null, 3, '2026-12-17 14:00:00', '2026-12-17 14:00:00');
     const canon = async (slug) => await require('../server/pastes/store').canonicalForRef(t.db, slug);
     const newest = await canon('newest-note-11');
     const older = await canon('older-note-22');
+    const codeSlug = await canon('code-note-77');
+    const shotSlug = await canon('shot-note-66');
+    const publicId = async (slug) => (await t.db.prepare('SELECT public_id FROM pastes WHERE slug = ?').get(slug)).public_id;
+    const codePid = await publicId('code-note-77');
+    const newestPid = await publicId('newest-note-11');
+    const olderPid = await publicId('older-note-22');
+    const shotPid = await publicId('shot-note-66');
+    assert.ok(codePid && newestPid && olderPid && shotPid, 'the public paste ids are allocated');
 
     try {
         await check('RSS and Atom feeds list only public pastes with validators, head links and llms line', async () => {
@@ -77,14 +87,29 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assert.strictEqual(feed.feed_url, 'https://openvibe.community/feed.json');
             assert.strictEqual(feed.description, 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.');
             assert.deepStrictEqual(feed.authors, [{ name: 'OpenVibe.Community', url: 'https://openvibe.community/' }]);
-            assert.ok(Array.isArray(feed.items) && feed.items.length === 2, 'only the two public pastes are listed');
-            assert.strictEqual(feed.items[0].id, `https://openvibe.community/p/${newest}`);
-            assert.strictEqual(feed.items[0].url, `https://openvibe.community/p/${newest}`);
-            assert.strictEqual(feed.items[0].title, 'Newest public note');
-            assert.strictEqual(feed.items[0].content_text, 'newest body');
+            assert.ok(Array.isArray(feed.items) && feed.items.length === 4, 'only the four public pastes are listed');
+            assert.strictEqual(feed.items[0].id, `urn:openvibe.community:paste:${codePid}`);
+            assert.strictEqual(feed.items[0].url, `https://openvibe.community/p/${codeSlug}`);
+            assert.strictEqual(feed.items[0].title, 'Literal code note');
+            assert.strictEqual(feed.items[0].content_text, 'const x = "<tag> & literal";');
+            assert.strictEqual(Object.hasOwn(feed.items[0], 'content_html'), false, 'literal code is plain text, never HTML');
             assert.deepStrictEqual(feed.items[0].authors, [{ name: 'Alex' }]);
-            assert.ok(feed.items[0].date_published && feed.items[1].date_published && feed.items[0].date_published > feed.items[1].date_published, 'newest first');
-            assert.strictEqual(feed.items[1].id, `https://openvibe.community/p/${older}`);
+            assert.strictEqual(feed.items[1].id, `urn:openvibe.community:paste:${newestPid}`);
+            assert.strictEqual(feed.items[1].url, `https://openvibe.community/p/${newest}`);
+            assert.strictEqual(feed.items[1].title, 'Newest public note');
+            assert.strictEqual(feed.items[1].content_text, 'newest body');
+            assert.strictEqual(Object.hasOwn(feed.items[1], 'content_html'), false);
+            assert.strictEqual(feed.items[2].id, `urn:openvibe.community:paste:${olderPid}`);
+            assert.strictEqual(feed.items[2].url, `https://openvibe.community/p/${older}`);
+            assert.strictEqual(feed.items[2].title, 'Older public note');
+            assert.strictEqual(feed.items[3].id, `urn:openvibe.community:paste:${shotPid}`);
+            assert.strictEqual(feed.items[3].url, `https://openvibe.community/p/${shotSlug}`);
+            assert.strictEqual(feed.items[3].title, 'Screen shot');
+            assert.strictEqual(feed.items[3].content_text, 'A screenshot shared on OpenVibe.Community.');
+            assert.strictEqual(Object.hasOwn(feed.items[3], 'content_html'), false);
+            assert.ok(!json.text.includes('screenshot source words'), 'a screenshot placeholder replaces its source text');
+            assert.ok(feed.items.every((it) => !Object.hasOwn(it, 'content_html')), 'every JSON excerpt is plain text');
+            assert.ok(feed.items[0].date_published > feed.items[1].date_published && feed.items[1].date_published > feed.items[2].date_published && feed.items[2].date_published > feed.items[3].date_published, 'newest first');
             for (const gone of ['Link only secret', 'Private secret', 'NSFW note']) assert.ok(!json.text.includes(gone), `${gone} stays out of the JSON Feed`);
             assert.strictEqual((await t.get('/feed.json', { headers: { 'if-none-match': json.headers.get('etag') } })).status, 304, 'JSON Feed If-None-Match revalidates with 304');
             assert.strictEqual((await t.get('/feed.json', { headers: { 'if-none-match': '"stale"' } })).status, 200);
@@ -104,6 +129,38 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assertAtomRfc4287(r.text, 'OpenVibe.Community', 'https://openvibe.community/');
             const again = await t.get('/feed.atom');
             assert.strictEqual(r.text, again.text, 'Atom is stable between calls');
+            assert.ok(r.text.includes('<content type="html">latest body changed</content>') || r.text.includes('<content type="html">newest body</content>'), 'Atom still carries its content');
+        });
+
+        await check('JSON Feed ids stay stable across title and content edits while URLs and ETags update', async () => {
+            const waitCache = async () => { await new Promise((r) => setTimeout(r, 2200)); };
+            const before = await t.get('/feed.json');
+            const beforeFeed = before.json();
+            const original = beforeFeed.items.find((it) => it.id === `urn:openvibe.community:paste:${codePid}`);
+            assert.ok(original, 'the literal code item is present');
+            assert.strictEqual(original.url, `https://openvibe.community/p/${codeSlug}`);
+
+            await t.db.prepare('UPDATE pastes SET title = ?, updated_at = ? WHERE slug = ?').run('Renamed code note', '2026-12-18 09:00:00', 'code-note-77');
+            await waitCache();
+            const afterTitle = await t.get('/feed.json');
+            const renamed = afterTitle.json().items.find((it) => it.id === `urn:openvibe.community:paste:${codePid}`);
+            assert.ok(renamed, 'the item id survives a title edit');
+            assert.strictEqual(renamed.title, 'Renamed code note');
+            assert.strictEqual(renamed.url, `https://openvibe.community/p/renamed-code-note-${codePid}`, 'the canonical URL follows the new title');
+            assert.notStrictEqual(renamed.url, original.url);
+            assert.notStrictEqual(afterTitle.headers.get('etag'), before.headers.get('etag'), 'the ETag changes with the title edit');
+
+            await t.db.prepare('UPDATE pastes SET content = ?, updated_at = ? WHERE slug = ?').run('const y = "<tag> & changed";', '2026-12-18 09:05:00', 'code-note-77');
+            await waitCache();
+            const afterContent = await t.get('/feed.json');
+            const edited = afterContent.json().items.find((it) => it.id === `urn:openvibe.community:paste:${codePid}`);
+            assert.ok(edited, 'the item id survives a content edit');
+            assert.strictEqual(edited.url, renamed.url, 'the canonical URL stays the same on a content edit');
+            assert.strictEqual(edited.content_text, 'const y = "<tag> & changed";');
+            assert.strictEqual(Object.hasOwn(edited, 'content_html'), false, 'edited literal code stays plain text');
+            assert.notStrictEqual(afterContent.headers.get('etag'), afterTitle.headers.get('etag'), 'the ETag changes with the content edit');
+            assert.strictEqual(afterContent.json().items.filter((it) => it.title === 'Renamed code note').length, 1, 'no duplicate at the new URL');
+            assert.ok(!afterContent.text.includes(codeSlug), 'the old title-slug address is gone from the JSON Feed');
         });
     } finally { await t.close(); }
     done();

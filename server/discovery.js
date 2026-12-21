@@ -160,7 +160,9 @@ async function pasteFeedItems() {
     return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
         const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
-        return { title: p.title || 'Untitled', link: url, guid: url, description, content: description,
+        // The public id is the paste's stable identity across title/slug/content edits; the URL keeps its title slug for readers.
+        const publicId = p.public_id || require('./pastes/url').publicIdOfRef(p.canonical_slug || p.slug);
+        return { title: p.title || 'Untitled', link: url, guid: url, ...(publicId ? { stableId: `urn:openvibe.community:paste:${publicId}` } : {}), description, content: description,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });
 }
