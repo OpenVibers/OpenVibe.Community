@@ -159,10 +159,15 @@ async function sitemapRows() {
 async function pasteFeedItems() {
     return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
-        const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
-        // The public id is the paste's stable identity across title/slug/content edits; the URL keeps its title slug for readers.
-        const publicId = p.public_id || require('./pastes/url').publicIdOfRef(p.canonical_slug || p.slug);
-        return { title: p.title || 'Untitled', link: url, guid: url, ...(publicId ? { stableId: `urn:openvibe.community:paste:${publicId}` } : {}), description, content: description,
+        const shot = p.type === 'screenshot';
+        const description = shot ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
+        // JSON Feed keeps the paste's original line breaks and indentation as plain text; RSS/Atom keep the collapsed
+        // description they already served. The stored slug never changes, so it is the stable item identity across
+        // legacy public-id assignment and title/content edits, while the link carries the current canonical address.
+        const raw = String(p.content || '');
+        const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
+        const stableId = p.slug ? `urn:openvibe.community:paste:${p.slug}` : null;
+        return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });
 }
