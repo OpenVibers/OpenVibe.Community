@@ -92,7 +92,7 @@ function llmsSections() {
         ],
         optional: [
             { title: 'Sitemap', url: `${u}/sitemap.xml` },
-            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS and Atom (${u}/feed.atom) for newest public posts` },
+            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS, Atom (${u}/feed.atom) and JSON Feed (${u}/feed.json) for newest public posts` },
             { title: 'Latest pastes (RSS)', url: `${u}/feed.xml` },
             { title: 'Latest threads (RSS)', url: `${u}/forum/feed.xml` },
             { title: 'Full text for language models', url: `${u}/llms-full.txt` },

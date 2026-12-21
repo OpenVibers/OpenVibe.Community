@@ -1,8 +1,8 @@
 'use strict';
 /**
- * RSS and Atom feeds on OpenVibe.Community: the newest public pastes through openvibe-shared/seo.feedXml.
+ * RSS, Atom and JSON feeds on OpenVibe.Community: the newest public pastes through openvibe-shared/seo.feedXml.
  * Private, unlisted and NSFW pastes stay out. Feeds send public max-age=300 with ETag/304 revalidation;
- * home and /pastes carry RSS and Atom head links via seo.feedLinkTags, and llms.txt names the feeds.
+ * home and /pastes carry RSS, Atom and JSON head links via seo.feedLinkTags, and llms.txt names the feeds.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
@@ -63,13 +63,40 @@ const assertAtomRfc4287 = (xml, name, url) => {
             const atom304 = await t.get('/feed.atom', { headers: { 'if-none-match': atom.headers.get('etag') } });
             assert.strictEqual(atom304.status, 304, 'Atom If-None-Match revalidates with 304');
 
+            const json = await t.get('/feed.json');
+            const jsonAgain = await t.get('/feed.json');
+            assert.strictEqual(json.status, 200, json.text);
+            assert.match(json.headers.get('content-type'), /^application\/feed\+json/);
+            assert.strictEqual(json.headers.get('cache-control'), 'public, max-age=300');
+            assert.ok(json.headers.get('etag'), 'JSON Feed has an ETag');
+            assert.strictEqual(json.text, jsonAgain.text, 'the JSON Feed is byte-identical between calls');
+            const feed = JSON.parse(json.text);
+            assert.strictEqual(feed.version, 'https://jsonfeed.org/version/1.1');
+            assert.strictEqual(feed.title, 'OpenVibe.Community — latest pastes');
+            assert.strictEqual(feed.home_page_url, 'https://openvibe.community/pastes');
+            assert.strictEqual(feed.feed_url, 'https://openvibe.community/feed.json');
+            assert.strictEqual(feed.description, 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.');
+            assert.deepStrictEqual(feed.authors, [{ name: 'OpenVibe.Community', url: 'https://openvibe.community/' }]);
+            assert.ok(Array.isArray(feed.items) && feed.items.length === 2, 'only the two public pastes are listed');
+            assert.strictEqual(feed.items[0].id, `https://openvibe.community/p/${newest}`);
+            assert.strictEqual(feed.items[0].url, `https://openvibe.community/p/${newest}`);
+            assert.strictEqual(feed.items[0].title, 'Newest public note');
+            assert.strictEqual(feed.items[0].content_text, 'newest body');
+            assert.deepStrictEqual(feed.items[0].authors, [{ name: 'Alex' }]);
+            assert.ok(feed.items[0].date_published && feed.items[1].date_published && feed.items[0].date_published > feed.items[1].date_published, 'newest first');
+            assert.strictEqual(feed.items[1].id, `https://openvibe.community/p/${older}`);
+            for (const gone of ['Link only secret', 'Private secret', 'NSFW note']) assert.ok(!json.text.includes(gone), `${gone} stays out of the JSON Feed`);
+            assert.strictEqual((await t.get('/feed.json', { headers: { 'if-none-match': json.headers.get('etag') } })).status, 304, 'JSON Feed If-None-Match revalidates with 304');
+            assert.strictEqual((await t.get('/feed.json', { headers: { 'if-none-match': '"stale"' } })).status, 200);
+
             for (const p of ['/', '/pastes']) {
                 const page = (await t.get(p)).text;
                 assert.ok(page.includes('<link rel="alternate" type="application/rss+xml" title="OpenVibe.Community — latest pastes" href="/feed.xml">'), `${p}: RSS head link`);
                 assert.ok(page.includes('<link rel="alternate" type="application/atom+xml" title="OpenVibe.Community — latest pastes" href="/feed.atom">'), `${p}: Atom head link`);
+                assert.ok(page.includes('<link rel="alternate" type="application/feed+json" title="OpenVibe.Community — latest pastes" href="/feed.json">'), `${p}: JSON Feed head link`);
             }
             const llms = (await t.get('/llms.txt')).text;
-            assert.ok(llms.includes('- [Feeds](https://openvibe.community/feed.xml): RSS and Atom (https://openvibe.community/feed.atom) for newest public posts'), llms);
+            assert.ok(llms.includes('- [Feeds](https://openvibe.community/feed.xml): RSS, Atom (https://openvibe.community/feed.atom) and JSON Feed (https://openvibe.community/feed.json) for newest public posts'), llms);
         });
         await check('Atom output is valid RFC 4287 with a feed-level author and entry updates', async () => {
             const r = await t.get('/feed.atom');

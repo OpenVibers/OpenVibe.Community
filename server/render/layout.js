@@ -126,7 +126,7 @@ function renderPage(o) {
     const foot = footerInit(o);
     const feedTags = o.feeds
         ? o.feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`)
-        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', title: `${SITE_NAME} — latest pastes` }).split('\n');
+        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', title: `${SITE_NAME} — latest pastes` }).split('\n');
     const image = o.ogImage || DEFAULT_OG_IMAGE;
 
     // shell.page writes the document, the SEO head and ai-summary, the theme-loader, navbar.js/footer.js
