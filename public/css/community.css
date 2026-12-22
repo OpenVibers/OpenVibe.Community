@@ -316,8 +316,10 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 .md-table tbody tr:last-child td { border-bottom: 0; }
 .md-table .al-c { text-align: center; }
 .md-table .al-r { text-align: right; }
-/* A Markdown paste read as a document */
-.paste-doc { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 26px 22px; margin: 12px 0 14px; line-height: 1.65; }
+/* A Markdown paste read as a document: page text under its title, no card. 12-10 (#452, a page shared with specific
+   people): in a card its first line sat 27px right of the title and author at 1280 and 16px at 390. Its lines start
+   where the title's do (test/paste-doc-align.test.js). */
+.paste-doc { margin: 12px 0 14px; padding: 0 0 6px; line-height: 1.65; }
 .paste-doc h2, .paste-doc h3, .paste-doc h4 { line-height: 1.3; margin: 1.3em 0 .5em; }
 .paste-doc h2 { font-size: 1.35rem; }
 .paste-doc h3 { font-size: 1.15rem; }
@@ -348,7 +350,7 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
   .code-wrap { grid-template-columns: 1fr; }
   .thread-row { flex-wrap: wrap; }
   .thread-head { gap: 10px; }
-  .paste-doc { padding: 2px 15px 16px; line-height: 1.6; }
+  .paste-doc { line-height: 1.6; }
   .paste-doc ul, .paste-doc ol { padding-left: 1.15em; }
 }
 
