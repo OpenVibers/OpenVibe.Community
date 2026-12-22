@@ -20,7 +20,7 @@ const { escapeHtml } = require('./highlight');
 
 const SITE_NAME = 'OpenVibe.Community';
 const NETWORK_URL = 'https://openvibe.network';
-const DEFAULT_DESCRIPTION = 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.';
+const DEFAULT_DESCRIPTION = 'Free online pastebin and community forums: share code snippets, logs and screenshots by link, and talk in public threads. No account needed to read.';
 // The site's content-hashed share card (openvibe-shared/social), served from this site's own /shared copy.
 const DEFAULT_OG_IMAGE = `${config.baseUrl}${social.url('community')}`;
 
@@ -133,7 +133,7 @@ function renderPage(o) {
     // with the navbar init, the noscript nav and the SSR footer; the rest of the head is this site's own.
     const html = shell.page({
         name: SITE_NAME, service: 'community', lang: 'en',
-        title: o.title || `${SITE_NAME} — the people of OpenVibe`,
+        title: o.title || 'Free Pastebin & Community Forums · OpenVibe.Community',
         titleSuffix: o.title ? ` · ${SITE_NAME}` : undefined,
         siteName: SITE_NAME, description, canonical, robots: o.robots || 'index,follow',
         type: o.ogType || 'website', image, imageAlt: o.imageAlt,
