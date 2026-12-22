@@ -224,7 +224,7 @@ const postsApi = require('../server/forum/api');
         assert.ok(page.text.includes('alt="AI description: A dog on a beach at dusk"'), 'the paste\'s first picture, named by the title');
         assert.ok(page.text.includes('alt="AI description: A red kite in the sky"'), 'and its next picture, are AI\'s');
         assert.ok(!/alt="A (dog on a beach at dusk|red kite in the sky)"/.test(page.text), 'never unmarked');
-        // The controls: a person's description, one that does not say who wrote it (every row before 0044) and none.
+        // The controls: a person's description, one that does not say who wrote it (every row before 0046) and none.
         assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('own.png'), alt: 'My cat asleep on the sofa', alt_source: 'person' }] })),
             { thread: 'Status: My cat asleep on the sofa', paste: 'My cat asleep on the sofa' }, 'a person\'s words as written');
         assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('legacy.png'), alt: 'An old bridge in fog' }] })),
