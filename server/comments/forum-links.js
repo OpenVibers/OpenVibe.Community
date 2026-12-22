@@ -2,6 +2,7 @@
 
 // A forum post is a view of a comment. The comment remains the source of its text,
 // author, order and deletion state; the mapped post gives the forum its usual URLs.
+const forumStore = require('../forum/store');
 const PUBLIC_PASTE = "p.deleted_at IS NULL AND p.visibility = 'public' AND p.burn_after_read = 0";
 const BOARDS = { 'live/vod': 'videos', 'live/clip': 'clips', 'pics/picture': 'pictures' };
 
@@ -89,9 +90,10 @@ async function ensureForumThread(db, thread, external = null) {
     const key = `${thread.ref_service}:${thread.ref_type}:${thread.ref_id}`;
     const title = paste ? String(paste.title || (paste.type === 'screenshot' ? 'Screenshot' : 'Untitled paste')).slice(0, 200) : external.title;
     const slug = `item-${thread.id}`;
-    const info = await db.prepare(`INSERT INTO threads (space_id, slug, title, author_subject, origin, external_key)
-        VALUES (?, ?, ?, ?, 'system', ?) ON CONFLICT (space_id, external_key) WHERE external_key IS NOT NULL DO NOTHING RETURNING id`)
-        .run(space.id, slug, title, paste ? paste.owner_subject : null, key);
+    const threadKey = await forumStore.uniqueThreadId(db);
+    const info = await db.prepare(`INSERT INTO threads (space_id, slug, title, author_subject, origin, external_key, thread_id)
+        VALUES (?, ?, ?, ?, 'system', ?, ?) ON CONFLICT (space_id, external_key) WHERE external_key IS NOT NULL DO NOTHING RETURNING id`)
+        .run(space.id, slug, title, paste ? paste.owner_subject : null, key, threadKey);
     const row = await db.prepare('SELECT id FROM threads WHERE space_id = ? AND external_key = ?').get(space.id, key);
     if (info.changes) {
         const link = paste ? `/p/${encodeURIComponent(paste.slug)}` : external.url;
