@@ -6,6 +6,7 @@
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
+const { DEFAULT_DESCRIPTION } = require('../server/render/layout');
 
 const assertAtomRfc4287 = (xml, name, url) => {
     assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom"/, 'Atom root');
@@ -93,7 +94,7 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assert.strictEqual(feed.title, 'OpenVibe.Community — latest pastes');
             assert.strictEqual(feed.home_page_url, 'https://openvibe.community/pastes');
             assert.strictEqual(feed.feed_url, 'https://openvibe.community/feed.json');
-            assert.strictEqual(feed.description, 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.');
+            assert.strictEqual(feed.description, DEFAULT_DESCRIPTION, 'the JSON Feed describes itself with the site description');
             assert.deepStrictEqual(feed.authors, [{ name: 'OpenVibe.Community', url: 'https://openvibe.community/' }]);
             assert.ok(Array.isArray(feed.items) && feed.items.length === 5, 'only the five public pastes are listed');
             assert.strictEqual(feed.items[0].id, codeId);
