@@ -38,6 +38,19 @@ const ITEM = {
         assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
     });
 
+    await check('GET /api/v1/feed/search passes the search chip and scope to Network', async () => {
+        const r = await t.get('/api/v1/feed/search?q=night&kind=clip&site=live&kinds=post,clip&sites=community,live&following=1', { headers: { authorization: 'Bearer user-token-123456' } });
+        assert.strictEqual(r.status, 200, r.text);
+        const last = asked[asked.length - 1];
+        assert.strictEqual(last.path, '/api/v1/feed/search');
+        assert.deepStrictEqual(Object.fromEntries(last.query), { q: 'night', kind: 'clip', site: 'live', kinds: 'post,clip', sites: 'community,live', following: '1' });
+        assert.strictEqual(last.auth, 'Bearer user-token-123456');
+        assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
+        const anon = await t.get('/api/v1/feed/search?q=night');
+        assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
+        assert.deepStrictEqual(Object.fromEntries(asked[asked.length - 1].query), { q: 'night' }, 'a bare search sends only q');
+    });
+
     await check('GET /api/v1/feed/wall and the old /api/v1/pulse return the same rows and ids', async () => {
         const wall = await t.get('/api/v1/feed/wall?limit=5');
         const pulse = await t.get('/api/v1/pulse?limit=5&after=cursor-1');

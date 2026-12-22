@@ -16,6 +16,7 @@ const { run } = require('../http/v1');
 const { extractToken } = require('../auth/routes');
 
 const PASS = ['kind', 'site', 'q', 'following', 'cursor', 'limit'];
+const SEARCH_PASS = ['q', 'kind', 'site', 'kinds', 'sites', 'following'];
 
 function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
     const base = String(config.networkInternalUrl || config.networkUrl || 'https://openvibe.network').replace(/\/+$/, '');
@@ -73,7 +74,9 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
         send(res, await relay(req, '/api/v1/feed', params), extractToken(req));
     }));
     router.get('/search', run(async (req, res) => {
-        send(res, await relay(req, '/api/v1/feed/search', { q: String(req.query.q || '').slice(0, 80) }), extractToken(req));
+        const params = {};
+        for (const k of SEARCH_PASS) if (req.query[k] !== undefined) params[k] = String(req.query[k]).slice(0, k === 'q' ? 80 : 300);
+        send(res, await relay(req, '/api/v1/feed/search', params), extractToken(req));
     }));
     router.get('/examples', run(async (req, res) => {
         send(res, await relay(req, '/api/v1/feed/examples', {}), extractToken(req));
