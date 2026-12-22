@@ -287,7 +287,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             ai_tags: locked ? null : (p.ai_tags || null),
             ai_analyzed_at: locked ? null : (p.ai_analyzed_at || null),
             revision: p.revision,
-            thread: p.thread_id ? { id: p.thread_id, kind: 'paste', owner: { service: 'community', type: 'paste', id: String(p.id) }, views: ['forum', 'feed'] } : null,
+            thread: p.thread_id ? { id: p.thread_id, kind: 'paste', owner: pasteRef(p), views: ['forum', 'feed'] } : null,
             url: `/p/${canonical}`,
             raw_url: `/p/${canonical}/raw`,
             created_at: p.created_at,

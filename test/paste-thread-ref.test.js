@@ -21,12 +21,24 @@ const { boot, check, done } = require('./helpers/app');
         first = r.json().paste;
         assert.match(first.thread.id, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/);
         assert.strictEqual(first.thread.kind, 'paste');
-        assert.deepStrictEqual(first.thread.owner, { service: 'community', type: 'paste', id: String(first.id) });
+        // The owner is the paste's stable slug (the comment resolver's key), never the numeric row id.
+        assert.deepStrictEqual(first.thread.owner, { service: 'community', type: 'paste', id: first.slug });
         assert.deepStrictEqual(first.thread.views, ['forum', 'feed']);
         const got = await t.get(`/api/pastes/${encodeURIComponent(first.canonical_slug || first.slug)}`);
         assert.strictEqual(got.status, 200, got.text);
         const body = got.json();
         assert.deepStrictEqual(body.paste ? body.paste.thread : body.thread, first.thread);
+    });
+
+    await check('the advertised owner opens the paste comment thread', async () => {
+        const resolved = await t.get('/api/v1/comments/threads/resolve', {
+            method: 'POST', headers: { cookie: `ov_token=${jwt}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ ref: first.thread.owner }),
+        });
+        assert.ok(resolved.status === 200 || resolved.status === 201, resolved.text);
+        const thread = resolved.json().thread;
+        assert.ok(thread && thread.id, resolved.text);
+        assert.strictEqual(thread.ref.id, first.slug);
     });
 
     await check('two pastes have different thread references', async () => {
