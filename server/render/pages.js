@@ -536,7 +536,17 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         if (typeof raw === 'object') return raw;
         try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : null; } catch { return null; }
     })();
-    const morePictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url).slice(1) : [];
+    const postPictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url) : [];
+    const morePictures = postPictures.slice(1);
+    // Each picture of a post's paste is read by its own description, never by the title (plan 115): the title may be the
+    // post's words or another picture's description. AI's says it is AI's, a person's or an unsaid (older) one is as
+    // written, and a picture without one gets a neutral name. A paste that did not come from a post keeps its title.
+    const pictureAlt = (x, i) => {
+        const text = String((x && x.alt) == null ? '' : x.alt).replace(/\s+/g, ' ').trim();
+        if (text) return x.alt_source === 'ai' ? `AI description: ${text}` : text;
+        return `${postPictures.length > 1 ? `Picture ${i + 1} of ${postPictures.length}` : 'Picture'}, no description`;
+    };
+    const shotAlt = postPictures.length ? pictureAlt(postPictures[0], 0) : title;
     const fromPost = meta && meta.source_post && meta.source_post.url ? meta.source_post : null;
     // Specific people and Only me get a generic link preview, even for someone allowed to read them:
     // a crawler or a chat client must never learn the title, the description or the picture. A locked paste always
@@ -567,10 +577,10 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
   </div>`;
     } else if (isShot) {
         bodyBlock = `<figure class="shot${p.is_nsfw ? ' nsfw' : ''}">
-    <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(title)}"></a>
+    <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(shotAlt)}"></a>
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
-  </figure>${morePictures.map((x) => `<figure class="shot">
-    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt ? (x.alt_source === 'ai' ? `AI description: ${x.alt}` : x.alt) : title)}" loading="lazy"></a>
+  </figure>${morePictures.map((x, i) => `<figure class="shot">
+    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(pictureAlt(x, i + 1))}" loading="lazy"></a>
   </figure>`).join('')}`;
     } else {
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');

@@ -236,6 +236,38 @@ const postsApi = require('../server/forum/api');
         assert.deepStrictEqual(worded, { thread: 'Status: Words of my own', paste: 'Words of my own' }, 'the post\'s words win over any description');
     });
 
+    await check('independent-image-alt: every picture on a post\'s paste is read by its own description, never by the title (plan 115)', async () => {
+        // Its own poster, for the route's six posts a minute.
+        const author = net.addUser({ network_user_id: 64, username: 'altauthor', display_name: 'Alt Author' });
+        const jwt = net.sign({ id: 64, subject_id: author.subject_id, username: 'altauthor', display_name: 'Alt Author', role: 'user' });
+        const pic = (name) => picture(name, author.subject_id);
+        const pastePage = async (json) => {
+            const r = await post(json, jwt);
+            assert.strictEqual(r.status, 201, r.text);
+            const page = await t.get(r.json().paste.url.replace('https://openvibe.community', ''));
+            assert.strictEqual(page.status, 200, page.text);
+            return [...page.text.matchAll(/<figure class="shot[^"]*">\s*<a [^>]*><img [^>]*alt="([^"]*)"/g)].map((m) => m[1]);
+        };
+        // A picture-only paste: AI described the first picture and nobody the second. The title is the first picture's
+        // AI description, and the second must not borrow it: that would read one picture's words as another's.
+        assert.deepStrictEqual(await pastePage({ text: '', pictures: [
+            { media_id: await pic('lighthouse.png'), alt: 'A lighthouse on a cliff', alt_source: 'ai' },
+            { media_id: await pic('undescribed.png') },
+        ] }), ['AI description: A lighthouse on a cliff', 'Picture 2 of 2, no description']);
+        // The post's own words name the paste; each picture still says what it shows, and who wrote that.
+        assert.deepStrictEqual(await pastePage({ text: 'Our trip to the coast', pictures: [
+            { media_id: await pic('sand.png'), alt: 'Waves on black sand', alt_source: 'person' },
+            { media_id: await pic('gull.png'), alt: 'A gull on a post', alt_source: 'ai' },
+            { media_id: await pic('pier.png'), alt: 'An old pier' },
+        ] }), ['Waves on black sand', 'AI description: A gull on a post', 'An old pier']);
+        // An AI description of the first picture keeps its mark under a title of the poster's own.
+        assert.deepStrictEqual(await pastePage({ text: 'Look at this', pictures: [{ media_id: await pic('guess.png'), alt: 'A guess', alt_source: 'ai' }] }),
+            ['AI description: A guess']);
+        // No description: a neutral name, not the post's words.
+        assert.deepStrictEqual(await pastePage({ text: 'Words, not a description', pictures: [{ media_id: await pic('plain.png') }] }),
+            ['Picture, no description']);
+    });
+
     await check('a picture the person takes back does not stay in the feed as a paste', async () => {
         const three = await picture('three.png');
         const r = await post({ text: 'A picture to take back', pictures: [{ media_id: three, alt: 'Take this back' }] });
