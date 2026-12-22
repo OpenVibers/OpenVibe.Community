@@ -272,6 +272,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const p = mo && projections ? projections.get(mo) : null;
         return {
             id: t.id, space: space.slug, slug: t.slug, title: t.title, url: threadUrl(space, t),
+            thread: t.thread_id ? { id: t.thread_id, kind: 'forum-thread', owner: { service: 'community', type: 'forum_thread', id: String(t.id) }, views: ['forum'] } : null,
             kind: t.kind || 'discussion', status: t.status || null,
             category: t.category_id ? shapeCategory(await store.getCategoryById(db, t.category_id)) : null,
             members_only: mo ? { owner: mo, owner_username: p && p.username ? p.username : null, join_url: vip ? vip.joinUrl(mo, p && p.username) : null } : null,
