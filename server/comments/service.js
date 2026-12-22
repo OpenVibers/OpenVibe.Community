@@ -16,8 +16,9 @@
  *     access_id (cth_…, what resolve answers as `id`) and addresses the thread only by it, services
  *     included (compatibility register C-14), so nobody can walk thread ids and learn the refs
  *     (unlisted paste slugs, private pages) and comments of entities they were not given.
- *   - comment: people (browser or service X-OV-Subject), anonymous with an anon_name, or AI output
- *     from a service (origin ai, never attributed). Not on locked threads (moderators still may).
+ *   - comment: people (browser or service X-OV-Subject), an agent posting for its person (origin
+ *     'agent', labelled "via <agent>", counted against both), anonymous with an anon_name, or AI
+ *     output from a service (origin ai, never attributed). Not on locked threads (moderators still may).
  *     Threads of the types in SIGNED_IN_ONLY take no anonymous comments (the owner product's rule).
  *     Platform blocks (identity/blocks.js): no reply to a comment whose author blocked you, no comment
  *     on a Community paste or post whose owner blocked you (403 community.blocked).
@@ -112,9 +113,9 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
 
     function shapeComment(c, v, projections, votes, threadId, targets, ownerSubject) {
         const deleted = !!c.deleted_at;
-        const a = deleted ? null : authors.author(c.author_subject, c.origin, projections);
+        const a = deleted ? null : authors.author(c.author_subject, c.origin, projections, null, authors.viaOf(c));
         const target = c.reply_to_id ? targets.get(c.reply_to_id) : null;
-        const targetAuthor = target && !target.deleted_at ? authors.author(target.author_subject, target.origin, projections) : null;
+        const targetAuthor = target && !target.deleted_at ? authors.author(target.author_subject, target.origin, projections, null, authors.viaOf(target)) : null;
         const out = {
             id: c.id,
             thread_id: threadId,
@@ -399,7 +400,10 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                 parentId = parent.parent_id || parent.id;
             }
 
-            const origin = v.origin === 'ai' ? 'ai' : 'user';
+            // An agent the person authorized comments as the person, labelled "via <agent>" and counted
+            // against both (12-17, M20); a read-only delegated token comments nowhere.
+            if (v.agent && v.agent.scope && v.agent.scope !== 'write') fail(403, 'agent.read_only', 'This agent was given read access only');
+            const origin = v.origin === 'ai' ? 'ai' : v.agent ? 'agent' : 'user';
             const author = origin === 'ai' ? null : (v.subject || null);
             // Platform blocks: no reply to a comment whose author blocked you (the one answered, and the
             // top-level comment it joins), no comment on a paste or post whose owner blocked you.
@@ -414,9 +418,11 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                 anonName = String(body.anon_name || '').trim().slice(0, 32).replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'Anonymous';
             }
             const key = author ? `s:${author}` : null;
+            const agentKey = author && v.agent ? `a:${v.agent.by}` : null;
             // The repeat check reads a picture-only comment by its files, so two different pictures are not "the same comment".
             const said = message || `files:${JSON.stringify(rawAttachments).slice(0, 400)}`;
             commentLimiter.check(key, said);
+            if (agentKey) commentLimiter.check(agentKey, said);
             if (rawAttachments.length > 4) fail(400, 'comment.attachments_too_many', 'At most four files can be attached to a comment');
             if (rawAttachments.length && !author) fail(401, 'auth.required', 'Sign in to attach a file');
             let attachmentIds = [];
@@ -487,7 +493,8 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                     attachmentIds.push(row.media_id);
                 }
                 const c = await store.insertComment(db, { thread_id: t.id, parent_id: parentId, reply_to_id: parent ? parent.id : null,
-                    author_subject: author, anon_name: anonName, origin, message, attachment_ids: attachmentIds, forum_item: forumItem });
+                    author_subject: author, anon_name: anonName, origin, message, attachment_ids: attachmentIds, forum_item: forumItem,
+                    via_name: origin === 'agent' && v.agent ? v.agent.name : null, via_by: origin === 'agent' && v.agent ? v.agent.by : null });
                 // The files live as long as the comment: Media keeps them with it.
                 for (const att of composerFiles) {
                     try { await media.keepAttachment(att.id, author, String(c.id)); }
@@ -498,6 +505,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                     }
                 }
                 commentLimiter.record(key, said);
+                if (agentKey) commentLimiter.record(agentKey, said);
                 return { comment: (await shapeComments([c], v, t))[0] };
             } catch (err) {
                 // A comment that was not written leaves no staged attachment behind.

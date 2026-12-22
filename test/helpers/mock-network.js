@@ -25,6 +25,7 @@ function start({ clientSecret = 'shh' } = {}) {
     const lockerKeys = {}; // subject id → { subject, ecdh_public, signing_public, fingerprint }
     const issued = [];      // every client-credentials access token handed out (security-secrets.test.js looks for them)
     const follows = new Map(); // follower subject → [{ target_type, target_id }]
+    const agents = {}; // agt_ id → { name, status, owner_subject, grants: [capability, …] } for GET /internal/agents/:id
     let issuer = 'http://network.test';
 
     // Network accounts: { network_user_id, subject_id, username, display_name, avatar_url }, plus
@@ -100,6 +101,23 @@ function start({ clientSecret = 'shh' } = {}) {
                 if (directory.down) return json(503, { error: 'down' });
                 return json(200, { subjects: directory.users.filter((u) => u.is_test).map(projection) });
             }
+            // GET /internal/agents/:agent — Network's owning-service read (slice 6): the agent's name, its
+            // status and the delegated grants it still holds here. Capability network.project.read, as there.
+            const agentPath = /^\/internal\/agents\/([^/]+)$/.exec(req.url);
+            if (agentPath && req.method === 'GET') {
+                const auth = String(req.headers.authorization || '');
+                const v = serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: publicPem, issuer, audience: 'openvibe.network' });
+                if (!v.ok) return json(401, { code: v.code, error: v.reason });
+                if (!(v.claims.cap || []).includes('network.project.read')) return json(403, { code: 'capability.denied', error: 'not granted' });
+                const id = decodeURIComponent(agentPath[1]);
+                const a = agents[id];
+                if (!a) return json(404, { code: 'agent.not_found', detail: 'no such agent' });
+                return json(200, {
+                    agent: { id, subject: { type: 'agent', id }, name: a.name, status: a.status || 'active', owner: { type: 'user', id: a.owner_subject || null } },
+                    grants: (a.grants || []).map((capability) => ({ capability, audience: 'openvibe.community', mode: 'auto', effective_mode: 'auto' })),
+                    budgets: [],
+                });
+            }
             if (req.url === '/internal/identity/resolve-batch' && req.method === 'POST') {
                 const auth = String(req.headers.authorization || '');
                 const v = serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: publicPem, issuer, audience: 'openvibe.network' });
@@ -153,6 +171,10 @@ function start({ clientSecret = 'shh' } = {}) {
         return jwt.sign({ sub: claims.id, aud: ['openvibe.network'], ...claims }, privatePem, { algorithm: 'RS256', issuer, expiresIn: '1h', ...opts });
     }
     /** A client-credentials service token (identity.service-token-claims@1). */
+    /** Sign exactly these claims (a test's own exp/iat stand), for typed tokens like delegated person tokens. */
+    function signJwt(claims) {
+        return jwt.sign(claims, privatePem, { algorithm: 'RS256' });
+    }
     function signService({ sub = 'svc:live', actorType = 'service', aud = ['openvibe.community'], cap = [], iss = issuer, expSec = 300, key = privatePem, extra = {} } = {}) {
         const now = Math.floor(Date.now() / 1000);
         return serviceAuth.signServiceToken({ iss, sub, actor_type: actorType, aud, cap, iat: now, exp: now + expSec, jti: crypto.randomBytes(8).toString('hex'), ...extra }, key);
@@ -161,7 +183,7 @@ function start({ clientSecret = 'shh' } = {}) {
         const url = `http://127.0.0.1:${server.address().port}`;
         issuer = url;
         resolve({
-            url, grants, issued, resolveCalls, pushes, keyCalls, directory, addUser, sign, signService, publicPem,
+            url, grants, issued, resolveCalls, pushes, keyCalls, directory, addUser, sign, signService, signJwt, publicPem, agents,
             addFollow: (follower, targetType, targetId) => {
                 const list = follows.get(follower) || [];
                 if (!list.some((f) => f.target_type === targetType && f.target_id === targetId)) list.push({ target_type: targetType, target_id: targetId });

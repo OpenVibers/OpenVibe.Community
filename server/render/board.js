@@ -29,7 +29,7 @@ const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 function boardRow(sp) {
     const icon = sp.style === 'forum' ? 'chat' : 'fire';
     const last = sp.last_post
-        ? `<a href="${esc(sp.last_post.thread.url)}#post-${Number(sp.last_post.id)}">${esc(ld.clean(sp.last_post.thread.title, 48))}</a><span class="small muted">by ${sp.last_post.author ? wearName(sp.last_post.author, sp.last_post.author.display_name || sp.last_post.author.username || 'someone') : 'someone'} · ${timeTag(sp.last_post.created_at)}</span>`
+        ? `<a href="${esc(sp.last_post.thread.url)}#post-${Number(sp.last_post.id)}">${esc(ld.clean(sp.last_post.thread.title, 48))}</a><span class="small muted">by ${sp.last_post.author ? wearName(sp.last_post.author, sp.last_post.author.display_name || sp.last_post.author.username || 'someone') : 'someone'}${sp.last_post.author && sp.last_post.author.via && sp.last_post.author.via.name ? ` <span class="badge badge-via" title="Posted by ${esc(sp.last_post.author.via.name)} for this person, with their permission">via ${esc(sp.last_post.author.via.name)}</span>` : ''} · ${timeTag(sp.last_post.created_at)}</span>`
         : '<span class="muted small">No posts yet</span>';
     const children = (sp.children || []).length ? `<p class="small board-children">Child boards: ${sp.children.map((c) => `<a href="/forum/${esc(c.slug)}">${esc(c.name)}</a>`).join(', ')}</p>` : '';
     return `<tr>
@@ -98,7 +98,11 @@ function topicRow(t, space) {
     const base = `/forum/${space.slug}/${t.slug}`;
     const icon = t.locked ? 'lock' : t.pinned ? 'tack' : t.reply_count >= 15 ? 'fire' : 'chat';
     const label = t.locked ? 'Locked' : t.pinned ? 'Sticky' : t.reply_count >= 15 ? 'Hot topic' : 'Topic';
-    const who = (a) => (a ? wearName(a, a.display_name || a.username || 'someone') : 'someone');
+    const who = (a) => {
+        if (!a) return 'someone';
+        const named = wearName(a, a.display_name || a.username || 'someone');
+        return a.via && a.via.name ? `${named} <span class="badge badge-via" title="Posted by ${esc(a.via.name)} for this person, with their permission">via ${esc(a.via.name)}</span>` : named;
+    };
     const labels = labelsUi.inForce(t);
     return `<tr class="${t.pinned ? 'sticky' : ''}"${viewAttrs('thread', t.id, t)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
       <td class="topic-icon" aria-hidden="true"><i class="ovg-fill" data-ov-icon="${esc(icon)}" title="${label}"></i></td>
@@ -148,14 +152,16 @@ ${rows ? `<ul class="mod-list">${rows}</ul>` : '<p class="muted small">No one mo
 }
 
 // ── /forum/:space (forum style) ──────────────────────────────────
-function forumSpacePage({ space, threads, page, pages, total, user, categories = [], category = null, status = null, viewer = {}, children = [], groups = [], chatRoom = '', moderators = [], me = null, modError = null, follow = null }) {
-    const filtered = !!(category || status);
+function forumSpacePage({ space, threads, page, pages, total, user, categories = [], category = null, status = null, origin = null, viewer = {}, children = [], groups = [], chatRoom = '', moderators = [], me = null, modError = null, follow = null }) {
+    const filtered = !!(category || status || origin);
     const indexable = space.visibility === 'public' && !space.members_only && !filtered;
     const feedable = space.visibility === 'public' && !space.members_only;
-    const href = (o = {}) => f.spaceHref(space.slug, { sort: 'active', category, status, ...o }).replace(/[?&]sort=active/, '').replace(/\?&/, '?').replace(/\?$/, '');
+    const href = (o = {}) => f.spaceHref(space.slug, { sort: 'active', category, status, origin, ...o }).replace(/[?&]sort=active/, '').replace(/\?&/, '?').replace(/\?$/, '');
     const chip = (label, h, on) => `<a class="chip${on ? ' active' : ''}" href="${esc(h)}"${on ? ' aria-current="true"' : ''}>${label}</a>`;
     const tags = categories.length ? `<nav class="chips" aria-label="Categories">${chip('All', href({ category: null }), !category)}${categories.map((c) => chip(esc(c.name), href({ category: c.slug }), c.slug === category)).join('')}</nav>` : '';
     const statuses = (space.statuses || []).length ? `<nav class="chips" aria-label="Status">${chip('Any status', href({ status: null }), !status)}${space.statuses.map((st) => chip(esc(f.STATUS_LABELS[st] || st), href({ status: st }), st === status)).join('')}</nav>` : '';
+    // Leave agent-made topics out (12-17, M20): ?origin=user, the same filter the API answers.
+    const whoNav = `<nav class="chips" aria-label="Who wrote these"><span class="muted small">Written by</span>${chip('Everyone', href({ origin: null }), !origin)}${chip('People only', href({ origin: 'user' }), origin === 'user')}</nav>`;
     // Boards whose topics begin with a comment on the item itself (forum/service.js refuses a new topic there with
     // space.item_threads_only): no composer, and the page says where a topic comes from (UI note #527, 12-11: Around
     // OpenVibe offered New topic and Start the first topic, both of which could only fail).
@@ -176,7 +182,7 @@ function forumSpacePage({ space, threads, page, pages, total, user, categories =
 ${children.length ? `<section class="board-group" aria-label="Child boards">${boardTable(children, 'Child boards')}</section>` : ''}
 ${chatRoom}
 <div class="board-toolbar">${start}${f.followForm(space, follow, `/forum/${space.slug}`)}${user ? '' : ' <span class="muted small">Sign in with your OpenVibe account to post.</span>'}</div>
-${tags}${statuses}
+${tags}${statuses}${whoNav}
 <section data-results>
 ${threads.length ? `<table class="board-table topic-table"><caption class="sr-only">Topics in ${esc(space.name)}</caption>
   <thead><tr><th scope="col" class="topic-icon"><span class="sr-only">Kind</span></th><th scope="col">Topic</th><th scope="col" class="num">Replies</th><th scope="col" class="num">Views</th><th scope="col">Last post</th></tr></thead>
@@ -209,7 +215,7 @@ function authorPanel(p) {
     return `<aside class="postbit-author">
       ${pic ? `<img class="postbit-avatar" src="${esc(pic)}" alt="" width="64" height="64" loading="lazy">` : `<span class="postbit-avatar postbit-letter" aria-hidden="true">${initial}</span>`}
       <span class="postbit-name">${a.username ? `<a href="https://openvibe.live/@${encodeURIComponent(a.username)}" rel="noopener">${wearName(a, name)}</a>` : wearName(a, name)}</span>
-      ${a.is_ai ? '<span class="badge badge-ai" title="Written by AI, not by a person">AI</span>' : a.is_system ? '<span class="badge">OpenVibe</span>' : a.is_relay ? '<span class="badge badge-relay" title="Written on Discord and relayed here">Discord</span>' : ''}
+      ${a.is_ai ? '<span class="badge badge-ai" title="Written by AI, not by a person">AI</span>' : a.is_system ? '<span class="badge">OpenVibe</span>' : a.is_relay ? '<span class="badge badge-relay" title="Written on Discord and relayed here">Discord</span>' : a.via && a.via.name ? `<span class="badge badge-via" title="Posted by ${esc(a.via.name)} for this person, with their permission">via ${esc(a.via.name)}</span>` : ''}
       ${st ? `<dl class="postbit-stats"><div><dt>Posts</dt><dd>${num(st.posts)}</dd></div>${monthYear(st.first_post_at) ? `<div><dt>Since</dt><dd>${esc(monthYear(st.first_post_at))}</dd></div>` : ''}</dl>
       ${(st.ratings || []).length ? `<p class="postbit-ratings" aria-label="Ratings received">${st.ratings.map((r) => `<span title="${esc(r.label)}">${r.emoji} ${num(r.count)}</span>`).join(' ')}</p>` : ''}` : ''}
     </aside>`;

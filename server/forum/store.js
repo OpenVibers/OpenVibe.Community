@@ -113,15 +113,15 @@ async function getThreadBySlug(db, spaceId, slug) {
 }
 
 /** New thread + its opening post, in one transaction. → { thread, post } */
-async function createThread(db, { space_id, title, author_subject = null, origin = 'user', body_markdown, members_only_owner = null, kind = 'discussion', status = null, category_id = null, external_key = null, crosspost_of = null, content_labels = null }) {
+async function createThread(db, { space_id, title, author_subject = null, origin = 'user', body_markdown, members_only_owner = null, kind = 'discussion', status = null, category_id = null, external_key = null, crosspost_of = null, content_labels = null, via_name = null, via_by = null }) {
     return await db.tx(async () => {
         const slug = await uniqueSlug(db, space_id, slugify(title));
         // content_labels: the column's default (none) unless the author labelled the thread as they posted it.
-        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb)) RETURNING id')
-            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null);
+        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels, via_name, via_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb), ?, ?) RETURNING id')
+            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null, via_name, via_by);
         const threadId = info.lastInsertRowid;
-        const p = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, is_opening, body_markdown) VALUES (?, ?, ?, 1, ?) RETURNING id')
-            .run(threadId, author_subject, origin, body_markdown);
+        const p = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, is_opening, body_markdown, via_name, via_by) VALUES (?, ?, ?, 1, ?, ?, ?) RETURNING id')
+            .run(threadId, author_subject, origin, body_markdown, via_name, via_by);
         const thread = await getThread(db, threadId);
         const space = await db.prepare('SELECT slug, visibility, members_only_owner FROM spaces WHERE id = ?').get(space_id);
         // A members-only (VIP) space's threads are not public either.
@@ -137,7 +137,7 @@ async function createThread(db, { space_id, title, author_subject = null, origin
  *   top  highest score first
  * → { rows, total }
  */
-async function listThreads(db, spaceId, { sort = 'hot', limit = 25, offset = 0, now = new Date(), categoryId = null, status = null } = {}) {
+async function listThreads(db, spaceId, { sort = 'hot', limit = 25, offset = 0, now = new Date(), categoryId = null, status = null, origin = null } = {}) {
     const nowSql = new Date(now).toISOString().replace('T', ' ').slice(0, 19);
     const order = {
         hot: 'pinned DESC, ov_hot(score, (julianday(@now) - julianday(created_at)) * 24) DESC, last_activity_at DESC, id DESC',
@@ -145,12 +145,14 @@ async function listThreads(db, spaceId, { sort = 'hot', limit = 25, offset = 0, 
         top: 'pinned DESC, score DESC, created_at DESC, id DESC',
         active: 'pinned DESC, last_activity_at DESC, id DESC',
     }[SORTS.includes(sort) ? sort : 'hot'];
-    const where = 'space_id = @space AND deleted_at IS NULL AND (@category::bigint IS NULL OR category_id = @category) AND (@status::text IS NULL OR status = @status)';
-    const params = { space: spaceId, category: categoryId, status };
+    const where = 'space_id = @space AND deleted_at IS NULL AND (@category::bigint IS NULL OR category_id = @category) AND (@status::text IS NULL OR status = @status) AND (@origin::text IS NULL OR origin = @origin)';
+    const params = { space: spaceId, category: categoryId, status, origin };
     // last_* : the newest live post, for the forum's "Last post" column.
     const rows = await db.prepare(`SELECT threads.*,
                                     (SELECT p.author_subject FROM posts p WHERE p.thread_id = threads.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) AS last_author_subject,
                                     (SELECT p.origin FROM posts p WHERE p.thread_id = threads.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) AS last_origin,
+                                    (SELECT p.via_name FROM posts p WHERE p.thread_id = threads.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) AS last_via_name,
+                                    (SELECT p.via_by FROM posts p WHERE p.thread_id = threads.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) AS last_via_by,
                                     (SELECT p.id FROM posts p WHERE p.thread_id = threads.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) AS last_post_id
                              FROM threads WHERE ${where} ORDER BY ${order} LIMIT @limit OFFSET @offset`)
         .all({ ...params, now: nowSql, limit, offset });
@@ -268,10 +270,10 @@ async function getPost(db, id) {
  * A reply; bumps the thread's reply_count and last activity. relay_author: the name a reply written
  * on Discord carries (origin 'discord', no author subject; server/relay/inbound.js).
  */
-async function addPost(db, { thread_id, author_subject = null, origin = 'user', body_markdown, relay_author = null }) {
+async function addPost(db, { thread_id, author_subject = null, origin = 'user', body_markdown, relay_author = null, via_name = null, via_by = null }) {
     return await db.tx(async () => {
-        const info = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, body_markdown, relay_author) VALUES (?, ?, ?, ?, ?) RETURNING id')
-            .run(thread_id, author_subject, origin, body_markdown, relay_author);
+        const info = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, body_markdown, relay_author, via_name, via_by) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+            .run(thread_id, author_subject, origin, body_markdown, relay_author, via_name, via_by);
         await db.prepare('UPDATE threads SET reply_count = reply_count + 1, last_activity_at = ov_now() WHERE id = ?').run(thread_id);
         const post = await getPost(db, info.lastInsertRowid);
         const thread = await getThread(db, thread_id);

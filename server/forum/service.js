@@ -8,8 +8,10 @@
  *          members — signed-in people read and post (every Network account is a member for now)
  *          staff   — discussion moderators only; looks missing to everyone else
  * Writers: a person (browser JWT subject, or a service with community.post.create naming them in
- *          X-OV-Subject), or AI output from a service (X-OV-Origin: ai — stored with origin 'ai'
- *          and no author, labelled as AI). Anonymous visitors read; they do not post.
+ *          X-OV-Subject), an agent posting for its person (X-OV-Origin: agent, or a delegated person
+ *          token — the post is the person's, origin 'agent', labelled "via <agent>"), or AI output
+ *          from a service (X-OV-Origin: ai — stored with origin 'ai' and no author, labelled as AI).
+ *          Anonymous visitors read; they do not post.
  * Locked threads take no replies or votes except from moderators. Nobody replies in a thread whose
  * author blocked them on the network (identity/blocks.js). Authors edit and delete their
  * own posts; moderators (identity/capabilities.js discussionModerator) any, and pin/lock.
@@ -242,11 +244,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         return { post, thread, space };
     }
 
-    /** Who a write is attributed to. → { author, origin, key } (key: the rate-limit bucket) */
+    /** Who a write is attributed to. → { author, origin, key, agentKey?, via? } (keys: the rate-limit buckets) */
     function writer(v) {
+        // An agent the person authorized: the post is theirs, labelled with who made it, and counted
+        // against both the person and the agent (12-17, M20). A read-only delegated token writes nothing.
+        if (v && v.agent) {
+            if (v.agent.scope && v.agent.scope !== 'write') fail(403, 'agent.read_only', 'This agent was given read access only');
+            return { author: v.subject, origin: 'agent', key: `s:${v.subject}`, agentKey: `a:${v.agent.by}`, via: { name: v.agent.name, by: v.agent.by } };
+        }
         if (v && v.kind === 'service' && v.origin === 'ai') return { author: null, origin: 'ai', key: null };
         if (person(v)) return { author: v.subject, origin: 'user', key: `s:${v.subject}` };
         return fail(401, 'auth.required', 'Sign in with your OpenVibe account to post');
+    }
+
+    /** Both write buckets of an agent write count: the person's and the agent's own. */
+    function checkWrite(limiter, w, text) {
+        if (w.key) limiter.check(w.key, text);
+        if (w.agentKey) limiter.check(w.agentKey, text);
+    }
+    function recordWrite(limiter, w, text) {
+        if (w.key) limiter.record(w.key, text);
+        if (w.agentKey) limiter.record(w.agentKey, text);
     }
 
     function mayPostIn(v, space) {
@@ -275,10 +293,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             kind: t.kind || 'discussion', status: t.status || null,
             category: t.category_id ? shapeCategory(await store.getCategoryById(db, t.category_id)) : null,
             members_only: mo ? { owner: mo, owner_username: p && p.username ? p.username : null, join_url: vip ? vip.joinUrl(mo, p && p.username) : null } : null,
-            author: authors.author(t.author_subject, t.origin, projections), origin: t.origin,
+            author: authors.author(t.author_subject, t.origin, projections, null, authors.viaOf(t)), origin: t.origin,
             pinned: !!t.pinned, locked: !!t.locked, score: t.score, reply_count: t.reply_count, views: t.views || 0,
             pages: Math.max(Math.ceil(((t.reply_count || 0) + 1) / POSTS_PER_PAGE), 1),
-            last_post: t.last_post_id ? { id: t.last_post_id, author: authors.author(t.last_author_subject, t.last_origin, projections || new Map()) } : null,
+            last_post: t.last_post_id ? { id: t.last_post_id, author: authors.author(t.last_author_subject, t.last_origin, projections || new Map(), null, authors.viaOf({ via_name: t.last_via_name, via_by: t.last_via_by })) } : null,
             crosspost_of: t.crosspost_of || null,
             // L1: what the thread carries; each reader's own choice decides what they see (never a ban).
             content_labels: contentLabels.labelsOf(t.content_labels),
@@ -485,7 +503,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             attachments: deleted ? [] : ((attachments && attachments.get(p.id)) || []),
             pastes: deleted ? [] : ((pastes && pastes.get(p.id)) || []),
             id: p.id, thread_id: p.thread_id, is_opening: !!p.is_opening, origin: p.origin,
-            author: deleted ? null : authors.author(p.author_subject, p.origin, projections, p.relay_author),
+            author: deleted ? null : authors.author(p.author_subject, p.origin, projections, p.relay_author, authors.viaOf(p)),
             body_markdown: deleted ? null : p.body_markdown,
             body_html: deleted ? null : renderMarkdown(p.body_markdown),
             revision: p.revision, deleted,
@@ -851,9 +869,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (q.category && !category) fail(404, 'category.not_found', 'No such category in this forum');
             const statuses = STATUSES[space.thread_kind] || [];
             if (q.status && !statuses.includes(q.status)) fail(400, 'thread.invalid_status', statuses.length ? `status is one of ${statuses.join(', ')}` : 'Threads in this forum have no status');
+            // ?origin=user leaves agent-made (and AI) threads out; ?origin=agent shows only agent-made ones.
+            const origin = q.origin || null;
+            if (origin && !['user', 'agent', 'ai'].includes(origin)) fail(400, 'thread.invalid_origin', 'origin is one of user, agent, ai');
             const externalBoard = ['videos', 'clips', 'pictures'].includes(space.slug);
             const { rows, total: storedTotal } = await store.listThreads(db, space.id, { sort, limit: externalBoard ? 1000 : perPage,
-                offset: externalBoard ? 0 : (page - 1) * perPage, now: q.now || new Date(), categoryId: category ? category.id : null, status: q.status || null });
+                offset: externalBoard ? 0 : (page - 1) * perPage, now: q.now || new Date(), categoryId: category ? category.id : null, status: q.status || null, origin });
             const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) ? row : null))).filter(Boolean) : rows;
             const total = externalBoard ? visibleRows.length : storedTotal;
             const publicRows = externalBoard ? visibleRows.slice((page - 1) * perPage, page * perPage) : visibleRows;
@@ -863,7 +884,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             return {
                 space: { ...await shapeSpace(space, await membersOnly(space.members_only_owner)), group: self.group || null, parent: self.parent || null },
                 sort, page, per_page: perPage, total, pages: Math.max(Math.ceil(total / perPage), 1),
-                categories: (await store.listCategories(db, space.id)).map(shapeCategory), category: category ? category.slug : null, status: q.status || null,
+                categories: (await store.listCategories(db, space.id)).map(shapeCategory), category: category ? category.slug : null, status: q.status || null, origin,
                 viewer: { can_start: space.thread_kind !== 'roadmap' || moderator(v), can_moderate: mod, signed_in: person(v), can_manage_chat_room: await canManageChatRoom(v, space) },
                 moderators: mod ? await moderatorList(space) : undefined,
                 children: index.spaces.filter((c) => c.parent && c.parent.slug === space.slug),
@@ -917,6 +938,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (!media || !media.configured) fail(503, 'attachments.unavailable', 'Images cannot be attached right now');
             const space = await spaceFor(v, spaceSlug);
             if (!person(v)) fail(401, 'auth.required', 'Sign in with your OpenVibe account to attach images');
+            if (v.agent && v.agent.scope && v.agent.scope !== 'write') fail(403, 'agent.read_only', 'This agent was given read access only');
             mayPostIn(v, space);
             await requireMembership(v, space);
             if (!file || !Buffer.isBuffer(file.buffer) || !file.buffer.length) fail(400, 'attachments.missing', 'Choose an image');
@@ -924,6 +946,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const mime = sniffImage(file.buffer);
             if (!mime) fail(415, 'attachments.unsupported', 'Attach a PNG, JPEG, GIF or WebP image');
             uploadLimiter.check(`s:${v.subject}`);
+            if (v.agent) uploadLimiter.check(`a:${v.agent.by}`);
             const buffer = file.buffer;
             const filename = String(file.originalname || 'image').replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'image';
             let stored;
@@ -932,6 +955,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 fail(err.status === 413 || err.status === 415 ? err.status : 502, 'attachments.upload_failed', 'The image could not be stored. Try again.');
             }
             uploadLimiter.record(`s:${v.subject}`);
+            if (v.agent) uploadLimiter.record(`a:${v.agent.by}`);
             await db.prepare('INSERT INTO attachments (media_id, owner_subject, filename, mime, size_bytes, url) VALUES (?, ?, ?, ?, ?, ?)')
                 .run(stored.id, v.subject, filename, mime, buffer.length, stored.url);
             return { attachment: shapeAttachment({ media_id: stored.id, url: stored.url, filename, mime, size_bytes: buffer.length }) };
@@ -978,8 +1002,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const opening = await db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1').get(thread.id);
             const excerpt = markdownToText(opening ? opening.body_markdown : '', 400).split('\n').map((l) => `> ${l}`).join('\n');
             const text = `Crossposted from **${space.name}**: [${thread.title.replace(/[[\]]/g, '')}](${threadPath(space.slug, thread.slug)})${excerpt.trim() !== '>' ? `\n\n${excerpt}` : ''}`;
-            const { thread: created } = await store.createThread(db, { space_id: target.id, title: thread.title, author_subject: w.author, origin: 'user', body_markdown: text,
-                kind, status: FIRST_STATUS[kind] || null, crosspost_of: thread.id });
+            const { thread: created } = await store.createThread(db, { space_id: target.id, title: thread.title, author_subject: w.author, origin: w.origin, body_markdown: text,
+                kind, status: FIRST_STATUS[kind] || null, crosspost_of: thread.id, via_name: w.via && w.via.name, via_by: w.via && w.via.by });
             if (pulse) await hook(async () => await pulse.threadCreated(created, target));
             if (relay) await hook(async () => await relay.enqueueThread(created, target));
             const projections = await authors.projectionsFor([created.author_subject]);
@@ -1171,12 +1195,13 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
             if (w.key) {
-                threadLimiter.check(w.key, title);
+                checkWrite(threadLimiter, w, title);
                 if (threadsPerDay > 0 && await store.countThreadsSince(db, w.author, '-1 day') >= threadsPerDay) fail(429, 'request.rate_limited', `Daily thread limit reached (${threadsPerDay}/day)`);
             }
             const { thread, post } = await store.createThread(db, { space_id: space.id, title, author_subject: w.author, origin: w.origin, body_markdown: text, members_only_owner: gate,
-                kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null });
-            threadLimiter.record(w.key, title);
+                kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null,
+                via_name: w.via && w.via.name, via_by: w.via && w.via.by });
+            recordWrite(threadLimiter, w, title);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
@@ -1213,9 +1238,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 const pictureRows = await preparePictures(w, body.pictures);
                 const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
                 const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
-                postLimiter.check(w.key, text);
+                checkWrite(postLimiter, w, text);
                 const out = await commentService.add(v, linked.access_id, { message: text });
-                postLimiter.record(w.key, text);
+                recordWrite(postLimiter, w, text);
                 const post = await store.getPost(db, (await commentStore.getComment(db, out.comment.id)).forum_post_id);
                 await attach(images, post.id);
                 const projections = await authors.projectionsFor([post.author_subject]);
@@ -1229,9 +1254,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
-            postLimiter.check(w.key, text);
-            const post = await store.addPost(db, { thread_id: thread.id, author_subject: w.author, origin: w.origin, body_markdown: text });
-            postLimiter.record(w.key, text);
+            checkWrite(postLimiter, w, text);
+            const post = await store.addPost(db, { thread_id: thread.id, author_subject: w.author, origin: w.origin, body_markdown: text, via_name: w.via && w.via.name, via_by: w.via && w.via.by });
+            recordWrite(postLimiter, w, text);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.postCreated(post, thread, space, { picture: images[0] && images[0].url }));

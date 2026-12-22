@@ -31,13 +31,16 @@ function who(a) {
     if (a.is_ai) return `<span class="author">${authorHtml({ display_name: a.display_name }, { link: false })}</span> <span class="badge badge-ai" title="Written by AI, not by a person">AI</span>`;
     if (a.is_system) return `<span class="author">${authorHtml({ display_name: a.display_name }, { link: false })}</span>`;
     if (a.is_relay) return `<span class="author">${authorHtml({ display_name: a.display_name }, { link: false })}</span> <span class="badge badge-relay" title="Written on Discord and relayed here">Discord</span>`;
+    // An agent the person authorized wrote this for them: the person's name, with who made it beside it (12-17, M20).
+    if (a.via && a.via.name) return `${authorHtml(a)} <span class="badge badge-via" title="Posted by ${esc(a.via.name)} for this person, with their permission">via ${esc(a.via.name)}</span>`;
     return authorHtml(a);
 }
 
-function spaceHref(slug, { sort = 'hot', page = 1, category = null, status = null } = {}) {
+function spaceHref(slug, { sort = 'hot', page = 1, category = null, status = null, origin = null } = {}) {
     const q = new URLSearchParams();
     if (category) q.set('category', category);
     if (status) q.set('status', status);
+    if (origin) q.set('origin', origin);
     if (sort && sort !== 'hot') q.set('sort', sort);
     if (page > 1) q.set('page', String(page));
     const s = q.toString();
@@ -138,14 +141,16 @@ function chatRoomBox(space, { canManage = false, error = null } = {}) {
     return `<section class="chat-room" id="chat-room" aria-labelledby="chat-room-h"><h2 class="h3" id="chat-room-h">Chat room</h2>${link}${manage}</section>`;
 }
 
-function spacePage({ space, threads, sort, page, pages, total, user, categories = [], category = null, status = null, viewer = {}, footer = '', chatRoom = '', follow = null }) {
-    const tabs = Object.keys(SORT_LABELS).filter((s) => s !== 'top' || space.votes !== false).map((s) => `<a class="tab${s === sort ? ' active' : ''}" href="${esc(spaceHref(space.slug, { sort: s, category, status }))}"${s === sort ? ' aria-current="page"' : ''}>${SORT_LABELS[s]}</a>`).join('');
-    const filtered = !!(category || status);
+function spacePage({ space, threads, sort, page, pages, total, user, categories = [], category = null, status = null, origin = null, viewer = {}, footer = '', chatRoom = '', follow = null }) {
+    const tabs = Object.keys(SORT_LABELS).filter((s) => s !== 'top' || space.votes !== false).map((s) => `<a class="tab${s === sort ? ' active' : ''}" href="${esc(spaceHref(space.slug, { sort: s, category, status, origin }))}"${s === sort ? ' aria-current="page"' : ''}>${SORT_LABELS[s]}</a>`).join('');
+    const filtered = !!(category || status || origin);
     const indexable = space.visibility === 'public' && !space.members_only && !filtered;
     const feedable = space.visibility === 'public' && !space.members_only;
     const chip = (label, href, on) => `<a class="chip${on ? ' active' : ''}" href="${esc(href)}"${on ? ' aria-current="true"' : ''}>${label}</a>`;
-    const categoryNav = categories.length ? `<nav class="chips" aria-label="Categories">${chip('All', spaceHref(space.slug, { sort, status }), !category)}${categories.map((c) => chip(`${esc(c.name)} <span class="muted">${num(c.thread_count || 0)}</span>`, spaceHref(space.slug, { sort, status, category: c.slug }), c.slug === category)).join('')}</nav>` : '';
-    const statusNav = (space.statuses || []).length ? `<nav class="chips" aria-label="Status">${chip('Any status', spaceHref(space.slug, { sort, category }), !status)}${space.statuses.map((st) => chip(esc(STATUS_LABELS[st] || st), spaceHref(space.slug, { sort, category, status: st }), st === status)).join('')}</nav>` : '';
+    const categoryNav = categories.length ? `<nav class="chips" aria-label="Categories">${chip('All', spaceHref(space.slug, { sort, status, origin }), !category)}${categories.map((c) => chip(`${esc(c.name)} <span class="muted">${num(c.thread_count || 0)}</span>`, spaceHref(space.slug, { sort, status, origin, category: c.slug }), c.slug === category)).join('')}</nav>` : '';
+    const statusNav = (space.statuses || []).length ? `<nav class="chips" aria-label="Status">${chip('Any status', spaceHref(space.slug, { sort, category, origin }), !status)}${space.statuses.map((st) => chip(esc(STATUS_LABELS[st] || st), spaceHref(space.slug, { sort, category, origin, status: st }), st === status)).join('')}</nav>` : '';
+    // Leave agent-made threads out (12-17, M20): ?origin=user, the same filter the API answers.
+    const originNav = `<nav class="chips" aria-label="Who wrote these"><span class="muted small">Written by</span>${chip('Everyone', spaceHref(space.slug, { sort, category, status }), !origin)}${chip('People only', spaceHref(space.slug, { sort, category, status, origin: 'user' }), origin === 'user')}</nav>`;
     const canStart = viewer.can_start !== false;
     const startLabel = space.thread_kind === 'request' ? 'New request' : space.thread_kind === 'roadmap' ? 'New roadmap item' : 'New thread';
     const start = canStart ? `<p><a class="btn btn-primary" href="/forum/${esc(space.slug)}/new"><i class="ovg-fill" data-ov-icon="plus" aria-hidden="true"></i> ${startLabel}</a>${user ? '' : ' <span class="muted small">Sign in with your OpenVibe account to post.</span>'}</p>`
@@ -159,18 +164,18 @@ function spacePage({ space, threads, sort, page, pages, total, user, categories 
   <div class="space-actions">${start}${followForm(space, follow, `/forum/${space.slug}`)}</div>
 </header>
 ${chatRoom}
-${categoryNav}${statusNav}
+${categoryNav}${statusNav}${originNav}
 <nav class="tabs sort-tabs" aria-label="Sort threads">${tabs}</nav>
 <section data-results>
   ${threads.length ? `<ol class="thread-list">${threads.map((t) => threadRow(t, space)).join('')}</ol>` : filtered ? kit.empty({ icon: 'search', title: 'Nothing here yet', text: 'No thread matches these filters.', action: { href: spaceHref(space.slug), label: `See everything in ${space.name}`, icon: 'grid' } }) : canStart ? kit.empty({ icon: 'chat', title: 'No threads yet', text: 'This forum has no thread yet.', action: { href: `/forum/${space.slug}/new`, label: 'Start the first thread', icon: 'plus' } }) : kit.empty({ icon: 'chat', title: 'Nothing here yet', text: 'No thread has been started here yet.', action: { href: '/forum', label: 'See the other forums', icon: 'grid' } })}
-  ${pager((n) => spaceHref(space.slug, { sort, page: n, category, status }), page, pages)}
+  ${pager((n) => spaceHref(space.slug, { sort, page: n, category, status, origin }), page, pages)}
 </section>
 ${footer}
 <footer class="space-foot"><a class="small" href="/forum/${esc(space.slug)}/log">Moderation log</a></footer>`;
     return renderPage({
         title: `${space.name}${categoryName ? ` · ${categoryName}` : ''}${status ? ` · ${STATUS_LABELS[status] || status}` : ''} — ${SORT_LABELS[sort].toLowerCase()} threads${page > 1 ? ` (page ${page})` : ''}`,
         description: `${space.description || `Threads in ${space.name}`} ${num(total)} ${total === 1 ? 'thread' : 'threads'} on OpenVibe.Community.`,
-        canonicalPath: spaceHref(space.slug, { sort, page, category, status }),
+        canonicalPath: spaceHref(space.slug, { sort, page, category, status, origin }),
         robots: indexable ? 'index,follow' : filtered && space.visibility === 'public' && !space.members_only ? 'noindex,follow' : 'noindex,nofollow',
         active: 'spaces',
         feeds: feedable ? [{ title: `OpenVibe.Community — ${space.name}`, href: `/forum/${space.slug}/feed.xml` }] : [],

@@ -85,10 +85,24 @@ function createAuthClient(config) {
         }
     }
 
+    /**
+     * A delegated person token (openvibe-sdk/auth/delegated: typ 'delegated', the person allowing an agent
+     * at named services for minutes) — only where the token names 'community' in svc. Sessions never take
+     * this path: server/identity/viewer.js asks for it only on an Authorization Bearer, never a cookie.
+     */
+    async function verifyDelegated(token) {
+        if (!token) return null;
+        try {
+            return await verifyUserToken(String(token), { ...keys.verifyOptions, issuer: config.networkUrl, delegated: { service: 'community' } });
+        } catch {
+            return null;
+        }
+    }
+
     // Load the keys now and keep them fresh (non-fatal if the Network is down; unref'd timers).
     keys.start().catch(() => {});
 
-    return { client, keys, ensureKey, verify };
+    return { client, keys, ensureKey, verify, verifyDelegated };
 }
 
 /** Token from Authorization header or the ov_token cookie. */
