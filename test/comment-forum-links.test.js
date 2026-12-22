@@ -24,7 +24,7 @@ const { boot, check, done } = require('./helpers/app');
     await check('a public item enters its board on first comment and forum replies share the comment', async () => {
         const slug = await create('public');
         const resolved = await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } });
-        const access = resolved.json().thread.id;
+        const access = resolved.json().thread.access_id;
         const before = await call('/api/v1/spaces/pastes/threads');
         assert.strictEqual(before.json().threads.length, 0);
         const first = await call(`/api/v1/comments/threads/${access}/comments`, 'POST', { message: 'From the paste' });
@@ -54,15 +54,15 @@ const { boot, check, done } = require('./helpers/app');
     await check('unlisted comments stay off the public board', async () => {
         const slug = await create('unlisted');
         const resolved = await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } });
-        const created = await call(`/api/v1/comments/threads/${resolved.json().thread.id}/comments`, 'POST', { message: 'Link only' });
+        const created = await call(`/api/v1/comments/threads/${resolved.json().thread.access_id}/comments`, 'POST', { message: 'Link only' });
         assert.strictEqual(created.status, 201, created.text);
-        assert.strictEqual((await t.db.prepare('SELECT forum_thread_id FROM comment_threads WHERE access_id = ?').get(resolved.json().thread.id)).forum_thread_id, null);
+        assert.strictEqual((await t.db.prepare('SELECT forum_thread_id FROM comment_threads WHERE access_id = ?').get(resolved.json().thread.access_id)).forum_thread_id, null);
     });
 
     await check('backfill preserves old comment ids and timestamps and is repeatable', async () => {
         const slug = await create('public');
         const resolved = await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } });
-        const thread = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(resolved.json().thread.id);
+        const thread = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(resolved.json().thread.access_id);
         const first = await t.db.prepare("INSERT INTO comments (thread_id, author_subject, message, created_at) VALUES (?, ?, 'Older', '2025-01-01 01:00:00') RETURNING id").run(thread.id, person.subject_id);
         const second = await t.db.prepare("INSERT INTO comments (thread_id, author_subject, message, created_at) VALUES (?, ?, 'Newer', '2025-01-01 02:00:00') RETURNING id").run(thread.id, person.subject_id);
         const sql = fs.readFileSync(path.join(__dirname, '../migrations/0034_comment_forum_backfill.sql'), 'utf8');

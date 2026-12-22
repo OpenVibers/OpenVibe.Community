@@ -87,8 +87,16 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
     }
 
     /** The id a viewer addresses the thread by: services keep the sequential id they store; browsers get the access id. */
-    // The id a thread is named by in every answer: its access id, for services as for browsers (C-14).
-    const threadIdFor = (t) => t.access_id;
+    // The id a thread is named by in every answer: its access id, except a paste's shared thread
+    // reference (common.thread-reference@1), which round-trips as its canonical id while the local
+    // comment-thread access id and numeric row id stay unchanged.
+    async function threadIdFor(t) {
+        if (t.ref_service === 'community' && t.ref_type === 'paste') {
+            const p = await db.prepare('SELECT thread_id FROM pastes WHERE slug = ?').get(t.ref_id);
+            if (p && p.thread_id) return p.thread_id;
+        }
+        return t.access_id;
+    }
 
     /**
      * The forum thread a comment thread is shown in: the thread it is bound to (a post that made a paste
@@ -103,7 +111,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
     }
 
     async function shapeThread(t, v) {
-        const id = threadIdFor(t, v);
+        const id = await threadIdFor(t);
         if (t.visibility === 'hidden' && !moderator(v)) return { id, access_id: t.access_id, ref: refOf(t), visibility: 'hidden', comment_count: null };
         return { id, access_id: t.access_id, ref: refOf(t), visibility: t.visibility, comment_count: t.comment_count,
             forum_url: await forumUrlOf(t),
@@ -189,13 +197,20 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         const projections = await authors.projectionsFor(all.map((c) => c.author_subject).concat([...targets.values()].map((c) => c.author_subject)));
         const votes = await myVotes(db, 'comment', all.map((c) => c.id), v && v.subject);
         const ownerSubject = await entityOwner(t);
-        return rows.map((r) => shapeComment(r, v, projections, votes, threadIdFor(t, v), targets, ownerSubject));
+        const threadId = await threadIdFor(t);
+        return rows.map((r) => shapeComment(r, v, projections, votes, threadId, targets, ownerSubject));
     }
 
     /** A thread by its access id, the only id anyone addresses a thread by (C-14). */
     async function threadById(v, id) {
         const s = String(id == null ? '' : id);
-        return ACCESS_ID_RE.test(s) ? await store.getThreadByAccessId(db, s) : null;
+        if (ACCESS_ID_RE.test(s)) return await store.getThreadByAccessId(db, s);
+        if (/^thr_[0-9A-HJKMNP-TV-Z]{26}$/.test(s)) {
+            return await db.prepare(`SELECT ct.* FROM comment_threads ct
+                JOIN pastes p ON ct.ref_service = 'community' AND ct.ref_type = 'paste' AND ct.ref_id = p.slug
+                WHERE p.thread_id = ?`).get(s) || null;
+        }
+        return null;
     }
 
     /** The thread, or 404 — hidden threads look missing to everyone but moderators. */

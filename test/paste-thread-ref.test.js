@@ -39,6 +39,13 @@ const { boot, check, done } = require('./helpers/app');
         const thread = resolved.json().thread;
         assert.ok(thread && thread.id, resolved.text);
         assert.strictEqual(thread.ref.id, first.slug);
+        assert.strictEqual(thread.id, first.thread.id, 'owner-forum-shared-reference: the same shared ID round-trips');
+        assert.match(thread.access_id, /^cth_/, 'the local comment thread access id stays unchanged');
+        const row = await t.db.prepare('SELECT id, access_id FROM comment_threads WHERE ref_service = ? AND ref_type = ? AND ref_id = ?').get('community', 'paste', first.slug);
+        assert.strictEqual(row.access_id, thread.access_id);
+        const opened = await t.get(`/api/v1/comments/threads/${thread.id}`);
+        assert.strictEqual(opened.status, 200, opened.text);
+        assert.strictEqual(opened.json().thread.id, first.thread.id, 'reads by the shared ID resolve the same thread');
     });
 
     await check('two pastes have different thread references', async () => {
