@@ -162,11 +162,12 @@ async function pasteFeedItems() {
         const shot = p.type === 'screenshot';
         const description = shot ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
         // JSON Feed keeps the paste's original line breaks and indentation as plain text; RSS/Atom keep the collapsed
-        // description they already served. The stored slug never changes, so it is the stable item identity across
-        // legacy public-id assignment and title/content edits, while the link carries the current canonical address.
+        // description they already served. The item identity is the immutable row id: it survives legacy public-id
+        // assignment and title/content edits, while the link carries the current canonical address. Never the stored
+        // slug: it is the access key of a link-only paste, and a paste made link-only later keeps it (server/sharing.js).
         const raw = String(p.content || '');
         const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
-        const stableId = p.slug ? `urn:openvibe.community:paste:${p.slug}` : null;
+        const stableId = p.id != null && p.id !== '' ? `urn:openvibe.community:paste:${p.id}` : null;
         return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });

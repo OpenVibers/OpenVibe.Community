@@ -490,8 +490,8 @@ async function createApp(opts = {}) {
     const sendPasteFeed = async (req, res, format) => {
         const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : format === 'atom' ? '/feed.atom' : '/feed.json'}`;
         const listed = await discovery.pasteFeedItems();
-        // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable stored-slug
-        // urn as the item id while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
+        // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable row-id
+        // urn as the item id (never the stored slug) while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
         const items = format === 'json'
             ? listed.map(({ content, jsonText, stableId, ...it }) => ({
                 ...it,

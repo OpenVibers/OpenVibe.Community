@@ -46,6 +46,12 @@ const assertAtomRfc4287 = (xml, name, url) => {
     const oldPid = await publicId('older-note-22');
     const shotPid = await publicId('shot-note-66');
     assert.ok(codePid && newestPid && oldPid && shotPid, 'the public paste ids are allocated for the non-legacy rows');
+    const rowId = async (slug) => (await t.db.prepare('SELECT id FROM pastes WHERE slug = ?').get(slug)).id;
+    const itemId = async (slug) => `urn:openvibe.community:paste:${await rowId(slug)}`;
+    // The catalog keeps its window two seconds; a reset makes the next read see the change without waiting.
+    const waitCache = () => require('../server/pastes/catalog').reset();
+    const codeId = await itemId('code-note-77');
+    const legacyId = await itemId('legacy-note-88');
 
     try {
         await check('RSS and Atom feeds list only public pastes with validators, head links and llms line', async () => {
@@ -90,26 +96,26 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assert.strictEqual(feed.description, 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.');
             assert.deepStrictEqual(feed.authors, [{ name: 'OpenVibe.Community', url: 'https://openvibe.community/' }]);
             assert.ok(Array.isArray(feed.items) && feed.items.length === 5, 'only the five public pastes are listed');
-            assert.strictEqual(feed.items[0].id, 'urn:openvibe.community:paste:code-note-77');
+            assert.strictEqual(feed.items[0].id, codeId);
             assert.strictEqual(feed.items[0].url, `https://openvibe.community/p/${codeSlug}`);
             assert.strictEqual(feed.items[0].title, 'Literal code note');
             assert.strictEqual(feed.items[0].content_text, 'function add(a, b) {\n  return a + b;\n}');
             assert.strictEqual(Object.hasOwn(feed.items[0], 'content_html'), false, 'literal code is plain text, never HTML');
             assert.deepStrictEqual(feed.items[0].authors, [{ name: 'Alex' }]);
-            assert.strictEqual(feed.items[1].id, 'urn:openvibe.community:paste:newest-note-11');
+            assert.strictEqual(feed.items[1].id, await itemId('newest-note-11'));
             assert.strictEqual(feed.items[1].url, `https://openvibe.community/p/${newest}`);
             assert.strictEqual(feed.items[1].title, 'Newest public note');
             assert.strictEqual(feed.items[1].content_text, 'newest body');
             assert.strictEqual(Object.hasOwn(feed.items[1], 'content_html'), false);
-            assert.strictEqual(feed.items[2].id, 'urn:openvibe.community:paste:older-note-22');
+            assert.strictEqual(feed.items[2].id, await itemId('older-note-22'));
             assert.strictEqual(feed.items[2].url, `https://openvibe.community/p/${older}`);
             assert.strictEqual(feed.items[2].title, 'Older public note');
-            assert.strictEqual(feed.items[3].id, 'urn:openvibe.community:paste:shot-note-66');
+            assert.strictEqual(feed.items[3].id, await itemId('shot-note-66'));
             assert.strictEqual(feed.items[3].url, `https://openvibe.community/p/${shotSlug}`);
             assert.strictEqual(feed.items[3].title, 'Screen shot');
             assert.strictEqual(feed.items[3].content_text, 'A screenshot shared on OpenVibe.Community.');
             assert.strictEqual(Object.hasOwn(feed.items[3], 'content_html'), false);
-            assert.strictEqual(feed.items[4].id, 'urn:openvibe.community:paste:legacy-note-88');
+            assert.strictEqual(feed.items[4].id, legacyId);
             assert.strictEqual(feed.items[4].url, 'https://openvibe.community/p/legacy-note-88');
             assert.strictEqual(feed.items[4].title, 'Legacy public note');
             assert.strictEqual(feed.items[4].content_text, 'legacy body');
@@ -139,11 +145,10 @@ const assertAtomRfc4287 = (xml, name, url) => {
         });
 
         await check('JSON Feed ids stay stable across legacy public-id assignment, title and content edits while URLs and ETags update', async () => {
-            const waitCache = async () => { await new Promise((r) => setTimeout(r, 2200)); };
             const legacyBefore = await t.db.prepare('SELECT public_id FROM pastes WHERE slug = ?').get('legacy-note-88');
             assert.strictEqual(legacyBefore.public_id, null, 'the legacy paste starts without a public id');
             const legacyFeedBefore = await t.get('/feed.json');
-            const legacyItemBefore = legacyFeedBefore.json().items.find((it) => it.id === 'urn:openvibe.community:paste:legacy-note-88');
+            const legacyItemBefore = legacyFeedBefore.json().items.find((it) => it.id === legacyId);
             assert.ok(legacyItemBefore, 'the legacy paste keeps a readable stable id before public id assignment');
             assert.strictEqual(legacyItemBefore.url, 'https://openvibe.community/p/legacy-note-88');
             let legacyPage = await t.get('/p/legacy-note-88');
@@ -151,9 +156,9 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assert.strictEqual(legacyPage.status, 200, 'the paste page reads normally');
             const legacyAfterRead = await t.db.prepare('SELECT public_id FROM pastes WHERE slug = ?').get('legacy-note-88');
             assert.ok(legacyAfterRead.public_id, 'a normal page read assigns the legacy paste its public id');
-            await waitCache();
+            waitCache();
             const legacyFeedAfter = await t.get('/feed.json');
-            const legacyItemAfter = legacyFeedAfter.json().items.find((it) => it.id === 'urn:openvibe.community:paste:legacy-note-88');
+            const legacyItemAfter = legacyFeedAfter.json().items.find((it) => it.id === legacyId);
             assert.ok(legacyItemAfter, 'the item id survives public id assignment');
             assert.strictEqual(legacyItemAfter.url, `https://openvibe.community/p/legacy-public-note-${legacyAfterRead.public_id}`, 'the canonical URL follows the assigned public id');
             assert.notStrictEqual(legacyItemAfter.url, legacyItemBefore.url);
@@ -161,14 +166,14 @@ const assertAtomRfc4287 = (xml, name, url) => {
 
             const before = await t.get('/feed.json');
             const beforeFeed = before.json();
-            const original = beforeFeed.items.find((it) => it.id === 'urn:openvibe.community:paste:code-note-77');
+            const original = beforeFeed.items.find((it) => it.id === codeId);
             assert.ok(original, 'the literal code item is present');
             assert.strictEqual(original.url, `https://openvibe.community/p/${codeSlug}`);
 
             await t.db.prepare('UPDATE pastes SET title = ?, updated_at = ? WHERE slug = ?').run('Renamed code note', '2026-12-18 09:00:00', 'code-note-77');
-            await waitCache();
+            waitCache();
             const afterTitle = await t.get('/feed.json');
-            const renamed = afterTitle.json().items.find((it) => it.id === 'urn:openvibe.community:paste:code-note-77');
+            const renamed = afterTitle.json().items.find((it) => it.id === codeId);
             assert.ok(renamed, 'the item id survives a title edit');
             assert.strictEqual(renamed.title, 'Renamed code note');
             assert.strictEqual(renamed.url, `https://openvibe.community/p/renamed-code-note-${codePid}`, 'the canonical URL follows the new title');
@@ -177,9 +182,9 @@ const assertAtomRfc4287 = (xml, name, url) => {
 
             const changedCode = 'const y = {\n\t"tag": "<tag> & changed",\n\tindent: true\n};';
             await t.db.prepare('UPDATE pastes SET content = ?, updated_at = ? WHERE slug = ?').run(changedCode, '2026-12-18 09:05:00', 'code-note-77');
-            await waitCache();
+            waitCache();
             const afterContent = await t.get('/feed.json');
-            const edited = afterContent.json().items.find((it) => it.id === 'urn:openvibe.community:paste:code-note-77');
+            const edited = afterContent.json().items.find((it) => it.id === codeId);
             assert.ok(edited, 'the item id survives a content edit');
             assert.strictEqual(edited.url, renamed.url, 'the canonical URL stays the same on a content edit');
             assert.strictEqual(edited.content_text, changedCode, 'multiline code keeps its line breaks and indentation in JSON');
@@ -187,6 +192,43 @@ const assertAtomRfc4287 = (xml, name, url) => {
             assert.notStrictEqual(afterContent.headers.get('etag'), afterTitle.headers.get('etag'), 'the ETag changes with the content edit');
             assert.strictEqual(afterContent.json().items.filter((it) => it.title === 'Renamed code note').length, 1, 'no duplicate at the new URL');
             assert.ok(!afterContent.text.includes(codeSlug), 'the old title-slug address is gone from the JSON Feed');
+        });
+
+        await check('a JSON Feed item id never carries the access slug a later link-only audience keeps', async () => {
+            const alexJwt = t.network.sign({ id: alex.network_user_id, subject_id: alex.subject_id, username: alex.username, display_name: alex.display_name, role: 'user' });
+            const call = (pathname, { method = 'GET', json, headers = {} } = {}) => t.get(pathname, { method,
+                headers: { ...headers, ...(json !== undefined ? { 'content-type': 'application/json' } : {}) },
+                body: json !== undefined ? JSON.stringify(json) : undefined, cookies: [`ov_token=${alexJwt}`] });
+            const made = await call('/api/pastes', { method: 'POST', json: { title: 'Soon link only', content: 'first public words' } });
+            assert.strictEqual(made.status, 201, made.text);
+            const { slug } = made.json();
+            waitCache();
+            const published = (await t.get('/feed.json')).json().items.find((it) => it.title === 'Soon link only');
+            assert.ok(published, 'the public paste is in the JSON Feed');
+            assert.strictEqual(published.id, await itemId(slug), 'the item id is the immutable row id');
+            assert.ok(!published.id.includes(slug), 'the item id does not publish the stored slug');
+            for (const it of (await t.get('/feed.json')).json().items) {
+                const stored = (await t.db.prepare('SELECT slug FROM pastes WHERE id = ?').get(Number(String(it.id).split(':').pop()))).slug;
+                assert.ok(!it.id.includes(stored), `${it.id} carries no stored slug`);
+            }
+
+            const put = await call(`/api/v1/paste/${encodeURIComponent(slug)}/share`, { method: 'PUT', headers: { 'x-requested-with': 'ov-share' }, json: { audience: 'link' } });
+            assert.strictEqual(put.status, 200, put.text);
+            assert.strictEqual((await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(slug)).visibility, 'unlisted', 'the paste is link-only and keeps its slug');
+            const edit = await call(`/api/pastes/${encodeURIComponent(slug)}`, { method: 'PUT', json: { content: 'LINK-ONLY-EDIT words' } });
+            assert.strictEqual(edit.status, 200, edit.text);
+            assert.match((await t.get(`/p/${encodeURIComponent(slug)}/raw`)).text, /LINK-ONLY-EDIT/, 'the stored slug is now the link-only access key');
+
+            waitCache();
+            const after = await t.get('/feed.json');
+            assert.ok(!after.text.includes('Soon link only') && !after.text.includes('LINK-ONLY-EDIT'), 'a link-only paste leaves the JSON Feed');
+            const retained = String(published.id);
+            assert.ok(!retained.includes(slug), 'a subscriber who kept the item id does not hold the link-only address');
+            for (const part of [retained, retained.split(':').pop()]) {
+                const r = await t.get(`/p/${encodeURIComponent(part)}/raw`);
+                assert.strictEqual(r.status, 404, `${part} opens nothing`);
+                assert.ok(!r.text.includes('LINK-ONLY-EDIT'), `${part} reads no edit`);
+            }
         });
     } finally { await t.close(); }
     done();
