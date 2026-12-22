@@ -48,7 +48,7 @@
 const express = require('express');
 const multer = require('multer');
 const contracts = require('openvibe-contracts');
-const { ALT_SOURCES } = require('./service');
+const { ALT_SOURCES, describedAlt } = require('./service');
 const { run, serviceCap, serviceAnyCap, jsonBody, fail } = require('../http/v1');
 
 const POST = 'community.post.create';
@@ -170,7 +170,8 @@ function createPostsApi({ forum, pulse = null, viewers, limits, db = null, baseU
             files.push({ id, name: String(f.name || 'File').slice(0, 255), mime: String(f.mime || 'application/octet-stream').slice(0, 120), size: Number(f.size), url: url.href });
         }
         // A picture-only post is named by what it shows (its alt text), so two of them are not "the same thread".
-        const firstAlt = String((pictures[0] && pictures[0].alt) || '').trim();
+        // A description AI wrote is named as AI's (plan 115): the title travels where the picture's mark does not.
+        const firstAlt = pictures[0] ? describedAlt(pictures[0].alt, pictures[0].alt_source) : '';
         const title = `Status: ${text.replace(/https?:\/\/[^\s<>]+/gi, '').trim().slice(0, 110) || firstAlt.slice(0, 110) || `Shared a picture · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`}`;
         // The post, its paste and the thread they share are written together (plan §AB.36): a post with
         // pictures also makes one paste, and the paste opens this post's thread, so the three are one thing.

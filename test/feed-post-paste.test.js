@@ -40,10 +40,10 @@ const postsApi = require('../server/forum/api');
     const count = async (sql, ...args) => Number((await t.db.prepare(sql).get(...args)).c);
 
     /** One picture the person uploaded: the forum's own upload leaves this row behind. */
-    const picture = async (name) => {
+    const picture = async (name, owner = poster.subject_id) => {
         const mediaId = ids.newId('media');
         await t.db.prepare('INSERT INTO attachments (media_id, owner_subject, filename, mime, size_bytes, url) VALUES (?, ?, ?, ?, ?, ?)')
-            .run(mediaId, poster.subject_id, name, 'image/png', 12, `https://openvibe.media/o/${mediaId}`);
+            .run(mediaId, owner, name, 'image/png', 12, `https://openvibe.media/o/${mediaId}`);
         return mediaId;
     };
 
@@ -199,6 +199,41 @@ const postsApi = require('../server/forum/api');
         assert.strictEqual(r.json().pictures[0].alt_source, null, 'nothing to mark');
         const page = await t.get(`/forum/status/${r.json().url.split('/').pop()}`);
         assert.ok(!page.text.includes('post-images-ai'), 'no AI line without an AI description');
+    });
+
+    await check('a picture-only post names its thread and paste by an AI description only as AI\'s (plan 115)', async () => {
+        // Its own poster: the route allows six posts a minute each, and these are five.
+        const describer = net.addUser({ network_user_id: 63, username: 'describer', display_name: 'Describer' });
+        const jwt = net.sign({ id: 63, subject_id: describer.subject_id, username: 'describer', display_name: 'Describer', role: 'user' });
+        const send = (json) => post(json, jwt);
+        const pic = (name) => picture(name, describer.subject_id);
+        const titles = async (r) => {
+            assert.strictEqual(r.status, 201, r.text);
+            const thread = await t.db.prepare('SELECT title FROM threads WHERE id = ?').get(r.json().id);
+            const paste = await t.db.prepare('SELECT p.title FROM pastes p JOIN post_pastes pp ON pp.paste_id = p.id WHERE pp.post_id = ?').get(r.json().post_id);
+            return { thread: thread.title, paste: paste.title };
+        };
+        const ai = await send({ text: '', pictures: [
+            { media_id: await pic('ai-first.png'), alt: 'A dog on a beach at dusk', alt_source: 'ai' },
+            { media_id: await pic('ai-second.png'), alt: 'A red kite in the sky', alt_source: 'ai' },
+        ] });
+        assert.deepStrictEqual(await titles(ai), { thread: 'Status: AI description: A dog on a beach at dusk', paste: 'AI description: A dog on a beach at dusk' },
+            'the title carries the AI mark the picture has');
+        const page = await t.get(ai.json().paste.url.replace('https://openvibe.community', ''));
+        assert.strictEqual(page.status, 200, page.text);
+        assert.ok(page.text.includes('alt="AI description: A dog on a beach at dusk"'), 'the paste\'s first picture, named by the title');
+        assert.ok(page.text.includes('alt="AI description: A red kite in the sky"'), 'and its next picture, are AI\'s');
+        assert.ok(!/alt="A (dog on a beach at dusk|red kite in the sky)"/.test(page.text), 'never unmarked');
+        // The controls: a person's description, one that does not say who wrote it (every row before 0044) and none.
+        assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('own.png'), alt: 'My cat asleep on the sofa', alt_source: 'person' }] })),
+            { thread: 'Status: My cat asleep on the sofa', paste: 'My cat asleep on the sofa' }, 'a person\'s words as written');
+        assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('legacy.png'), alt: 'An old bridge in fog' }] })),
+            { thread: 'Status: An old bridge in fog', paste: 'An old bridge in fog' }, 'an unsaid source as written');
+        const blank = await titles(await send({ text: '', pictures: [{ media_id: await pic('blank.png'), alt_source: 'ai' }] }));
+        assert.match(blank.thread, /^Status: Shared a picture · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, 'no description, the neutral name');
+        assert.strictEqual(blank.paste, 'A picture');
+        const worded = await titles(await send({ text: 'Words of my own', pictures: [{ media_id: await pic('worded.png'), alt: 'A guess', alt_source: 'ai' }] }));
+        assert.deepStrictEqual(worded, { thread: 'Status: Words of my own', paste: 'Words of my own' }, 'the post\'s words win over any description');
     });
 
     await check('a picture the person takes back does not stay in the feed as a paste', async () => {

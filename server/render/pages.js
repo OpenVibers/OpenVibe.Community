@@ -570,7 +570,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(title)}"></a>
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
   </figure>${morePictures.map((x) => `<figure class="shot">
-    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt || title)}" loading="lazy"></a>
+    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt ? (x.alt_source === 'ai' ? `AI description: ${x.alt}` : x.alt) : title)}" loading="lazy"></a>
   </figure>`).join('')}`;
     } else {
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');
