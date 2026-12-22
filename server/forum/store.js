@@ -9,8 +9,24 @@
  * after it keep their numbering; a deleted thread disappears from every listing.
  */
 
+const crypto = require('node:crypto');
 const SORTS = ['hot', 'new', 'top', 'active'];
 const { RESERVED_THREAD_SLUGS } = require('./paths');
+
+const THREAD_ID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** A shared thread id (common.thread-reference@1): thr_ + 26 Crockford base32 characters. */
+function mintThreadId() {
+    return `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ID_CHARS[b & 31]).join('')}`;
+}
+
+/** A shared thread id no forum thread holds yet. */
+async function uniqueThreadId(db) {
+    for (;;) {
+        const id = mintThreadId();
+        if (!await db.prepare('SELECT 1 AS found FROM threads WHERE thread_id = ?').get(id)) return id;
+    }
+}
 
 // ── Spaces ───────────────────────────────────────────────────
 
@@ -116,9 +132,10 @@ async function getThreadBySlug(db, spaceId, slug) {
 async function createThread(db, { space_id, title, author_subject = null, origin = 'user', body_markdown, members_only_owner = null, kind = 'discussion', status = null, category_id = null, external_key = null, crosspost_of = null, content_labels = null }) {
     return await db.tx(async () => {
         const slug = await uniqueSlug(db, space_id, slugify(title));
+        const threadRef = await uniqueThreadId(db);
         // content_labels: the column's default (none) unless the author labelled the thread as they posted it.
-        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb)) RETURNING id')
-            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null);
+        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb), ?) RETURNING id')
+            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null, threadRef);
         const threadId = info.lastInsertRowid;
         const p = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, is_opening, body_markdown) VALUES (?, ?, ?, 1, ?) RETURNING id')
             .run(threadId, author_subject, origin, body_markdown);
@@ -392,7 +409,7 @@ async function recentPosts(db, threadId, limit = 50) {
 }
 
 module.exports = { hidePostForUndo, getUndoablePost, unhidePost,
-    SORTS, slugify,
+    SORTS, slugify, mintThreadId, uniqueThreadId,
     listSpaces, getSpace, getSpaceById,
     getThread, getThreadBySlug, createThread, listThreads, recentThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
     listCategories, getCategory, getCategoryById, upsertCategory, deleteCategory, setThreadCategory, setThreadStatus, getThreadByKey,
