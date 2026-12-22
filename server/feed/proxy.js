@@ -18,76 +18,122 @@ const { extractToken } = require('../auth/routes');
 const PASS = ['kind', 'site', 'q', 'following', 'cursor', 'limit'];
 const SEARCH_PASS = ['q', 'kind', 'site', 'kinds', 'sites', 'following'];
 
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o || {}, k);
+// Network keeps an absent Following selector, an explicit empty/off one and an invalid one apart, and
+// treats any request that carries one (or a credential) as personal. Match that before asking/caching.
+const personalOf = (req, token) => !!token || !!req.get('authorization')
+    || (!!req.cookies && own(req.cookies, 'ov_token'))
+    || /(?:^|;\s*)ov_token=/.test(String(req.get('cookie') || ''))
+    || own(req.query, 'following');
+
 function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
     const base = String(config.networkInternalUrl || config.networkUrl || 'https://openvibe.network').replace(/\/+$/, '');
     const publicCache = new Map();
 
     /**
      * One read of Network's feed. The person's own token goes along when there is one (their own rows);
-     * a public read is cached for half a minute. A Network that does not answer gives an empty feed and
-     * `unavailable: true`, never an error: a feed is not a reason to fail a page.
+     * only a public read is cached for half a minute. Scope values are forwarded exactly as the caller
+     * gave them, including an explicit empty value, an invalid value or a repeated parameter, so Network
+     * applies its own validation (dropping one here could widen a search). A 4xx answer from Network
+     * (such as sign-in required for Following, or a missing search term) keeps its status and body; a
+     * Network outage gives an empty feed marked `unavailable: true`, never cached, never an error: a
+     * feed is not a reason to fail a page.
      */
-    async function read(path, params, token, timeoutMs = 8000) {
+    async function read(path, params, token, timeoutMs = 8000, { personal = null } = {}) {
         const u = new URL(path, base);
-        for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
+        for (const [k, v] of Object.entries(params)) {
+            if (v === undefined || v === null) continue;
+            if (Array.isArray(v)) for (const x of v) u.searchParams.append(k, String(x));
+            else u.searchParams.set(k, String(v));
+        }
+        const isPersonal = personal ?? (!!token || own(params, 'following'));
         const key = `${path}?${u.searchParams}`;
-        if (!token) {
+        if (!isPersonal) {
             const kept = publicCache.get(key);
             if (kept && Date.now() - kept.at < 30_000) return { status: 200, body: kept.body, cached: true };
         }
+        const unavailable = async () => {
+            const body = path === '/api/v1/feed/examples'
+                ? { examples: [], unavailable: true }
+                : { items: [], next_cursor: null, unavailable: true };
+            return { status: 200, body, cached: false, unavailable: true };
+        };
         try {
-            const r = await fetchImpl(u.href, { headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(timeoutMs) });
+            const r = await fetchImpl(u.href, {
+                headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                signal: AbortSignal.timeout(timeoutMs),
+            });
             const text = await r.text();
-            if (!r.ok) throw new Error(`Network answered ${r.status}`);
+            if (!r.ok) {
+                if (r.status >= 400 && r.status < 500) {
+                    let body;
+                    try { body = JSON.parse(text); } catch { body = { error: text || `Network answered ${r.status}` }; }
+                    return { status: r.status, body, cached: false, unavailable: false };
+                }
+                return await unavailable();
+            }
             let body;
-            try { body = JSON.parse(text); } catch { throw new Error('Network answered no JSON'); }
-            if (!token) {
+            try { body = JSON.parse(text); } catch { return await unavailable(); }
+            if (!isPersonal) {
                 if (publicCache.size >= 300) publicCache.clear();
                 publicCache.set(key, { at: Date.now(), body });
             }
-            return { status: 200, body, cached: false };
+            return { status: 200, body, cached: false, unavailable: false };
         } catch {
-            if (path === '/api/v1/feed/examples') return { status: 200, body: { examples: [] }, cached: false, unavailable: true };
-            if (path === '/api/v1/feed/wall') return { status: 200, body: { items: [], next_cursor: null }, cached: false, unavailable: true };
-            return { status: 200, body: { items: [], next_cursor: null }, cached: false, unavailable: true };
+            return await unavailable();
         }
     }
 
     async function relay(req, path, params) {
-        return await read(path, params, extractToken(req));
+        const token = extractToken(req);
+        return await read(path, params, token, undefined, { personal: personalOf(req, token) });
     }
 
-    function send(res, out, token) {
+    function send(req, res, out) {
+        const token = extractToken(req);
+        const personal = personalOf(req, token);
+        const cacheControl = out.unavailable ? 'no-store'
+            : out.status >= 400 ? (personal ? 'private, no-store' : 'no-store')
+                : personal ? 'private, no-store' : 'public, max-age=30';
         res.set({
             'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization', Vary: 'Authorization',
             'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': token ? 'private, no-store' : 'public, max-age=30',
+            'Cache-Control': cacheControl,
             'X-Feed-Source': 'network',
         });
-        return res.json(out.body);
+        return res.status(out.status || 200).json(out.body);
+    }
+
+    // Scope query values stay raw: an explicit empty value is not dropped, an array stays repeated, and
+    // invalid/oversized values reach Network untouched so its validation cannot be bypassed by truncation.
+    function relayParams(query, keys) {
+        const params = {};
+        for (const k of keys) if (own(query, k)) params[k] = query[k];
+        return params;
     }
 
     const router = express.Router();
     router.get('/', run(async (req, res) => {
-        const params = {};
-        for (const k of PASS) if (req.query[k] !== undefined) params[k] = String(req.query[k]).slice(0, 300);
-        send(res, await relay(req, '/api/v1/feed', params), extractToken(req));
+        send(req, res, await relay(req, '/api/v1/feed', relayParams(req.query, PASS)));
     }));
     router.get('/search', run(async (req, res) => {
-        const params = {};
-        for (const k of SEARCH_PASS) if (req.query[k] !== undefined) params[k] = String(req.query[k]).slice(0, k === 'q' ? 80 : 300);
-        send(res, await relay(req, '/api/v1/feed/search', params), extractToken(req));
+        send(req, res, await relay(req, '/api/v1/feed/search', relayParams(req.query, SEARCH_PASS)));
     }));
     router.get('/examples', run(async (req, res) => {
-        send(res, await relay(req, '/api/v1/feed/examples', {}), extractToken(req));
+        send(req, res, await relay(req, '/api/v1/feed/examples', {}));
     }));
     router.get('/wall', run(async (req, res) => {
-        send(res, await relay(req, '/api/v1/feed/wall', {
-            limit: String(req.query.limit || '20').slice(0, 10),
-            cursor: String(req.query.cursor || req.query.after || '').slice(0, 300),
-        }), extractToken(req));
+        send(req, res, await relay(req, '/api/v1/feed/wall', {
+            limit: rawValue(req.query.limit) || '20',
+            cursor: rawValue(req.query.cursor) || rawValue(req.query.after) || '',
+        }));
     }));
     return { router, read };
+}
+
+function rawValue(v) {
+    if (v === undefined || v === null) return undefined;
+    return Array.isArray(v) ? v.map(String) : String(v);
 }
 
 module.exports = { createFeedProxy };
