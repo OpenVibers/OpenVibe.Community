@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A picture's description says who wrote it (plan 115: an AI description that was wrong read as the poster's own words). `POST /api/v1/posts` takes `alt_source: 'ai' | 'person'` beside each picture's `alt`; it is kept with the picture (`attachments.alt_source`, migration 0044) and returned with the post. On a forum post an AI description reads "AI description: …" to a screen reader, and a line under the pictures says "Picture description by AI. It can be wrong." A picture without a description, or a caller that does not say, is not marked. Test: `test/feed-post-paste.test.js`.
+
 - A post with pictures also makes one paste (plan §AB.36, the owner: "when you put images in the feed, it should go to paste automatically, which also makes a community forum post … interconnected"): the post's pictures, the post's words as the paste's text, the poster as its owner, public as the post is. The paste opens the post's own forum thread, so the post, the paste and the thread are one thing: the post's feed item carries the paste's address and the thread's, the paste's page links back to the post, and a comment on the post and a comment on the paste are the same comment. A post without pictures makes no paste, and the same post again makes nothing new (it is idempotent on the post id). Test: `test/feed-post-paste.test.js`.
 
 - /pulse is the shared feed now: the same component the menu's Feed tab draws (openvibe-shared's ov-home.js,

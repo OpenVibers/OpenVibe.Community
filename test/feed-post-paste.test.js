@@ -168,6 +168,39 @@ const postsApi = require('../server/forum/api');
         assert.strictEqual(links, 0);
     });
 
+    await check('a description AI wrote is said to be AI\'s; the poster\'s own is not marked (plan 115)', async () => {
+        const guessed = await picture('guessed.png');
+        const written = await picture('written.png');
+        const r = await post({ text: 'Described two ways', pictures: [
+            { media_id: guessed, alt: 'A dog on a beach', alt_source: 'ai' },
+            { media_id: written, alt: 'My cat asleep', alt_source: 'person' },
+        ] });
+        assert.strictEqual(r.status, 201, r.text);
+        assert.deepStrictEqual(r.json().pictures.map((p) => p.alt_source), ['ai', 'person'], 'the answer says who wrote each');
+        const row = await t.db.prepare('SELECT alt, alt_source FROM attachments WHERE media_id = ?').get(guessed);
+        assert.deepStrictEqual({ ...row }, { alt: 'A dog on a beach', alt_source: 'ai' }, 'kept with the picture');
+        const slug = r.json().url.split('/').pop();
+        const api = await call(`/api/v1/spaces/status/threads/${slug}`);
+        assert.deepStrictEqual(api.json().posts[0].attachments.map((a) => a.alt_source), ['ai', 'person']);
+        const page = await t.get(`/forum/status/${slug}`);
+        assert.strictEqual(page.status, 200, page.text);
+        assert.ok(page.text.includes('alt="AI description: A dog on a beach"'), 'a screen reader hears it is AI\'s');
+        assert.ok(page.text.includes('alt="My cat asleep"'), 'the poster\'s own words stay as written');
+        assert.match(page.text, /class="post-images-ai[^"]*"><span class="badge badge-ai"[^>]*>AI<\/span> Picture description by AI\. It can be wrong\./, 'and a reader sees it');
+    });
+
+    await check('alt_source is ai or person; no description, no source', async () => {
+        const bad = await post({ text: 'Odd source', pictures: [{ media_id: await picture('odd.png'), alt: 'Something', alt_source: 'robot' }] });
+        assert.strictEqual(bad.status, 400, bad.text);
+        assert.strictEqual(bad.json().code, 'post.invalid_pictures');
+        const bare = await picture('bare.png');
+        const r = await post({ text: 'No description', pictures: [{ media_id: bare, alt_source: 'ai' }] });
+        assert.strictEqual(r.status, 201, r.text);
+        assert.strictEqual(r.json().pictures[0].alt_source, null, 'nothing to mark');
+        const page = await t.get(`/forum/status/${r.json().url.split('/').pop()}`);
+        assert.ok(!page.text.includes('post-images-ai'), 'no AI line without an AI description');
+    });
+
     await check('a picture the person takes back does not stay in the feed as a paste', async () => {
         const three = await picture('three.png');
         const r = await post({ text: 'A picture to take back', pictures: [{ media_id: three, alt: 'Take this back' }] });
