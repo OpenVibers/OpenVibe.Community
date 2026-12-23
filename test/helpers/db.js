@@ -5,6 +5,7 @@
  * also drops the test database.
  */
 const { createTestDb } = require('openvibe-sdk/testing');
+const { createDb } = require('openvibe-sdk/db');
 const { MIGRATIONS } = require('../../server/db');
 
 async function testDb({ store = process.env.COMMUNITY_TEST_STORE || 'pglite', max = 4 } = {}) {
@@ -14,6 +15,14 @@ async function testDb({ store = process.env.COMMUNITY_TEST_STORE || 'pglite', ma
     const own = t.db.close;
     let closing = null;
     t.db.close = () => { if (!closing) { t.db.close = own; closing = t.close(); } return closing; };
+    // A migration's SQL runs as the owner, as server/db.js migrates in production: on PGlite the one handle is the
+    // owner; under test:pg the serving role is DML-only, so DDL (ALTER TABLE, CREATE INDEX) needs the owner's direct
+    // connection, opened for the call and closed after it.
+    t.db.asOwner = async (fn) => {
+        if (!t.directUrl) return await fn(t.db);
+        const owner = createDb({ url: t.directUrl, service: 'community-test-owner', max: 1 });
+        try { return await fn(owner); } finally { await owner.close(); }
+    };
     return t.db;
 }
 

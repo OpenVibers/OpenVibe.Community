@@ -69,13 +69,14 @@ const { boot, check, done } = require('./helpers/app');
         const row = await t.db.prepare('SELECT id FROM pastes WHERE slug = ?').get(r.json().paste.slug);
         await t.db.prepare('UPDATE pastes SET thread_id = NULL WHERE id = ?').run(row.id);
         const sql = fs.readFileSync(path.join(__dirname, '../migrations/0046_paste_thread_id.sql'), 'utf8');
-        await t.db.exec(sql);
+        // The whole migration, DDL included, as the owner that runs it in production (the serving role may not ALTER).
+        await t.db.asOwner((owner) => owner.exec(sql));
         const { thread_id: filled } = await t.db.prepare('SELECT thread_id FROM pastes WHERE id = ?').get(row.id);
         assert.match(filled, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/);
         // The id opens the paste's comment thread, so it must not be computable from the sequential row id (C-14).
         const { derived } = await t.db.prepare("SELECT 'thr_' || upper(substr(md5('community-paste-a-' || ?) || md5('community-paste-b-' || ?), 1, 26)) AS derived").get(String(row.id), String(row.id));
         assert.notStrictEqual(filled, derived);
-        await t.db.exec(sql);
+        await t.db.asOwner((owner) => owner.exec(sql));
         assert.strictEqual((await t.db.prepare('SELECT thread_id FROM pastes WHERE id = ?').get(row.id)).thread_id, filled, 'a re-run keeps it');
     });
 
