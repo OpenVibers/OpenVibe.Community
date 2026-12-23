@@ -201,7 +201,7 @@ const postsApi = require('../server/forum/api');
         assert.ok(!page.text.includes('post-images-ai'), 'no AI line without an AI description');
     });
 
-    await check('a picture-only post names its thread and paste by an AI description only as AI\'s (plan 115)', async () => {
+    await check('a picture-only post is not named by an AI description; its paste page still marks AI descriptions (plan 115)', async () => {
         // Its own poster: the route allows six posts a minute each, and these are five.
         const describer = net.addUser({ network_user_id: 63, username: 'describer', display_name: 'Describer' });
         const jwt = net.sign({ id: 63, subject_id: describer.subject_id, username: 'describer', display_name: 'Describer', role: 'user' });
@@ -217,13 +217,15 @@ const postsApi = require('../server/forum/api');
             { media_id: await pic('ai-first.png'), alt: 'A dog on a beach at dusk', alt_source: 'ai' },
             { media_id: await pic('ai-second.png'), alt: 'A red kite in the sky', alt_source: 'ai' },
         ] });
-        assert.deepStrictEqual(await titles(ai), { thread: 'Status: AI description: A dog on a beach at dusk', paste: 'AI description: A dog on a beach at dusk' },
-            'the title carries the AI mark the picture has');
+        const aiTitles = await titles(ai);
+        assert.match(aiTitles.thread, /^Status: Shared a picture · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, 'an AI description names neither the thread');
+        assert.strictEqual(aiTitles.paste, 'A picture', 'nor the paste');
         const page = await t.get(ai.json().paste.url.replace('https://openvibe.community', ''));
         assert.strictEqual(page.status, 200, page.text);
-        assert.ok(page.text.includes('alt="AI description: A dog on a beach at dusk"'), 'the paste\'s first picture, named by the title');
-        assert.ok(page.text.includes('alt="AI description: A red kite in the sky"'), 'and its next picture, are AI\'s');
+        assert.ok(page.text.includes('alt="AI description: A dog on a beach at dusk"'), 'the paste\'s first picture is marked AI\'s');
+        assert.ok(page.text.includes('alt="AI description: A red kite in the sky"'), 'and its next picture too');
         assert.ok(!/alt="A (dog on a beach at dusk|red kite in the sky)"/.test(page.text), 'never unmarked');
+        assert.match(page.text, /class="post-images-ai[^"]*"><span class="badge badge-ai"[^>]*>AI<\/span> Picture descriptions by AI\. They can be wrong\./, 'and a reader sees it on the paste page');
         // The controls: a person's description, one that does not say who wrote it (every row before 0046) and none.
         assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('own.png'), alt: 'My cat asleep on the sofa', alt_source: 'person' }] })),
             { thread: 'Status: My cat asleep on the sofa', paste: 'My cat asleep on the sofa' }, 'a person\'s words as written');
@@ -248,8 +250,8 @@ const postsApi = require('../server/forum/api');
             assert.strictEqual(page.status, 200, page.text);
             return [...page.text.matchAll(/<figure class="shot[^"]*">\s*<a [^>]*><img [^>]*alt="([^"]*)"/g)].map((m) => m[1]);
         };
-        // A picture-only paste: AI described the first picture and nobody the second. The title is the first picture's
-        // AI description, and the second must not borrow it: that would read one picture's words as another's.
+        // A picture-only paste: AI described the first picture and nobody the second. The paste is named neutrally,
+        // and the second picture must not borrow the first one's words.
         assert.deepStrictEqual(await pastePage({ text: '', pictures: [
             { media_id: await pic('lighthouse.png'), alt: 'A lighthouse on a cliff', alt_source: 'ai' },
             { media_id: await pic('undescribed.png') },

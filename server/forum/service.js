@@ -76,15 +76,6 @@ const CATEGORY_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const ATTACH_MAX = 4;
 /** Who wrote a picture's description (attachments.alt_source): AI when the composer asked it, or the person. */
 const ALT_SOURCES = ['ai', 'person'];
-/**
- * A picture's description where it travels without the picture's own mark (a thread's or a paste's title, a paste's
- * picture): AI's says it is AI's, so a wrong guess is not read as the poster's words (plan 115). A person's, an
- * unsaid one and an empty one are as written.
- */
-const describedAlt = (alt, source) => {
-    const text = String(alt == null ? '' : alt).replace(/\s+/g, ' ').trim();
-    return text && source === 'ai' ? `AI description: ${text}` : text;
-};
 const ATTACH_BYTES = 8 * 1024 * 1024;
 const MED_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 // Pastes on posts: a card with the paste's first lines (or its screenshot). Public and unlisted pastes only.
@@ -463,10 +454,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             slug: thread.slug,
             url: `${site}${threadPath((space && space.slug) || '', thread.slug)}#post-${post.id}`,
         };
-        // The paste is named after the post: its words, or what the first picture shows. Never "Status: …":
-        // a paste is not a status, and the name is its address. A description AI wrote is named as AI's (plan 115).
+        // The paste is named after the post: its words, or the person's own description. Never "Status: …" and
+        // never an AI description: a paste is not a status, and an AI guess is not the poster's name for it (plan 115).
         const words = String(post.body_markdown || '').replace(/\s+/g, ' ').trim();
-        const title = (words || describedAlt(shown[0].alt, shown[0].alt_source) || 'A picture').slice(0, 120);
+        const firstAlt = shown[0] && shown[0].alt_source !== 'ai' ? String(shown[0].alt || '').trim() : '';
+        const title = (words || firstAlt || 'A picture').slice(0, 120);
         const paste = await pasteService.createPostPaste(v, {
             title,
             content: post.body_markdown,
@@ -1480,4 +1472,4 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
     };
 }
 
-module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, ALT_SOURCES, describedAlt, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
+module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, ALT_SOURCES, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
