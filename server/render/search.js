@@ -45,8 +45,8 @@ function searchPage({ q = '', type = '', results = [], nextCursor = null, unavai
 </form>
 <section id="results">${section}</section>`;
     return renderPage({
-        title: q ? `Search: ${q}` : 'Search',
-        description: 'Search every public thread and paste on OpenVibe.Community.',
+        title: q ? `Search: ${q}` : 'Search Pastes & Forum Threads',
+        description: 'Search every public paste, code snippet and forum thread on OpenVibe.Community.',
         canonicalPath: '/search',
         robots: 'noindex,follow',
         active: 'search',

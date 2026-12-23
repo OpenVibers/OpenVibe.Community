@@ -92,7 +92,7 @@ function llmsSections() {
         ],
         optional: [
             { title: 'Sitemap', url: `${u}/sitemap.xml` },
-            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS and Atom (${u}/feed.atom) for newest public posts` },
+            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS, Atom (${u}/feed.atom) and JSON Feed (${u}/feed.json) for newest public posts` },
             { title: 'Latest pastes (RSS)', url: `${u}/feed.xml` },
             { title: 'Latest threads (RSS)', url: `${u}/forum/feed.xml` },
             { title: 'Full text for language models', url: `${u}/llms-full.txt` },
@@ -159,8 +159,16 @@ async function sitemapRows() {
 async function pasteFeedItems() {
     return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
-        const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
-        return { title: p.title || 'Untitled', link: url, guid: url, description, content: description,
+        const shot = p.type === 'screenshot';
+        const description = shot ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
+        // JSON Feed keeps the paste's original line breaks and indentation as plain text; RSS/Atom keep the collapsed
+        // description they already served. The item identity is the immutable row id: it survives legacy public-id
+        // assignment and title/content edits, while the link carries the current canonical address. Never the stored
+        // slug: it is the access key of a link-only paste, and a paste made link-only later keeps it (server/sharing.js).
+        const raw = String(p.content || '');
+        const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
+        const stableId = p.id != null && p.id !== '' ? `urn:openvibe.community:paste:${p.id}` : null;
+        return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });
 }
