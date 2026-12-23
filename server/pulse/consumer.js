@@ -13,6 +13,8 @@
  *   network.module.updated             games.progress.summary → game_progress (account export/deletion)
  *   network.account.export_requested   the account export contribution (ADR-033)
  *   network.account.deleted            the deletion sweep (ADR-033)
+ *   media.object.visibility_changed,   a recording's AI pictures follow the recording
+ *   media.object.deleted, media.vod.ready   (../pastes/recording-pictures.js)
  *
  * The feed topics (live.stream.started, mediahub.*, blog.*, wiki.*, news.*, deals.*, space.*, chat.*)
  * are no longer subscribed: nothing here builds a Pulse item. Exactly once: the openvibe-sdk inbox
@@ -25,9 +27,10 @@ const express = require('express');
 const { http, serviceAuth } = require('openvibe-contracts');
 const { parseDelivery, createPgInbox } = require('openvibe-sdk/events');
 const blocks = require('../identity/blocks');
+const recordingPictures = require('../pastes/recording-pictures');
 
 const CONSUMER = 'community';
-const TOPICS = Object.freeze(['vip.membership.changed', 'network.user.token_valid_after', 'network.block.changed', 'network.module.updated', 'network.account.export_requested', 'network.account.deleted']);
+const TOPICS = Object.freeze(['vip.membership.changed', 'network.user.token_valid_after', 'network.block.changed', 'network.module.updated', 'network.account.export_requested', 'network.account.deleted', ...recordingPictures.TYPES]);
 const GAME_NAMESPACE = 'games.progress.summary';
 const EVENT_ID_RE = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
 const subjectOf = (ref) => (ref && ref.type === 'user' && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(ref.id) ? ref.id : null);
@@ -109,6 +112,19 @@ function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = 
             if (typeof g === 'string') { stats.ignored++; return res.json({ event_id: event.event_id, duplicate: false, outcome: g }); }
             try {
                 const r = await inbox.once(CONSUMER, event.event_id, async () => ({ outcome: await applyGameProgress(db, g) }));
+                if (r.duplicate) stats.duplicates++; else stats.applied++;
+                return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
+            } catch (err) {
+                stats.failed++;
+                log.error(`[Events consumer] ${event.event_id} (${event.event_type}) failed:`, err.message);
+                return problem(500, 'community.event_failed', 'processing failed; it will be retried');
+            }
+        }
+        if (recordingPictures.TYPES.includes(event.event_type)) {
+            const c = recordingPictures.changeOf(event);
+            if (typeof c === 'string') { stats.ignored++; return res.json({ event_id: event.event_id, duplicate: false, outcome: c }); }
+            try {
+                const r = await inbox.once(CONSUMER, event.event_id, async () => ({ outcome: await recordingPictures.apply(db, c) }));
                 if (r.duplicate) stats.duplicates++; else stats.applied++;
                 return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
             } catch (err) {

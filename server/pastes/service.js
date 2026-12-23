@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const events = require('../events');
 const store = require('./store');
+const recordingPictures = require('./recording-pictures');
 const { canonicalSlug, publicIdOfRef } = require('./url');
 const { pasteIndexable } = require('./indexable');
 const spam = require('./spam');
@@ -780,18 +781,20 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     ...aiFields(v, body),
                 });
                 await registerShare(v, r, audience);
-                return r;
+                // An AI picture of a recording already made private (or deleted) starts as the recording is.
+                return await recordingPictures.followNew(db, r);
             });
             const sharing = await applyShareRequest(v, row.slug, audience, body);
             // The review comes after the share row exists, so it can close the share and remove every
             // member in the same pass. The owner's requested visibility is kept for a retry that says fine.
             if (review && review.enabled) {
                 await db.prepare('UPDATE pastes SET review_requested_visibility = ?, review_requested_audience = ?, review_requested_nsfw = ? WHERE id = ?')
-                    .run(visibility, audience, truthy(body.is_nsfw) ? 1 : 0, row.id);
+                    // A picture that followed its recording asks for the recording's audience, not the caller's.
+                    .run(row.followed_audience ? row.visibility : visibility, row.followed_audience || audience, truthy(body.is_nsfw) ? 1 : 0, row.id);
                 row = await store.getById(db, row.id) || row;
                 row = (await review.reviewPaste(db, row, stored.url)) || row;
             }
-            const reviewedAudience = (row.review_status === 'hidden' || row.review_status === 'quarantined' || row.review_status === 'pending') ? 'private' : audience;
+            const reviewedAudience = (row.review_status === 'hidden' || row.review_status === 'quarantined' || row.review_status === 'pending') ? 'private' : (row.followed_audience || audience);
             return await created(row, {
                 paste: { ...(await shapeOne(row, v)), audience: reviewedAudience }, ...(sharing || {}),
             });
@@ -831,6 +834,8 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (!Object.keys(patch).length) fail(400, 'Nothing to update');
             const row = await db.tx(async () => {
                 const r = await store.updatePaste(db, p.id, patch, v.subject || null);
+                // Set by hand: a recording's audience never makes this paste more public (./recording-pictures.js).
+                if (audience) await db.prepare('UPDATE pastes SET hand_audience = ? WHERE id = ?').run(audience, p.id);
                 // The share row is the authority; its onAudienceChange keeps pastes.visibility in step
                 // (people maps to private) and drops the paste from Search.
                 if (audience && shares) await shareCall(() => shares.setAudience(v, p.slug, audience));
@@ -849,7 +854,8 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             const row = await store.getUndoable(db, slug, undo.stamp(Date.now()));
             if (!row) fail(410, 'This paste can no longer be brought back');
             if (!isOwner(v, row)) fail(403, 'Not authorized for this paste');
-            const back = await store.unhide(db, row.id);
+            // Back from Undo: an AI picture of a recording made private meanwhile comes back private.
+            const back = await db.tx(async () => { const b = await store.unhide(db, row.id); return b ? await recordingPictures.followNew(db, b) : b; });
             if (!back) fail(410, 'This paste can no longer be brought back');
             try { await require('../events').pasteCreated(back); } catch (err) { console.warn('[Pastes] restore event:', err.message); }
             await tell((pl) => pl.pasteCreated(back));
@@ -1060,6 +1066,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                         // Staff moderation sets the same audience the old column names, so canView agrees.
                         if (shares) await db.prepare(`UPDATE shares SET audience = ? WHERE service = 'community' AND kind = 'paste' AND resource_id = ?`)
                             .run(audienceOf(v, action), String(slug));
+                        await db.prepare('UPDATE pastes SET hand_audience = ? WHERE id = ?').run(audienceOf(v, action), p.id);
                     }
                     if (action !== 'public') await tell((pl) => pl.pasteGone(p.slug));
                     pingIndexNow(action === 'public' ? { ...p, visibility: 'public' } : p);
