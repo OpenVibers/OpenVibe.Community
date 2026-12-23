@@ -95,6 +95,15 @@ module.exports = {
     // Unset: off — nothing is mounted and nothing is sent.
     indexnow: { key: process.env.INDEXNOW_KEY || '' },
 
+    // Request analytics (openvibe-sdk/analytics forService): Community's requests counted at Network's ingest with its
+    // own service token. Off unless ANALYTICS_INGEST_URL is set, and off in a restore drill (COMMUNITY_DRILL=1); a
+    // missing visitor key or client secret is one log line, never a failed boot.
+    analytics: {
+        ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
+        visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || ''),
+        drill: /^(1|true|yes|on)$/i.test(String(process.env.COMMUNITY_DRILL || '').trim()),
+    },
+
     // OpenVibe.Chat — a space can attach a chat room (server/chat-rooms.js). Community asks Chat, with the
     // signed-in person's own Network token, whether they manage the room; the space page links it.
     chat: {
