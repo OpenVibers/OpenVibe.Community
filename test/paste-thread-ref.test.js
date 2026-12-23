@@ -2,6 +2,8 @@
 // Plan-connected-content-1219 piece 4 ("Pastes and posts join threads"): every paste carries the shared
 // thread reference (common.thread-reference@1, kind 'paste') minted once at creation.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { boot, check, done } = require('./helpers/app');
 
 (async () => {
@@ -46,6 +48,35 @@ const { boot, check, done } = require('./helpers/app');
         const opened = await t.get(`/api/v1/comments/threads/${thread.id}`);
         assert.strictEqual(opened.status, 200, opened.text);
         assert.strictEqual(opened.json().thread.id, first.thread.id, 'reads by the shared ID resolve the same thread');
+    });
+
+    await check('the shared ID resolve hands out opens the no-JS comment page and takes its form', async () => {
+        const page = await t.get(`/c/${first.thread.id}`);
+        assert.strictEqual(page.status, 200, page.text);
+        const posted = await t.get(`/c/${first.thread.id}`, {
+            method: 'POST', cookies: [`ov_token=${jwt}`], headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ message: 'from the no-JS form' }).toString(),
+        });
+        assert.strictEqual(posted.status, 303, posted.text);
+        const again = await t.get(`/c/${first.thread.id}`);
+        assert.ok(again.text.includes('from the no-JS form'), 'the comment is on the page');
+        // An unknown shared ID is a missing thread, like an unknown access id.
+        assert.strictEqual((await t.get('/c/thr_0000000000000000000000000Z')).status, 404);
+    });
+
+    await check('the backfill gives existing pastes random references, never ones derived from the row id', async () => {
+        const r = await create('Backfilled paste', 'older paste');
+        const row = await t.db.prepare('SELECT id FROM pastes WHERE slug = ?').get(r.json().paste.slug);
+        await t.db.prepare('UPDATE pastes SET thread_id = NULL WHERE id = ?').run(row.id);
+        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0046_paste_thread_id.sql'), 'utf8');
+        await t.db.exec(sql);
+        const { thread_id: filled } = await t.db.prepare('SELECT thread_id FROM pastes WHERE id = ?').get(row.id);
+        assert.match(filled, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/);
+        // The id opens the paste's comment thread, so it must not be computable from the sequential row id (C-14).
+        const { derived } = await t.db.prepare("SELECT 'thr_' || upper(substr(md5('community-paste-a-' || ?) || md5('community-paste-b-' || ?), 1, 26)) AS derived").get(String(row.id), String(row.id));
+        assert.notStrictEqual(filled, derived);
+        await t.db.exec(sql);
+        assert.strictEqual((await t.db.prepare('SELECT thread_id FROM pastes WHERE id = ?').get(row.id)).thread_id, filled, 'a re-run keeps it');
     });
 
     await check('two pastes have different thread references', async () => {

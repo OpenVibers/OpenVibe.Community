@@ -238,8 +238,9 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
                 assert.strictEqual(e.payload.url, null);
             }
         }
-        const open = commentEvent(pubThread.id);
-        assert.ok(open.length && open.every(pub) && open[0].payload.url.endsWith(`/c/${pubThread.id}`), 'a comment on a public paste stays a public event');
+        // Events name a thread by its local access id (a paste thread's id is the paste's shared thread reference).
+        const open = commentEvent(pubThread.access_id);
+        assert.ok(open.length && open.every(pub) && open[0].payload.url.endsWith(`/c/${pubThread.access_id}`), 'a comment on a public paste stays a public event');
         const docs = JSON.stringify(outbox.filter((e) => /^community\.index_document\./.test(e.event_type)));
         assert.ok(docs.includes(pub.slug) || docs.includes('Open thread'), 'search documents were built');
         for (const s of [priv.slug, privShot.slug, unl.slug, burn.slug, burnShot.slug, gated.thread.slug, gatedSpaceThread.thread.slug, staff.thread.slug, member.thread.slug]) assert.ok(!docs.includes(s), `${s} is a search document`);

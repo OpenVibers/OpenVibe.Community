@@ -13,8 +13,9 @@
  *     Community pastes the viewer may not see (pastes/service.js's rule: a private paste is its
  *     owner's and staff's only, a deleted or burned one nobody's — 404, checked on every call, so a
  *     paste made private later takes its thread with it). Everyone is handed a thread's unguessable
- *     access_id (cth_…, what resolve answers as `id`) and addresses the thread only by it, services
- *     included (compatibility register C-14), so nobody can walk thread ids and learn the refs
+ *     access_id (cth_…, what resolve answers as `id`; a paste's thread answers with the paste's shared
+ *     thread reference thr_… instead, as random as the access id) and addresses the thread only by it,
+ *     services included (compatibility register C-14), so nobody can walk thread ids and learn the refs
  *     (unlisted paste slugs, private pages) and comments of entities they were not given.
  *   - comment: people (browser or service X-OV-Subject), anonymous with an anon_name, or AI output
  *     from a service (origin ai, never attributed). Not on locked threads (moderators still may).

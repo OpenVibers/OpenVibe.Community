@@ -6,8 +6,9 @@
  *   GET  /c/:accessId     the thread, newest first (?after=<last comment id> for older ones)
  *   POST /c/:accessId     comment (signed in; the no-JS form)
  *
- * Only the unguessable access id (cth_…) opens a page — the one Community hands out on resolve and
- * owner products link to — so pages cannot be walked either. Hidden threads are 404. Form posts
+ * Only an unguessable id opens a page — the access id (cth_…), or a paste's shared thread reference
+ * (thr_…, common.thread-reference@1), which is what resolve hands out as the id of a paste's thread —
+ * so pages cannot be walked either. Hidden threads are 404. Form posts
  * carry the ov_token cookie (SameSite=Lax) and an Origin from another site is refused, as in the
  * forum.
  */
@@ -19,7 +20,7 @@ const commentForm = require('./form');
 const cache = require('openvibe-shared/cache-policy');
 const { setRobotsHeader } = require('../render/layout');
 
-const ACCESS_ID_RE = /^cth_[A-Za-z0-9_-]{22}$/;
+const ACCESS_ID_RE = /^(?:cth_[A-Za-z0-9_-]{22}|thr_[0-9A-HJKMNP-TV-Z]{26})$/;
 
 function createCommentPages({ comments, viewers, config }) {
     const router = express.Router();
