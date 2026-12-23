@@ -238,6 +238,28 @@ const postsApi = require('../server/forum/api');
         assert.deepStrictEqual(worded, { thread: 'Status: Words of my own', paste: 'Words of my own' }, 'the post\'s words win over any description');
     });
 
+    await check('two picture-only posts in a row, each described by AI, are two posts, not "a duplicate" (plan 115)', async () => {
+        // An AI description no longer names the thread, so both get the neutral "Shared a picture · <minute>" name; the
+        // repeat check must still tell two different pictures apart, as it did when the description named them.
+        const sharer = net.addUser({ network_user_id: 65, username: 'sharer', display_name: 'Sharer' });
+        const jwt = net.sign({ id: 65, subject_id: sharer.subject_id, username: 'sharer', display_name: 'Sharer', role: 'user' });
+        const pic = (name) => picture(name, sharer.subject_id);
+        const first = await post({ text: '', pictures: [{ media_id: await pic('sunrise.png'), alt: 'A sunrise over hills', alt_source: 'ai' }] }, jwt);
+        assert.strictEqual(first.status, 201, first.text);
+        const second = await post({ text: '', pictures: [{ media_id: await pic('harbour.png'), alt: 'Boats in a harbour', alt_source: 'ai' }] }, jwt);
+        assert.strictEqual(second.status, 201, second.text);
+        assert.notStrictEqual(second.json().id, first.json().id, 'its own thread');
+        // Neither described at all: the same neutral name, and still two posts.
+        const third = await post({ text: '', pictures: [{ media_id: await pic('bare-one.png') }] }, jwt);
+        assert.strictEqual(third.status, 201, third.text);
+        // The same words twice is still a repeat: only the pictures tell posts with one name apart.
+        const words = await post({ text: 'Same words twice' }, jwt);
+        assert.strictEqual(words.status, 201, words.text);
+        const again = await post({ text: 'Same words twice' }, jwt);
+        assert.strictEqual(again.status, 400, again.text);
+        assert.strictEqual(again.json().code, 'request.duplicate');
+    });
+
     await check('independent-image-alt: every picture on a post\'s paste is read by its own description, never by the title (plan 115)', async () => {
         // Its own poster, for the route's six posts a minute.
         const author = net.addUser({ network_user_id: 64, username: 'altauthor', display_name: 'Alt Author' });

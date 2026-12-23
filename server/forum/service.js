@@ -1181,13 +1181,17 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
+            // "You just posted that" means the same name and the same pictures: a picture-only post that no description of
+            // the person's names (an AI one or none) is called "Shared a picture · <minute>", and two different pictures
+            // under that name are two posts (plan 115). The same pictures twice never get here: claimable() refuses them.
+            const repeatKey = images.length ? `${title}\n${images.map((x) => x.media_id).join(',')}` : title;
             if (w.key) {
-                threadLimiter.check(w.key, title);
+                threadLimiter.check(w.key, repeatKey);
                 if (threadsPerDay > 0 && await store.countThreadsSince(db, w.author, '-1 day') >= threadsPerDay) fail(429, 'request.rate_limited', `Daily thread limit reached (${threadsPerDay}/day)`);
             }
             const { thread, post } = await store.createThread(db, { space_id: space.id, title, author_subject: w.author, origin: w.origin, body_markdown: text, members_only_owner: gate,
                 kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null });
-            threadLimiter.record(w.key, title);
+            threadLimiter.record(w.key, repeatKey);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
