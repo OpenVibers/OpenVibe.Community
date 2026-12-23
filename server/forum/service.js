@@ -331,6 +331,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const pictures = Array.isArray(list) ? list : [list];
         if (pictures.length > ATTACH_MAX) fail(400, 'pictures.too_many', `At most ${ATTACH_MAX} images per post`);
         if (!w.author && pictures.length) fail(403, 'attachments.person_only', 'Only people attach images');
+        // Who wrote a description is 'ai' or 'person', or not said. Anything else is refused on every route, as
+        // POST /api/v1/posts does, and before any picture is touched: read as "not said", an AI description ('AI',
+        // 'auto', …) would be shown as the poster's own words (plan 115).
+        if (pictures.some((p) => p && p.alt_source != null && !ALT_SOURCES.includes(p.alt_source))) {
+            fail(400, 'pictures.invalid', `alt_source is one of ${ALT_SOURCES.join(', ')}`);
+        }
         const out = [];
         for (const p of pictures) {
             const mediaId = String((p && p.media_id) || '');

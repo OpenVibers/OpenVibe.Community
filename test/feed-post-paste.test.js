@@ -201,6 +201,38 @@ const postsApi = require('../server/forum/api');
         assert.ok(!page.text.includes('post-images-ai'), 'no AI line without an AI description');
     });
 
+    await check('a thread or a reply refuses an alt_source it does not know, as POST /api/v1/posts does (plan 115)', async () => {
+        // The forum's own routes take pictures too (preparePictures). 'AI' read as "not said" showed an AI description
+        // as the poster's own words: alt="A dog" with no mark, where /api/v1/posts answered 400.
+        const writer = net.addUser({ network_user_id: 66, username: 'forumwriter', display_name: 'Forum Writer' });
+        const jwt = net.sign({ id: 66, subject_id: writer.subject_id, username: 'forumwriter', display_name: 'Forum Writer', role: 'user' });
+        const pic = (name) => picture(name, writer.subject_id);
+        const row = async (mediaId) => ({ ...(await t.db.prepare('SELECT alt, alt_source, post_id FROM attachments WHERE media_id = ?').get(mediaId)) });
+        const odd = await pic('odd-thread.png');
+        const thread = await call('/api/v1/spaces/general/threads', { method: 'POST', token: jwt, json: { title: 'A dog I saw', body: 'Look',
+            pictures: [{ media_id: odd, alt: 'A dog', alt_source: 'AI' }] } });
+        assert.strictEqual(thread.status, 400, thread.text);
+        assert.strictEqual(thread.json().code, 'pictures.invalid');
+        assert.deepStrictEqual(await row(odd), { alt: null, alt_source: null, post_id: null }, 'nothing posted, nothing kept');
+        // Refused before any picture is touched: a good first picture is not rewritten by a request its second spoils.
+        const good = await pic('good-thread.png');
+        const mixed = await call('/api/v1/spaces/general/threads', { method: 'POST', token: jwt, json: { title: 'Two dogs', body: 'Look',
+            pictures: [{ media_id: good, alt: 'My dog', alt_source: 'person' }, { media_id: odd, alt: 'A dog', alt_source: 'auto' }] } });
+        assert.strictEqual(mixed.status, 400, mixed.text);
+        assert.deepStrictEqual(await row(good), { alt: null, alt_source: null, post_id: null });
+        // The known values still pass on the thread route, and a reply is held to the same rule.
+        const made = await call('/api/v1/spaces/general/threads', { method: 'POST', token: jwt, json: { title: 'A dog I saw', body: 'Look',
+            pictures: [{ media_id: odd, alt: 'A dog', alt_source: 'ai' }] } });
+        assert.strictEqual(made.status, 201, made.text);
+        assert.strictEqual(made.json().post.attachments[0].alt_source, 'ai');
+        const replyPic = await pic('odd-reply.png');
+        const reply = await call(`/api/v1/spaces/general/threads/${made.json().thread.slug}/posts`, { method: 'POST', token: jwt, json: { body: 'And another',
+            pictures: [{ media_id: replyPic, alt: 'A cat', alt_source: 'Ai' }] } });
+        assert.strictEqual(reply.status, 400, reply.text);
+        assert.strictEqual(reply.json().code, 'pictures.invalid');
+        assert.deepStrictEqual(await row(replyPic), { alt: null, alt_source: null, post_id: null });
+    });
+
     await check('a picture-only post is not named by an AI description; its paste page still marks AI descriptions (plan 115)', async () => {
         // Its own poster: the route allows six posts a minute each, and these are five.
         const describer = net.addUser({ network_user_id: 63, username: 'describer', display_name: 'Describer' });
