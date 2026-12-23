@@ -55,6 +55,13 @@ const ITEM = {
         const anon = await t.get('/api/v1/feed/search?q=night');
         assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
         assert.deepStrictEqual(Object.fromEntries(asked[asked.length - 1].query), { q: 'night' }, 'a bare search sends only q');
+        // The page's session cookie carries the person's token to Network too, so a shared cache must key on it as
+        // Network does (Vary: Authorization, Cookie) and never keep the cookie-signed answer.
+        assert.match(anon.headers.get('vary') || '', /\bCookie\b/);
+        const cookied = await t.get('/api/v1/feed/search?q=night', { headers: { cookie: 'ov_token=cookie-token-123456' } });
+        assert.strictEqual(asked[asked.length - 1].auth, 'Bearer cookie-token-123456');
+        assert.strictEqual(cookied.headers.get('cache-control'), 'private, no-store');
+        assert.match(cookied.headers.get('vary') || '', /\bAuthorization\b.*\bCookie\b/);
     });
 
     await check('GET /api/v1/feed/wall and the old /api/v1/pulse return the same rows and ids', async () => {
@@ -106,6 +113,30 @@ const ITEM = {
         assert.strictEqual(down.headers.get('cache-control'), 'no-store');
         await t.get('/api/v1/feed/search?q=outage');
         assert.strictEqual(asked.length, 2, 'an outage placeholder is not cached');
+
+        // Network's missing-term problem is an outcome too: 400 with its code, never cached.
+        failWith = () => reply(400, { type: 'https://openvibe.network/problems/feed.search_required', title: 'Bad request', status: 400, code: 'feed.search_required', detail: 'Enter a search term' });
+        const noTerm = await t.get('/api/v1/feed/search?q=');
+        assert.strictEqual(noTerm.status, 400);
+        assert.strictEqual(noTerm.json().code, 'feed.search_required');
+        assert.strictEqual(noTerm.headers.get('cache-control'), 'no-store');
+
+        // A 4xx that is not one of Network's feed problems (a route Network does not answer, a proxy's refusal,
+        // a body that is not JSON) is an outage: an empty page marked unavailable, never Network's 404 relayed.
+        for (const [status, body] of [[404, { error: 'not found' }], [403, { error: 'forbidden' }], [429, { code: 'rate_limited' }], [404, 'Not Found']]) {
+            failWith = () => ({ ok: false, status, async text() { return typeof body === 'string' ? body : JSON.stringify(body); } });
+            asked.length = 0;
+            for (const path of ['/api/v1/feed/search?q=gone', '/api/v1/feed?kind=clip', '/api/v1/feed/wall?limit=1', '/api/v1/pulse?limit=1']) {
+                const r = await t.get(path);
+                assert.strictEqual(r.status, 200, `${path} on a Network ${status}: ${r.text}`);
+                assert.deepStrictEqual(r.json(), { items: [], next_cursor: null, unavailable: true }, `${path} on a Network ${status}`);
+                assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+            }
+            const ex = await t.get('/api/v1/feed/examples');
+            assert.deepStrictEqual([ex.status, ex.json()], [200, { examples: [], unavailable: true }]);
+            await t.get('/api/v1/feed/search?q=gone');
+            assert.strictEqual(asked.filter((a) => a.path === '/api/v1/feed/search').length, 2, 'a non-problem 4xx is not cached');
+        }
 
         // A genuine empty 200 stays a plain empty page and is cached for the public.
         failWith = () => reply(200, { items: [], next_cursor: null });

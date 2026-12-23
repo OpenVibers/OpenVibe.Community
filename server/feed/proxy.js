@@ -34,10 +34,10 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
      * One read of Network's feed. The person's own token goes along when there is one (their own rows);
      * only a public read is cached for half a minute. Scope values are forwarded exactly as the caller
      * gave them, including an explicit empty value, an invalid value or a repeated parameter, so Network
-     * applies its own validation (dropping one here could widen a search). A 4xx answer from Network
-     * (such as sign-in required for Following, or a missing search term) keeps its status and body; a
-     * Network outage gives an empty feed marked `unavailable: true`, never cached, never an error: a
-     * feed is not a reason to fail a page.
+     * applies its own validation (dropping one here could widen a search). A feed problem from Network
+     * (sign-in required for Following, a missing search term) keeps its status and body; any other
+     * failure, a 404 or a non-problem 4xx included, is a Network outage and gives an empty feed marked
+     * `unavailable: true`, never cached, never an error: a feed is not a reason to fail a page.
      */
     async function read(path, params, token, timeoutMs = 8000, { personal = null } = {}) {
         const u = new URL(path, base);
@@ -65,11 +65,11 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
             });
             const text = await r.text();
             if (!r.ok) {
-                if (r.status >= 400 && r.status < 500) {
-                    let body;
-                    try { body = JSON.parse(text); } catch { body = { error: text || `Network answered ${r.status}` }; }
-                    return { status: r.status, body, cached: false, unavailable: false };
-                }
+                // Only Network's own feed problems are outcomes (feed.sign_in_required 401, feed.search_required 400,
+                // server/feed/api.js there). Any other 4xx (a 404 for a route Network does not answer, a proxy's 403
+                // or 429, a body that is not a feed problem) says nothing about the feed: it is an outage.
+                const problem = feedProblem(r.status, text);
+                if (problem) return { status: r.status, body: problem, cached: false, unavailable: false };
                 return await unavailable();
             }
             let body;
@@ -96,7 +96,7 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
             : out.status >= 400 ? (personal ? 'private, no-store' : 'no-store')
                 : personal ? 'private, no-store' : 'public, max-age=30';
         res.set({
-            'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization', Vary: 'Authorization',
+            'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization', Vary: 'Authorization, Cookie',
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': cacheControl,
             'X-Feed-Source': 'network',
@@ -129,6 +129,15 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
         }));
     }));
     return { router, read };
+}
+
+// A 4xx body that is one of Network's feed problems ({ code: 'feed.…' }), or null.
+function feedProblem(status, text) {
+    if (status < 400 || status >= 500) return null;
+    let body;
+    try { body = JSON.parse(text); } catch { return null; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+    return typeof body.code === 'string' && /^feed\.[a-z0-9_.]+$/.test(body.code) ? body : null;
 }
 
 function rawValue(v) {
