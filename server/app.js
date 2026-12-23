@@ -13,7 +13,7 @@
  *   GET /p/:slug/raw    raw text       /api/v1/pulse/*         Pulse (pulse/api.js)
  *   GET /p/:slug/screenshot → image    /api/v1/relay/*         Discord relay admin (relay/api.js)
  *   GET /p/:slug/download              GET /api/health, /api/ready, /release.json, /metrics (loopback)
- *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /forum/feed.xml
+ *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /feed.json, /forum/feed.xml
  *   GET /my             signed-in user's pastes                /auth/login|callback|logout|me|refresh
  *   GET /forum …        spaces, threads, posts (forum/routes.js)    POST /release-metrics (open tabs' update reports)
  *   GET /s …            301/308 to /forum (old forum links)
@@ -492,21 +492,31 @@ async function createApp(opts = {}) {
         try { rows = await discovery.sitemapRows(); } catch { return res.status(503).end(); }
         res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.sitemapXml(rows));
     });
-    // The newest public pastes as RSS and Atom through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
+    // The newest public pastes as RSS, Atom and JSON Feed through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
     const sendPasteFeed = async (req, res, format) => {
-        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : '/feed.atom'}`;
-        const items = await discovery.pasteFeedItems();
+        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : format === 'atom' ? '/feed.atom' : '/feed.json'}`;
+        const listed = await discovery.pasteFeedItems();
+        // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable row-id
+        // urn as the item id (never the stored slug) while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
+        const items = format === 'json'
+            ? listed.map(({ content, jsonText, stableId, ...it }) => ({
+                ...it,
+                ...(jsonText !== undefined ? { description: jsonText } : {}),
+                ...(stableId ? { guid: stableId } : {}),
+            }))
+            : listed;
         const updated = items.reduce((max, it) => { const d = it.updated || it.published; const t = d ? Date.parse(d) : NaN; return Number.isFinite(t) && (!max || t > Date.parse(max)) ? new Date(t).toISOString() : max; }, null) || '1970-01-01T00:00:00.000Z';
         const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
             language: 'en', publisher: { name: SITE_NAME, url: `${String(config.baseUrl).replace(/\/+$/, '')}/` }, updated, selfUrl, items }, { format });
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
-        res.type(format === 'rss' ? 'application/rss+xml' : 'application/atom+xml').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        res.type(format === 'rss' ? 'application/rss+xml' : format === 'atom' ? 'application/atom+xml' : 'application/feed+json').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
         const inm = req.headers && req.headers['if-none-match'];
         if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
         return res.send(xml);
     };
     app.get('/feed.xml', wrap((req, res) => sendPasteFeed(req, res, 'rss')));
     app.get('/feed.atom', wrap((req, res) => sendPasteFeed(req, res, 'atom')));
+    app.get('/feed.json', wrap((req, res) => sendPasteFeed(req, res, 'json')));
     // GET /<key>.txt — the IndexNow key file (only when a key is configured; it serves itself).
     if (indexnow.enabled) app.use(indexnow.keyFile);
     // /.well-known/security.txt (RFC 9116, SEO-30). Contact, Expires and Canonical are required; Canonical is
