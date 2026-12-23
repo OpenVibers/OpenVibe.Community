@@ -547,6 +547,10 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         return `${postPictures.length > 1 ? `Picture ${i + 1} of ${postPictures.length}` : 'Picture'}, no description`;
     };
     const shotAlt = postPictures.length ? pictureAlt(postPictures[0], 0) : title;
+    const aiPictures = postPictures.filter((x) => x && x.alt_source === 'ai' && String(x.alt || '').trim());
+    const aiNote = aiPictures.length
+        ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${aiPictures.length === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>`
+        : '';
     const fromPost = meta && meta.source_post && meta.source_post.url ? meta.source_post : null;
     // Specific people and Only me get a generic link preview, even for someone allowed to read them:
     // a crawler or a chat client must never learn the title, the description or the picture. A locked paste always
@@ -581,7 +585,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
   </figure>${morePictures.map((x, i) => `<figure class="shot">
     <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(pictureAlt(x, i + 1))}" loading="lazy"></a>
-  </figure>`).join('')}`;
+  </figure>`).join('')}${aiNote}`;
     } else {
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');
         // It scrolls (long lines, long pastes), so keyboard users must be able to reach and scroll it: a labelled region
