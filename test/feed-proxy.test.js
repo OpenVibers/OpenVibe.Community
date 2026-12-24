@@ -16,13 +16,19 @@ const ITEM = {
 
 (async () => {
     const asked = [];
+    let failWith = null;
+    const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, async text() { return JSON.stringify(body); } });
     const feedFetch = async (url, opts = {}) => {
         const u = new URL(String(url));
         asked.push({ path: u.pathname, query: u.searchParams, auth: opts.headers && opts.headers.Authorization });
+        if (failWith) {
+            if (failWith instanceof Error) throw failWith;
+            return failWith(u);
+        }
         const body = u.pathname === '/api/v1/feed/examples' ? { examples: [{ text: 'new photos', reason: 'kind' }] }
             : u.pathname === '/api/v1/feed/wall' ? { items: [{ ...ITEM, source: { service: 'community', type: 'thread', id: '1' }, origin: 'user', occurred_at: ITEM.at }], next_cursor: null }
                 : { items: [ITEM], next_cursor: 'next' };
-        return { ok: true, status: 200, async text() { return JSON.stringify(body); } };
+        return reply(200, body);
     };
     const t = await boot({ authority: 'community', appOpts: { feedFetch, startRelay: false, startSharingWorker: false } });
 
@@ -38,12 +44,110 @@ const ITEM = {
         assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
     });
 
+    await check('GET /api/v1/feed/search passes the search chip and scope to Network', async () => {
+        const r = await t.get('/api/v1/feed/search?q=night&kind=clip&site=live&kinds=post,clip&sites=community,live&following=1', { headers: { authorization: 'Bearer user-token-123456' } });
+        assert.strictEqual(r.status, 200, r.text);
+        const last = asked[asked.length - 1];
+        assert.strictEqual(last.path, '/api/v1/feed/search');
+        assert.deepStrictEqual(Object.fromEntries(last.query), { q: 'night', kind: 'clip', site: 'live', kinds: 'post,clip', sites: 'community,live', following: '1' });
+        assert.strictEqual(last.auth, 'Bearer user-token-123456');
+        assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
+        const anon = await t.get('/api/v1/feed/search?q=night');
+        assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
+        assert.deepStrictEqual(Object.fromEntries(asked[asked.length - 1].query), { q: 'night' }, 'a bare search sends only q');
+        // The page's session cookie carries the person's token to Network too, so a shared cache must key on it as
+        // Network does (Vary: Authorization, Cookie) and never keep the cookie-signed answer.
+        assert.match(anon.headers.get('vary') || '', /\bCookie\b/);
+        const cookied = await t.get('/api/v1/feed/search?q=night', { headers: { cookie: 'ov_token=cookie-token-123456' } });
+        assert.strictEqual(asked[asked.length - 1].auth, 'Bearer cookie-token-123456');
+        assert.strictEqual(cookied.headers.get('cache-control'), 'private, no-store');
+        assert.match(cookied.headers.get('vary') || '', /\bAuthorization\b.*\bCookie\b/);
+    });
+
     await check('GET /api/v1/feed/wall and the old /api/v1/pulse return the same rows and ids', async () => {
         const wall = await t.get('/api/v1/feed/wall?limit=5');
         const pulse = await t.get('/api/v1/pulse?limit=5&after=cursor-1');
         assert.strictEqual(wall.json().items[0].id, pulse.json().items[0].id);
         const last = asked[asked.length - 1];
         assert.deepStrictEqual([last.path, last.query.get('cursor')], ['/api/v1/feed/wall', 'cursor-1']);
+    });
+
+    await check('GET /api/v1/feed/search preserves scope shape and sign-in, outage and empty outcomes', async () => {
+        // Absent, explicit empty and repeated/invalid values are distinct and forwarded untouched.
+        asked.length = 0;
+        const emptyScope = await t.get('/api/v1/feed/search?q=night&kind=&site=&kinds=&sites=&following=');
+        assert.strictEqual(emptyScope.status, 200, emptyScope.text);
+        const emptyAsked = asked[asked.length - 1];
+        assert.deepStrictEqual(Object.fromEntries(emptyAsked.query), { q: 'night', kind: '', site: '', kinds: '', sites: '', following: '' });
+        assert.strictEqual(emptyScope.headers.get('cache-control'), 'private, no-store', 'an explicit Following selector is never shared-cached');
+
+        asked.length = 0;
+        const repeated = await t.get('/api/v1/feed/search?q=night&kind=clip&kind=post&kinds=video,nope&sites=Not.A.Site&kind2=x');
+        assert.strictEqual(repeated.status, 200, repeated.text);
+        const repeatedAsked = asked[asked.length - 1];
+        assert.deepStrictEqual(repeatedAsked.query.getAll('kind'), ['clip', 'post'], 'repeated singular values stay repeated');
+        assert.strictEqual(repeatedAsked.query.get('kinds'), 'video,nope', 'invalid scope reaches Network for its validation');
+        assert.strictEqual(repeatedAsked.query.get('sites'), 'Not.A.Site');
+        assert.strictEqual(repeatedAsked.query.has('kind2'), false, 'unknown parameters are not forwarded');
+
+        asked.length = 0;
+        await t.get('/api/v1/feed/search?q=bare');
+        assert.deepStrictEqual(Object.fromEntries(asked[asked.length - 1].query), { q: 'bare' }, 'absent scope stays absent');
+
+        // Sign-in is preserved as 401 with Network's problem, never collapsed into an empty 200 or cached.
+        failWith = () => reply(401, { type: 'https://openvibe.network/problems/feed.sign_in_required', title: 'Unauthorized', status: 401, code: 'feed.sign_in_required', detail: 'Sign in to see the people you follow' });
+        asked.length = 0;
+        const signIn = await t.get('/api/v1/feed/search?q=night&following=1');
+        assert.strictEqual(signIn.status, 401);
+        assert.strictEqual(signIn.json().code, 'feed.sign_in_required');
+        assert.strictEqual(signIn.headers.get('cache-control'), 'private, no-store');
+        await t.get('/api/v1/feed/search?q=night&following=1');
+        assert.strictEqual(asked.length, 2, 'a sign-in refusal is not cached');
+
+        // A Network outage is distinguished from a genuine empty answer and never cached.
+        failWith = new Error('Network is down');
+        asked.length = 0;
+        const down = await t.get('/api/v1/feed/search?q=outage');
+        assert.strictEqual(down.status, 200);
+        assert.deepStrictEqual(down.json(), { items: [], next_cursor: null, unavailable: true });
+        assert.strictEqual(down.headers.get('cache-control'), 'no-store');
+        await t.get('/api/v1/feed/search?q=outage');
+        assert.strictEqual(asked.length, 2, 'an outage placeholder is not cached');
+
+        // Network's missing-term problem is an outcome too: 400 with its code, never cached.
+        failWith = () => reply(400, { type: 'https://openvibe.network/problems/feed.search_required', title: 'Bad request', status: 400, code: 'feed.search_required', detail: 'Enter a search term' });
+        const noTerm = await t.get('/api/v1/feed/search?q=');
+        assert.strictEqual(noTerm.status, 400);
+        assert.strictEqual(noTerm.json().code, 'feed.search_required');
+        assert.strictEqual(noTerm.headers.get('cache-control'), 'no-store');
+
+        // A 4xx that is not one of Network's feed problems (a route Network does not answer, a proxy's refusal,
+        // a body that is not JSON) is an outage: an empty page marked unavailable, never Network's 404 relayed.
+        for (const [status, body] of [[404, { error: 'not found' }], [403, { error: 'forbidden' }], [429, { code: 'rate_limited' }], [404, 'Not Found']]) {
+            failWith = () => ({ ok: false, status, async text() { return typeof body === 'string' ? body : JSON.stringify(body); } });
+            asked.length = 0;
+            for (const path of ['/api/v1/feed/search?q=gone', '/api/v1/feed?kind=clip', '/api/v1/feed/wall?limit=1', '/api/v1/pulse?limit=1']) {
+                const r = await t.get(path);
+                assert.strictEqual(r.status, 200, `${path} on a Network ${status}: ${r.text}`);
+                assert.deepStrictEqual(r.json(), { items: [], next_cursor: null, unavailable: true }, `${path} on a Network ${status}`);
+                assert.strictEqual(r.headers.get('cache-control'), 'no-store');
+            }
+            const ex = await t.get('/api/v1/feed/examples');
+            assert.deepStrictEqual([ex.status, ex.json()], [200, { examples: [], unavailable: true }]);
+            await t.get('/api/v1/feed/search?q=gone');
+            assert.strictEqual(asked.filter((a) => a.path === '/api/v1/feed/search').length, 2, 'a non-problem 4xx is not cached');
+        }
+
+        // A genuine empty 200 stays a plain empty page and is cached for the public.
+        failWith = () => reply(200, { items: [], next_cursor: null });
+        asked.length = 0;
+        const empty = await t.get('/api/v1/feed/search?q=genuine-empty');
+        assert.strictEqual(empty.status, 200);
+        assert.deepStrictEqual(empty.json(), { items: [], next_cursor: null });
+        assert.strictEqual(empty.headers.get('cache-control'), 'public, max-age=30');
+        await t.get('/api/v1/feed/search?q=genuine-empty');
+        assert.strictEqual(asked.length, 1, 'a public genuine empty answer is cached');
+        failWith = null;
     });
 
     await check('the /feed page draws the feed cards and its examples', async () => {
