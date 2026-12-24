@@ -258,7 +258,7 @@ const postsApi = require('../server/forum/api');
         assert.ok(page.text.includes('alt="AI description: A red kite in the sky"'), 'and its next picture too');
         assert.ok(!/alt="A (dog on a beach at dusk|red kite in the sky)"/.test(page.text), 'never unmarked');
         assert.match(page.text, /class="post-images-ai[^"]*"><span class="badge badge-ai"[^>]*>AI<\/span> Picture descriptions by AI\. They can be wrong\./, 'and a reader sees it on the paste page');
-        // The controls: a person's description, one that does not say who wrote it (every row before 0046) and none.
+        // The controls: a person's description, one that does not say who wrote it (every row before 0048) and none.
         assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('own.png'), alt: 'My cat asleep on the sofa', alt_source: 'person' }] })),
             { thread: 'Status: My cat asleep on the sofa', paste: 'My cat asleep on the sofa' }, 'a person\'s words as written');
         assert.deepStrictEqual(await titles(await send({ text: '', pictures: [{ media_id: await pic('legacy.png'), alt: 'An old bridge in fog' }] })),

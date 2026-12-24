@@ -72,11 +72,16 @@ const { pulsePage } = require('./render/pulse');
 const { feedPage } = require('./render/feed');
 const { extensionFor } = require('./render/highlight');
 const { createIndexNow } = require('openvibe-shared/indexnow');
+const analytics = require('openvibe-sdk/analytics');
 const { createPasteService } = require('./pastes/service');
 const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Every prefix a router below is mounted at, so a request is labelled /api/v1/comments/:id and not /api/v1/:mount/:id.
+const ROUTER_MOUNTS = ['/auth', '/api/pastes', '/api/v1/submissions', '/api/v1/comments', '/api/v1/activity', '/api/v1/feed',
+    '/api/v1/me/status', '/api/v1/profiles', '/internal/events', '/api/v1/spaces', '/api/v1/posts', '/api/v1/space-groups',
+    '/api/v1/relay', '/api/v1/resources/control', '/api/v1/resources'];
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A card asks the screenshot proxy for one of Media's two card widths (?w=320|640&fmt=webp). The
 // format is in the URL, never negotiated: a shared cache stores by URL and ignores Vary.
@@ -111,6 +116,16 @@ async function createApp(opts = {}) {
     const metrics = require('openvibe-shared/metrics').instrument(app, { service: 'community', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
     app.locals.metrics = metrics.registry;
+    // Request analytics (openvibe-sdk/analytics): before the routes, labelled with the prefixes the routers below are
+    // mounted at. Null (nothing mounted) when ANALYTICS_INGEST_URL is unset, in a drill, or half configured.
+    const traffic = analytics.forService({
+        service: 'Community', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        ingestUrl: config.analytics.ingestUrl, visitorKey: config.analytics.visitorKey, drill: config.analytics.drill,
+        mounts: ROUTER_MOUNTS,
+    });
+    if (traffic) app.use(traffic);
+    app.locals.traffic = traffic;
     // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
     app.use(require('./http/iso-times').isoJsonTimes);
 
@@ -312,6 +327,9 @@ async function createApp(opts = {}) {
     // Submissions (clips, art, ideas, reports for review): their own table, not tied to the forum.
     const submissions = createSubmissionService({ db, network, pulse, indexnow, config, limits: opts.submissionLimits });
     discovery.useForum(forum);
+    // "Use my public posts for AI training" (server/identity/ai-training.js): null while COMMUNITY_AI_TRAINING is off.
+    const aiTraining = opts.aiTraining !== undefined ? opts.aiTraining : require('./identity/ai-training').createCommunityAiTraining({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    discovery.useAiTraining(aiTraining);
     Object.assign(app.locals, { db, network, pulse, relay, relayInbound, vip, forum, comments, submissions, indexnow, sharing });
     if (opts.startRelay !== false) relay.start();
 
@@ -384,7 +402,7 @@ async function createApp(opts = {}) {
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
     app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
-    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
+    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
@@ -968,7 +986,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, aiTraining }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {
