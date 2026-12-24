@@ -706,14 +706,15 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     ...aiFields(v, body),
                 });
                 await registerShare(v, r, audience);
-                return r;
+                // An AI note of a recording already made private (or deleted) starts as the recording is.
+                return await recordingPictures.followNew(db, r);
             });
             // One call can make a paste people-only and offer it away (the agent path): members and a
             // transfer are applied after the paste and its share row exist. Name lookups need their own
             // transaction (the SDK refuses them inside one), which is why this is after the commit.
             const sharing = await applyShareRequest(v, row.slug, audience, body);
             return await created(row, {
-                paste: { ...(await shapeOne(row, v)), audience }, ...(sharing || {}),
+                paste: { ...(await shapeOne(row, v)), audience: row.followed_audience || audience }, ...(sharing || {}),
                 ...(spammy && spammy.unlist ? { unlisted_reason: spammy.reason, notice: spam.NOTICE } : {}),
             });
         },

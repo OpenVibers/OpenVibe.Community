@@ -1,8 +1,9 @@
 'use strict';
 /**
- * A recording's AI pictures go where the recording goes (owner, 12-23). Live's AI posts the pictures it takes from a
- * recording as public screenshot pastes (origin 'ai', metadata.vod_id); when the recording is made private, unlisted
- * or deleted, every such picture gets the same audience, and when it is public again they come back.
+ * A recording's AI pictures and notes go where the recording goes (owner, 12-23). Live's AI posts what it takes from
+ * a recording as public pastes (origin 'ai', metadata.vod_id): pictures (type screenshot) and, from before it only
+ * posted pictures, text notes (type paste). When the recording is made private, unlisted, people-only, taken down or
+ * deleted, every such paste gets the same audience, and when it is public again they come back.
  *
  *   media.object.visibility_changed / media.object.deleted   (kind vod, legacy_ref legacy:live:vod:<id>)
  *   media.vod.ready                                           seeds a recording's audience if nothing is known yet
@@ -69,12 +70,16 @@ async function follow(db, pictures, recording) {
     return changed;
 }
 
-/** The AI pictures of one recording, locked for this transaction (an owner's edit waits, or is seen). */
+/** The AI pastes (pictures and notes) of one recording, locked for this transaction (an owner's edit waits, or is seen). */
 async function picturesOf(db, vodId) {
-    const rows = await db.prepare(`SELECT * FROM pastes WHERE origin = 'ai' AND type = 'screenshot' AND deleted_at IS NULL
+    const rows = await db.prepare(`SELECT * FROM pastes WHERE origin = 'ai' AND deleted_at IS NULL
         AND (metadata LIKE ? OR metadata LIKE ?) ORDER BY id FOR UPDATE`).all(`%"vod_id":${vodId}%`, `%"vod_id":"${vodId}"%`);
     return rows.filter((p) => vodOf(p) === vodId);
 }
+
+// One recording at a time: an event and a create (or Undo) of one of its pastes wait for each other, so neither commits
+// without having seen the other (each would otherwise read the other's write as not there yet).
+const lockRecording = (db, vodId) => db.prepare('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked').get(`recording-audience:${vodId}`);
 
 /**
  * Record what Media said about a recording (only if it is newer than what is known; a seed only when nothing is),
@@ -82,6 +87,7 @@ async function picturesOf(db, vodId) {
  */
 async function apply(db, change) {
     return await db.tx(async () => {
+        await lockRecording(db, change.vodId);
         const kept = change.seed
             ? await db.prepare(`INSERT INTO recording_audience (vod_id, audience, changed_at) VALUES (?, ?, ?)
                 ON CONFLICT (vod_id) DO NOTHING RETURNING vod_id`).get(change.vodId, change.audience, change.at)
@@ -94,10 +100,11 @@ async function apply(db, change) {
     });
 }
 
-/** A new AI picture of a recording already known to be private (or gone) starts that way. Runs in the create tx. */
+/** A new AI paste (picture or note) of a recording already known to be private (or gone) starts that way. Runs in the create tx. */
 async function followNew(db, row) {
-    const vodId = row && row.origin === 'ai' && row.type === 'screenshot' ? vodOf(row) : null;
+    const vodId = row && row.origin === 'ai' ? vodOf(row) : null;
     if (!vodId) return row;
+    await lockRecording(db, vodId);
     const rec = await db.prepare('SELECT audience FROM recording_audience WHERE vod_id = ?').get(vodId);
     if (!rec) return row;
     await follow(db, [await db.prepare('SELECT * FROM pastes WHERE id = ? FOR UPDATE').get(row.id)], rec.audience);

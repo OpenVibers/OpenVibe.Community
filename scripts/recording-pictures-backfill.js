@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Put the AI pictures of private or deleted recordings right (12-23: hundreds were public). Asks Live, for each
+ * Put the AI pictures and notes of private or deleted recordings right (12-23: hundreds were public). Asks Live, for each
  * recording that has AI pictures here, whether anyone may watch it now (GET /api/vods/<id>?fresh=1, signed out), and
  * gives its pictures the same audience through the same code the Events consumer uses (server/pastes/recording-pictures.js).
  *
@@ -34,7 +34,7 @@ async function askLive(liveUrl, vodId, fetchImpl) {
 }
 
 async function run({ db, liveUrl, fetchImpl = globalThis.fetch, apply = false, log = console, now = () => Date.now() }) {
-    const rows = await db.prepare(`SELECT id, metadata FROM pastes WHERE origin = 'ai' AND type = 'screenshot' AND deleted_at IS NULL
+    const rows = await db.prepare(`SELECT id, metadata FROM pastes WHERE origin = 'ai' AND deleted_at IS NULL
         AND metadata LIKE '%"vod_id":%' ORDER BY id`).all();
     const vods = [...new Set(rows.map(recordingPictures.vodOf).filter(Boolean))];
     const out = { recordings: vods.length, changed: 0, unknown: [], stale: 0, by: { public: 0, link: 0, private: 0 } };
