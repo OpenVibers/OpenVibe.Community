@@ -112,10 +112,17 @@ function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = 
         }
         if (event.event_type === AI_TRAINING_TOPIC) {
             if (event.source !== 'network' || !aiTraining) { stats.ignored++; return res.json({ event_id: event.event_id, duplicate: false, outcome: event.source !== 'network' ? 'ignored:source' : 'ignored:off' }); }
-            // The reader keeps the highest revision per person, so a late or repeated event changes nothing.
-            const r = await inbox.once(CONSUMER, event.event_id, () => ({ outcome: `ai_training:${aiTraining.onEvent(event)}` }));
-            if (r.duplicate) stats.duplicates++; else stats.applied++;
-            return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
+            // The reader keeps the highest revision per person, so a late or repeated event changes nothing. An inbox that
+            // fails (the database) answers 500 so Events retries; unhandled, the rejection would end the process.
+            try {
+                const r = await inbox.once(CONSUMER, event.event_id, () => ({ outcome: `ai_training:${aiTraining.onEvent(event)}` }));
+                if (r.duplicate) stats.duplicates++; else stats.applied++;
+                return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
+            } catch (err) {
+                stats.failed++;
+                log.error(`[Events consumer] ${event.event_id} (${event.event_type}) failed:`, err.message);
+                return problem(500, 'community.event_failed', 'processing failed; it will be retried');
+            }
         }
         if (event.event_type === 'network.module.updated') {
             const g = gameProgressOf(event);

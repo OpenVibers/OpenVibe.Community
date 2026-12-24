@@ -7,6 +7,7 @@
  *     robots meta and X-Robots-Tag, and stays indexable and in the sitemap; a late or repeated event changes nothing;
  *   - their thread leaves /llms-full.txt; Network not answering says no (the page) and leaves everybody out (llms-full).
  * With the switch off (the default) nothing is asked, nothing changes, the event is ignored and not subscribed.
+ * An inbox that fails while an event is recorded answers 500 (Events retries), never an unhandled rejection.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -137,6 +138,35 @@ async function start(env) {
         assert.deepStrictEqual(await pageTraining(reader, async () => [alex.subject_id, alex.subject_id]), { train: true });
         assert.deepStrictEqual(await pageTraining(null, async () => [alex.subject_id]), {}, 'switch off: the default stays');
     });
+    await check('an inbox that fails (the database) answers 500 and Events\' retry applies it; the process stays up', async () => {
+        const express = require('express');
+        const { createAiTraining } = require('openvibe-sdk/ai-training');
+        const { createPulseConsumer } = require('../server/pulse/consumer');
+        let down = true;
+        const db = Object.create(s.t.db);
+        db.tx = (fn) => (down ? Promise.reject(new Error('database down')) : s.t.db.tx(fn));
+        const reader = createAiTraining({ networkUrl: 'http://network.invalid', token: () => 'unused', fetch: async () => { throw new Error('not asked'); }, log: null });
+        const quiet = { error() {}, warn() {}, log() {} };
+        const app = express();
+        app.use('/internal/events', createPulseConsumer({ db, secrets: [SECRET], aiTraining: reader, log: quiet }).router);
+        const server = await new Promise((resolve) => { const srv = app.listen(0, '127.0.0.1', () => resolve(srv)); });
+        const send = (event) => {
+            const body = JSON.stringify({ event, seq: 1 });
+            return fetch(`http://127.0.0.1:${server.address().port}/internal/events`, { method: 'POST', body, signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json', ...signDeliveryHeaders(body, SECRET) } })
+                .then(async (r) => ({ status: r.status, json: await r.json() }));
+        };
+        try {
+            const off = s.changed(kim.subject_id, false, 5);
+            const failed = await send(off);
+            assert.strictEqual(failed.status, 500);
+            assert.strictEqual(failed.json.code, 'community.event_failed');
+            down = false;
+            const retried = await send(off);
+            assert.strictEqual(retried.status, 200);
+            assert.strictEqual(retried.json.outcome, 'ai_training:applied');
+            assert.deepStrictEqual(reader.known(kim.subject_id), { useForTraining: false, revision: 5 });
+        } finally { await new Promise((r) => server.close(r)); }
+    });
     await s.t.close();
 
     s = await start({ COMMUNITY_AI_TRAINING: '' });
@@ -150,8 +180,32 @@ async function start(env) {
         assert.ok((await s.call('/llms-full.txt')).text.includes('Lee asks'));
         assert.deepStrictEqual(s.net.aiTraining.checks, []);
         assert.strictEqual((await s.deliver(s.changed(lee.subject_id, false, 1))).json.outcome, 'ignored:off');
-        const consumer = require('../server/pulse/consumer');
-        assert.ok(!consumer.TOPICS.includes(consumer.AI_TRAINING_TOPIC), 'not subscribed while off');
+    });
+    await check('network.ai_training.changed is subscribed at Events only while the switch is on', async () => {
+        const { startSubscriptions, TOPICS, AI_TRAINING_TOPIC } = require('../server/pulse/consumer');
+        for (const enabled of [true, false]) {
+            const posted = [];
+            let expected = Infinity;
+            let finished;
+            const all = new Promise((resolve) => { finished = resolve; });
+            const fetchImpl = async (url, init = {}) => {
+                if (url.endsWith('/oauth/token')) return new Response(JSON.stringify({ access_token: 'a.b.c', token_type: 'Bearer', expires_in: 300 }), { status: 200 });
+                if ((init.method || 'GET') === 'GET') return new Response(JSON.stringify({ subscriptions: [] }), { status: 200 });
+                posted.push(JSON.parse(init.body).topic_pattern);
+                if (posted.length === expected) finished();
+                return new Response(JSON.stringify({ id: `sub_${posted.length}` }), { status: 201 });
+            };
+            const config = { aiTraining: { enabled }, oauth: { clientId: 'community', clientSecret: 'shh' }, networkInternalUrl: 'http://network.invalid' };
+            const sub = startSubscriptions({ config, port: 1, secret: SECRET, eventsUrl: 'http://events.invalid', fetchImpl, log: { log() {}, warn() {} } });
+            try {
+                assert.strictEqual(sub.topics.includes(AI_TRAINING_TOPIC), enabled, `switch ${enabled ? 'on' : 'off'}: ${sub.topics.join(', ')}`);
+                assert.strictEqual(sub.topics.length, TOPICS.length + (enabled ? 1 : 0));
+                expected = sub.topics.length;
+                if (posted.length === expected) finished();
+                await all;   // the first attempt runs on the next tick and creates every topic it names
+                assert.deepStrictEqual(posted, [...sub.topics]);
+            } finally { sub.stop(); }
+        }
     });
     await s.t.close();
     done();
