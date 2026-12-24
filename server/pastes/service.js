@@ -688,8 +688,10 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (spammy && spammy.unlist) audience = 'link';
             const visibility = visibilityFor(audience);
             const row = await db.tx(async () => {
+                // A note of a recording that is not public is not public either: its slug is secret, as any unlisted one's.
+                const hiddenRecording = await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', metadata ? JSON.stringify(metadata) : null);
                 const r = await store.insertPaste(db, {
-                    slug: await slugFor(v, body, visibility, truthy(body.burn_after_read)),
+                    slug: await slugFor(v, body, hiddenRecording ? 'private' : visibility, truthy(body.burn_after_read)),
                     owner_subject: v.subject || null,
                     origin: v.origin === 'ai' ? 'ai' : 'user',
                     type: 'paste',
@@ -706,14 +708,15 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     ...aiFields(v, body),
                 });
                 await registerShare(v, r, audience);
-                return r;
+                // An AI note of a recording already made private (or deleted) starts as the recording is.
+                return await recordingPictures.followNew(db, r);
             });
             // One call can make a paste people-only and offer it away (the agent path): members and a
             // transfer are applied after the paste and its share row exist. Name lookups need their own
             // transaction (the SDK refuses them inside one), which is why this is after the commit.
             const sharing = await applyShareRequest(v, row.slug, audience, body);
             return await created(row, {
-                paste: { ...(await shapeOne(row, v)), audience }, ...(sharing || {}),
+                paste: { ...(await shapeOne(row, v)), audience: row.followed_audience || audience }, ...(sharing || {}),
                 ...(spammy && spammy.unlist ? { unlisted_reason: spammy.reason, notice: spam.NOTICE } : {}),
             });
         },
@@ -761,8 +764,12 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 media_visibility: 'private',
             };
             let row = await db.tx(async () => {
+                // A picture of a recording that is not public gets a secret slug, not the guessable one a service named
+                // (the slug above was chosen for the caller's audience before the upload).
+                const secret = visibility !== 'public' || truthy(body.burn_after_read);
+                const hiddenRecording = !secret && await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', JSON.stringify(metadata));
                 const r = await store.insertPaste(db, {
-                    slug,
+                    slug: hiddenRecording ? await store.generateSlug(db, { secret: true }) : slug,
                     owner_subject: v.subject || null,
                     origin: v.origin === 'ai' ? 'ai' : 'user',
                     type: 'screenshot',
