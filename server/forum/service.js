@@ -74,6 +74,8 @@ const FIRST_STATUS = { request: 'open', roadmap: 'planned' };
 const CATEGORY_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Attachments (WS-J task 2): images only, stored in OpenVibe.Media as med_ objects (media/objects.js).
 const ATTACH_MAX = 4;
+/** Who wrote a picture's description (attachments.alt_source): AI when the composer asked it, or the person. */
+const ALT_SOURCES = ['ai', 'person'];
 const ATTACH_BYTES = 8 * 1024 * 1024;
 const MED_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 // Pastes on posts: a card with the paste's first lines (or its screenshot). Public and unlisted pastes only.
@@ -288,7 +290,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         };
     }
 
-    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null, mime: a.mime, size_bytes: a.size_bytes });
+    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null,
+        alt_source: (a.alt && ALT_SOURCES.includes(a.alt_source) && a.alt_source) || null, mime: a.mime, size_bytes: a.size_bytes });
     /** post id → [attachment], in order. */
     async function attachmentsOf(postIds) {
         const out = new Map();
@@ -320,19 +323,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      * or by AI when they leave it, 11-12); a picture without one is still posted, its alt left empty. An upload made through
      * /api/v1/spaces/:space/attachments is already an attachments row; a direct Media upload (the SDK's
      * posts.create path) is checked with Media's object API, where the person owns the image, and remembered
-     * here with the alt text. → rows ready for claimable()
+     * here with the alt text. `alt_source` says who wrote it ('ai' or 'person', plan 115); kept only beside an alt text,
+     * so the forum can mark an AI description as AI's. → rows ready for claimable()
      */
     async function preparePictures(w, list) {
         if (list === undefined || list === null) return [];
         const pictures = Array.isArray(list) ? list : [list];
         if (pictures.length > ATTACH_MAX) fail(400, 'pictures.too_many', `At most ${ATTACH_MAX} images per post`);
         if (!w.author && pictures.length) fail(403, 'attachments.person_only', 'Only people attach images');
+        // Who wrote a description is 'ai' or 'person', or not said. Anything else is refused on every route, as
+        // POST /api/v1/posts does, and before any picture is touched: read as "not said", an AI description ('AI',
+        // 'auto', …) would be shown as the poster's own words (plan 115).
+        if (pictures.some((p) => p && p.alt_source != null && !ALT_SOURCES.includes(p.alt_source))) {
+            fail(400, 'pictures.invalid', `alt_source is one of ${ALT_SOURCES.join(', ')}`);
+        }
         const out = [];
         for (const p of pictures) {
             const mediaId = String((p && p.media_id) || '');
             const alt = String((p && p.alt) == null ? '' : p.alt).replace(/\s+/g, ' ').trim();
             if (!MED_ID.test(mediaId)) fail(400, 'pictures.invalid', 'Every picture needs a Media media_id');
             if (alt.length > 300) fail(400, 'pictures.alt_too_long', 'Alt text is at most 300 characters');
+            const altSource = alt && ALT_SOURCES.includes(p && p.alt_source) ? p.alt_source : null;
             let row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
             if (row) {
                 if (row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
@@ -354,8 +365,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
                 if (!row || row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
             }
-            if ((row.alt || '') !== alt) await db.prepare('UPDATE attachments SET alt = ? WHERE media_id = ?').run(alt, mediaId);
-            out.push({ ...row, alt });
+            if ((row.alt || '') !== alt || (row.alt_source || null) !== altSource) {
+                await db.prepare('UPDATE attachments SET alt = ?, alt_source = ? WHERE media_id = ?').run(alt, altSource, mediaId);
+            }
+            out.push({ ...row, alt, alt_source: altSource });
         }
         return out;
     }
@@ -429,7 +442,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      */
     async function ensurePostPaste(v, { thread, post, spaceSlug }) {
         if (!pasteService || !thread || !post) return null;
-        const pictures = await db.prepare(`SELECT media_id, url, mime, alt FROM attachments
+        const pictures = await db.prepare(`SELECT media_id, url, mime, alt, alt_source FROM attachments
             WHERE post_id = ? AND mime LIKE 'image/%' ORDER BY position, media_id`).all(post.id);
         if (!pictures.length) return null;
         const made = await db.prepare(`SELECT p.* FROM post_pastes pp JOIN pastes p ON p.id = pp.paste_id
@@ -437,7 +450,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         if (made) return { paste: made, created: false };
         const space = await store.getSpace(db, String(spaceSlug || ''));
         const audience = space && space.visibility === 'public' && !space.members_only_owner ? 'public' : 'private';
-        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '' }));
+        // Who wrote each description goes with it (plan 115), so the paste's page can say an AI one is AI's.
+        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '',
+            ...(p.alt && ALT_SOURCES.includes(p.alt_source) ? { alt_source: p.alt_source } : {}) }));
         const source = {
             id: post.id,
             thread_id: thread.id,
@@ -445,10 +460,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             slug: thread.slug,
             url: `${site}${threadPath((space && space.slug) || '', thread.slug)}#post-${post.id}`,
         };
-        // The paste is named after the post: its words, or what the first picture shows. Never "Status: …":
-        // a paste is not a status, and the name is its address.
+        // The paste is named after the post: its words, or the person's own description. Never "Status: …" and
+        // never an AI description: a paste is not a status, and an AI guess is not the poster's name for it (plan 115).
         const words = String(post.body_markdown || '').replace(/\s+/g, ' ').trim();
-        const title = (words || shown[0].alt || 'A picture').slice(0, 120);
+        const firstAlt = shown[0] && shown[0].alt_source !== 'ai' ? String(shown[0].alt || '').trim() : '';
+        const title = (words || firstAlt || 'A picture').slice(0, 120);
         const paste = await pasteService.createPostPaste(v, {
             title,
             content: post.body_markdown,
@@ -1193,13 +1209,17 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
+            // "You just posted that" means the same name and the same pictures: a picture-only post that no description of
+            // the person's names (an AI one or none) is called "Shared a picture · <minute>", and two different pictures
+            // under that name are two posts (plan 115). The same pictures twice never get here: claimable() refuses them.
+            const repeatKey = images.length ? `${title}\n${images.map((x) => x.media_id).join(',')}` : title;
             if (w.key) {
-                threadLimiter.check(w.key, title);
+                threadLimiter.check(w.key, repeatKey);
                 if (threadsPerDay > 0 && await store.countThreadsSince(db, w.author, '-1 day') >= threadsPerDay) fail(429, 'request.rate_limited', `Daily thread limit reached (${threadsPerDay}/day)`);
             }
             const { thread, post } = await store.createThread(db, { space_id: space.id, title, author_subject: w.author, origin: w.origin, body_markdown: text, members_only_owner: gate,
                 kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null });
-            threadLimiter.record(w.key, title);
+            threadLimiter.record(w.key, repeatKey);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
@@ -1484,4 +1504,4 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
     };
 }
 
-module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
+module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, ALT_SOURCES, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };

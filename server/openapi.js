@@ -641,11 +641,12 @@ route('delete', '/api/v1/spaces/{space}/moderators/{subject}', {
 // ── /api/v1/posts — one forum post (server/forum/api.js) ────────────────────────────────────
 route('post', '/api/v1/posts', {
     operationId: 'createPost', summary: 'Post a status with pictures and files, in the Feed at once', tags: ['posts'], security: PERSON,
-    description: 'People only. Pictures are Media objects the person owns, each with required alt text. Other files are composer attachments from Media; the post is a thread in the Status space. A post with pictures also makes one paste, which opens the post\'s thread: the answer carries the paste\'s address and the thread\'s, and a comment on the post and a comment on the paste are the same comment.',
+    description: 'People only. Pictures are Media objects the person owns, each with optional alt text and who wrote it (alt_source). Other files are composer attachments from Media; the post is a thread in the Status space. A post with pictures also makes one paste, which opens the post\'s thread: the answer carries the paste\'s address and the thread\'s, and a comment on the post and a comment on the paste are the same comment.',
     requestBody: body({ type: 'object', required: ['text'], properties: {
         text: str({ minLength: 1, maxLength: 2000 }),
-        pictures: { type: 'array', maxItems: 4, items: { type: 'object', required: ['media_id', 'alt'], properties: {
-            media_id: str({ pattern: '^med_[0-9A-HJKMNP-TV-Z]{26}$' }), alt: str({ minLength: 1, maxLength: 300 }) } } },
+        pictures: { type: 'array', maxItems: 4, items: { type: 'object', required: ['media_id'], properties: {
+            media_id: str({ pattern: '^med_[0-9A-HJKMNP-TV-Z]{26}$' }), alt: str({ maxLength: 300 }),
+            alt_source: { type: 'string', enum: ['ai', 'person'], description: 'Who wrote the alt text: ai (the composer asked AI) or person. The forum marks an AI description as AI\'s.' } } } },
         attachments: { type: 'array', maxItems: 10, items: str({ pattern: '^att_[0-9A-HJKMNP-TV-Z]{26}$' }) } } }),
     responses: { 201: json('The post, its pictures and files'), ...errors([400, 401, 409, 429, 502]) },
 });
