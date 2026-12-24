@@ -15,6 +15,8 @@
  *   network.account.deleted            the deletion sweep (ADR-033)
  *   media.object.visibility_changed,   a recording's AI pictures follow the recording
  *   media.object.deleted, media.vod.ready   (../pastes/recording-pictures.js)
+ *   network.ai_training.changed        the person's "Use my public posts for AI training" (../identity/ai-training.js);
+ *                                      subscribed only while COMMUNITY_AI_TRAINING is on
  *
  * The feed topics (live.stream.started, mediahub.*, blog.*, wiki.*, news.*, deals.*, space.*, chat.*)
  * are no longer subscribed: nothing here builds a Pulse item. Exactly once: the openvibe-sdk inbox
@@ -28,6 +30,7 @@ const { http, serviceAuth } = require('openvibe-contracts');
 const { parseDelivery, createPgInbox } = require('openvibe-sdk/events');
 const blocks = require('../identity/blocks');
 const recordingPictures = require('../pastes/recording-pictures');
+const { EVENT_TYPE: AI_TRAINING_TOPIC } = require('../identity/ai-training');
 
 const CONSUMER = 'community';
 const TOPICS = Object.freeze(['vip.membership.changed', 'network.user.token_valid_after', 'network.block.changed', 'network.module.updated', 'network.account.export_requested', 'network.account.deleted', ...recordingPictures.TYPES]);
@@ -54,7 +57,7 @@ async function applyGameProgress(db, g) {
     return 'games:recorded';
 }
 
-function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = null, accountSend = null, now = () => Date.now(), log = console } = {}) {
+function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = null, accountSend = null, aiTraining = null, now = () => Date.now(), log = console } = {}) {
     const keys = (secrets || []).filter((s) => typeof s === 'string' && s.length >= 32);
     const inbox = createPgInbox(db, { table: 'community_event_inbox', now });
     const stats = { received: 0, applied: 0, duplicates: 0, ignored: 0, refused: 0, failed: 0, last_at: null };
@@ -107,6 +110,13 @@ function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = 
             if (r.duplicate) stats.duplicates++; else stats.applied++;
             return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
         }
+        if (event.event_type === AI_TRAINING_TOPIC) {
+            if (event.source !== 'network' || !aiTraining) { stats.ignored++; return res.json({ event_id: event.event_id, duplicate: false, outcome: event.source !== 'network' ? 'ignored:source' : 'ignored:off' }); }
+            // The reader keeps the highest revision per person, so a late or repeated event changes nothing.
+            const r = await inbox.once(CONSUMER, event.event_id, () => ({ outcome: `ai_training:${aiTraining.onEvent(event)}` }));
+            if (r.duplicate) stats.duplicates++; else stats.applied++;
+            return res.json({ event_id: event.event_id, duplicate: r.duplicate, outcome: r.duplicate ? null : r.result.outcome });
+        }
         if (event.event_type === 'network.module.updated') {
             const g = gameProgressOf(event);
             if (typeof g === 'string') { stats.ignored++; return res.json({ event_id: event.event_id, duplicate: false, outcome: g }); }
@@ -141,6 +151,7 @@ function createPulseConsumer({ db, secrets = [], vipCache = null, revocations = 
 
 /** Create any missing subscription for TOPICS at Events (idempotent; retried in the background at boot). */
 function startSubscriptions({ config, port, secret, eventsUrl = process.env.EVENTS_URL, fetchImpl = globalThis.fetch, log = console }) {
+    const topics = config.aiTraining && config.aiTraining.enabled ? [...TOPICS, AI_TRAINING_TOPIC] : TOPICS;
     if (!eventsUrl || !secret || !config.oauth.clientSecret || process.env.COMMUNITY_EVENTS_SUBSCRIBE === '0') return null;
     const base = String(eventsUrl).replace(/\/+$/, '');
     const endpoint = process.env.COMMUNITY_EVENTS_ENDPOINT || `http://127.0.0.1:${port}/internal/events`;
@@ -154,7 +165,7 @@ function startSubscriptions({ config, port, secret, eventsUrl = process.env.EVEN
         const listed = await call('GET', '/api/v1/subscriptions');
         if (!listed.ok) throw new Error(`listing subscriptions: ${listed.status}`);
         const mine = (listed.body.subscriptions || []).filter((s) => s.endpoint === endpoint);
-        for (const topic of TOPICS) {
+        for (const topic of topics) {
             if (mine.some((s) => s.topic_pattern === topic)) continue;
             const r = await call('POST', '/api/v1/subscriptions', { topic_pattern: topic, endpoint, secret });
             if (!r.ok && r.status !== 409) throw new Error(`subscribing to ${topic}: ${r.status} ${r.body.code || ''}`);
@@ -170,7 +181,7 @@ function startSubscriptions({ config, port, secret, eventsUrl = process.env.EVEN
         if (++i < delays.length) { timer = setTimeout(run, delays[i]); if (timer.unref) timer.unref(); } else log.warn('[Events consumer] subscriptions not created:', err.message);
     }); };
     timer = setTimeout(run, delays[0]); if (timer.unref) timer.unref();
-    return { topics: TOPICS, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
+    return { topics, endpoint, stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
 }
 
-module.exports = { createPulseConsumer, startSubscriptions, gameProgressOf, TOPICS };
+module.exports = { createPulseConsumer, startSubscriptions, gameProgressOf, TOPICS, AI_TRAINING_TOPIC };

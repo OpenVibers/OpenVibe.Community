@@ -38,6 +38,10 @@ module.exports = {
         scope: 'profile theme',
     },
 
+    // "Use my public posts for AI training" (server/identity/ai-training.js): off until COMMUNITY_AI_TRAINING=1. On,
+    // client `community` needs the Network grant network.ai_training.read; without it every page says noai.
+    aiTraining: { enabled: /^(1|true|yes|on)$/i.test(String(process.env.COMMUNITY_AI_TRAINING || '').trim()) },
+
     // Cookies are host-only for openvibe.community (no Domain attribute — there are no subdomains).
     cookies: {
         secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction,

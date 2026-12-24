@@ -141,6 +141,8 @@ function renderPage(o) {
         // The page names its Markdown twin (openvibe-shared/agent-layer) in the head; only pages whose
         // twin is mounted set o.agentLayer (the home, /pastes and a paste).
         agentLayer: !!o.agentLayer && !!canonical,
+        // false: someone whose words are on the page said no to AI training (noai, noimageai in robots).
+        ...(Object.prototype.hasOwnProperty.call(o, 'train') ? { train: o.train } : {}),
         summary: description, url: canonical, updated: o.modified,
         navbar: nav, home: '/', navLinks: nav.links.map(({ label, href }) => ({ label, href })),
         footer: { service: 'community', variant: 'auto', path: o.canonicalPath, updates: '/updates' },   // full on the front page only (Shared 4.19)
