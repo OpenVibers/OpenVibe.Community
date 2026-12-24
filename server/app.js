@@ -327,6 +327,9 @@ async function createApp(opts = {}) {
     // Submissions (clips, art, ideas, reports for review): their own table, not tied to the forum.
     const submissions = createSubmissionService({ db, network, pulse, indexnow, config, limits: opts.submissionLimits });
     discovery.useForum(forum);
+    // "Use my public posts for AI training" (server/identity/ai-training.js): null while COMMUNITY_AI_TRAINING is off.
+    const aiTraining = opts.aiTraining !== undefined ? opts.aiTraining : require('./identity/ai-training').createCommunityAiTraining({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    discovery.useAiTraining(aiTraining);
     Object.assign(app.locals, { db, network, pulse, relay, relayInbound, vip, forum, comments, submissions, indexnow, sharing });
     if (opts.startRelay !== false) relay.start();
 
@@ -399,7 +402,7 @@ async function createApp(opts = {}) {
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
     app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
-    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
+    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
@@ -983,7 +986,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, aiTraining }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

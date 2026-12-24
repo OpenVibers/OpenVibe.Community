@@ -1116,6 +1116,28 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         },
 
         /**
+         * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
+         * (its title is on every page), every post's author that is not deleted, and the owner of each paste a post shows.
+         * AI and Discord-relayed words name no Network person.
+         */
+        async voicesOn(out) {
+            const people = new Set();
+            const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
+            add(out && out.thread && out.thread.author && out.thread.author.subject);
+            const slugs = new Set();
+            for (const p of (out && out.posts) || []) {
+                if (p.deleted) continue;
+                add(p.author && p.author.subject);
+                for (const c of p.pastes || []) slugs.add(c.slug);
+            }
+            if (slugs.size) {
+                const rows = await db.prepare(`SELECT owner_subject FROM pastes WHERE slug IN (${[...slugs].map(() => '?').join(', ')})`).all(...slugs);
+                for (const r of rows) add(r.owner_subject);
+            }
+            return [...people];
+        },
+
+        /**
          * New thread { title, body, members_only? } → { thread, post }. members_only: true gates it to
          * the author's own VIP members; { owner } names the creator (moderators, or the author themselves).
          */
