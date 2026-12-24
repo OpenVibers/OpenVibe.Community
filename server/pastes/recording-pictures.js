@@ -100,6 +100,19 @@ async function apply(db, change) {
     });
 }
 
+/**
+ * Whether a new AI paste with this origin and metadata (a JSON string) belongs to a recording known not to be public
+ * (link-only, people-only, private or deleted). Takes the recording's lock, so call it in the create tx: such a paste
+ * gets a secret slug, as every unlisted or private paste does, not the guessable one a service named.
+ */
+async function hidden(db, origin, metadata) {
+    const vodId = origin === 'ai' ? vodOf({ metadata }) : null;
+    if (!vodId) return false;
+    await lockRecording(db, vodId);
+    const rec = await db.prepare('SELECT audience FROM recording_audience WHERE vod_id = ?').get(vodId);
+    return !!rec && rec.audience !== 'public';
+}
+
 /** A new AI paste (picture or note) of a recording already known to be private (or gone) starts that way. Runs in the create tx. */
 async function followNew(db, row) {
     const vodId = row && row.origin === 'ai' ? vodOf(row) : null;
@@ -111,4 +124,4 @@ async function followNew(db, row) {
     return await store.getById(db, row.id) || row;
 }
 
-module.exports = { TYPES, changeOf, apply, follow, picturesOf, followNew, vodOf };
+module.exports = { TYPES, changeOf, apply, follow, picturesOf, hidden, followNew, vodOf };

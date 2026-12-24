@@ -688,8 +688,10 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (spammy && spammy.unlist) audience = 'link';
             const visibility = visibilityFor(audience);
             const row = await db.tx(async () => {
+                // A note of a recording that is not public is not public either: its slug is secret, as any unlisted one's.
+                const hiddenRecording = await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', metadata ? JSON.stringify(metadata) : null);
                 const r = await store.insertPaste(db, {
-                    slug: await slugFor(v, body, visibility, truthy(body.burn_after_read)),
+                    slug: await slugFor(v, body, hiddenRecording ? 'private' : visibility, truthy(body.burn_after_read)),
                     owner_subject: v.subject || null,
                     origin: v.origin === 'ai' ? 'ai' : 'user',
                     type: 'paste',
@@ -762,8 +764,12 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 media_visibility: 'private',
             };
             let row = await db.tx(async () => {
+                // A picture of a recording that is not public gets a secret slug, not the guessable one a service named
+                // (the slug above was chosen for the caller's audience before the upload).
+                const secret = visibility !== 'public' || truthy(body.burn_after_read);
+                const hiddenRecording = !secret && await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', JSON.stringify(metadata));
                 const r = await store.insertPaste(db, {
-                    slug,
+                    slug: hiddenRecording ? await store.generateSlug(db, { secret: true }) : slug,
                     owner_subject: v.subject || null,
                     origin: v.origin === 'ai' ? 'ai' : 'user',
                     type: 'screenshot',

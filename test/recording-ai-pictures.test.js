@@ -159,6 +159,17 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         assert.strictEqual(out.changed, 0, 'safe to run twice');
     });
 
+    await check('a picture made for a recording that is link-only gets a secret slug, not the guessable one Live named', async () => {
+        await send(visibility(49, 'unlisted', 40));
+        const slug = await shot(49, { slug: 'brave-otter-4901' });
+        assert.notStrictEqual(slug, 'brave-otter-4901');
+        assert.match(slug, /-[0-9A-Za-z]{16}$/, slug);
+        assert.strictEqual(await state(slug), 'unlisted/link');
+        assert.strictEqual(await seen('brave-otter-4901'), 404, 'the guessable slug opens nothing');
+        // A public recording's picture keeps the slug Live named.
+        assert.strictEqual(await shot(48, { slug: 'brave-otter-4801' }), 'brave-otter-4801');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -108,6 +108,17 @@ const SECRET = `whsec_${'ef'.repeat(32)}`;
         assert.deepStrictEqual(await stranger(other), [404, 404, false]);
     });
 
+    await check('a note made for a recording that is link-only gets a secret slug, not the guessable one Live named', async () => {
+        await send(visibility(69, 'unlisted', 40));
+        const slug = (await note(69, { slug: 'quiet-heron-6901' })).slug;
+        assert.notStrictEqual(slug, 'quiet-heron-6901');
+        assert.match(slug, /-[0-9A-Za-z]{16}$/, slug);
+        assert.strictEqual(await state(slug), 'unlisted/link');
+        assert.strictEqual((await t.get('/api/pastes/quiet-heron-6901')).status, 404, 'the guessable slug opens nothing');
+        // A public recording's note keeps the slug Live named.
+        assert.strictEqual((await note(68, { slug: 'quiet-heron-6801' })).slug, 'quiet-heron-6801');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
