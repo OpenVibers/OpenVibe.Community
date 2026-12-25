@@ -4,7 +4,8 @@
  * community.index_document.upserted|deleted): one document per public forum thread (a public, open
  * space and an open thread) and per public paste, published through Community's outbox (../events.js)
  * in a transaction with the push record, and a tombstone once it is deleted, made private, unlisted or
- * members-only, or burns after reading. Search takes them through its '*.index_document.*' subscription.
+ * members-only, or burns after reading (an Around OpenVibe thread also once its feed item stops being
+ * public). Search takes them through its '*.index_document.*' subscription.
  *
  *   scan()     every minute: every thread (a space's visibility has no timestamp, and there are few),
  *              and the pastes changed or deleted since the previous scan
@@ -17,6 +18,7 @@
 const crypto = require('crypto');
 const config = require('../config');
 const events = require('../events');
+const { aroundThreadPublic } = require('../comments/forum-links');
 
 const SCAN_MS = 60 * 1000;
 const REFRESH_MS = 60 * 60 * 1000;
@@ -55,7 +57,7 @@ function pasteTitle(p, shot) {
 const hashOf = (doc) => crypto.createHash('sha256').update(JSON.stringify(doc)).digest('hex').slice(0, 32);
 const sqlTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 
-function createSearchDocuments({ db }) {
+function createSearchDocuments({ db, fetchImpl = globalThis.fetch }) {
     const stats = { sent: 0, tombstones: 0, unchanged: 0, lastError: null, lastScanAt: null };
     let lastScan = null;
     let timers = [];
@@ -71,6 +73,8 @@ function createSearchDocuments({ db }) {
                               WHERE t.id = ?`).get(threadId);
         if (!t || t.deleted_at || t.space_visibility !== 'public' || t.space_members_only || t.members_only_owner
             || /^(live|pics):/.test(t.external_key || '')) return { deleted: true };
+        // An Around OpenVibe thread is held only while Network still lists its feed item as public.
+        if (!await aroundThreadPublic(t.space_slug, t.external_key, fetchImpl)) return { deleted: true };
         const posts = await db.prepare('SELECT body_markdown, is_opening FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY is_opening DESC, id ASC').all(t.id);
         const opening = posts.find((p) => p.is_opening);
         const facets = { space: t.space_slug, kind: t.kind || 'discussion', replies: Number(t.reply_count) || 0, score: Number(t.score) || 0 };

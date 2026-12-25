@@ -53,6 +53,46 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual(again.json().thread.forum_url, `/forum/around/item-${row.id}`, 'the comment sheet links the forum thread');
     });
 
+    await check('a story that stops being public leaves the board, the index, the feeds, the sitemap, the menu card and Search', async () => {
+        const row = await t.db.prepare("SELECT forum_thread_id AS id FROM comment_threads WHERE ref_service = 'news' AND ref_id = 'sty_1'").get();
+        const slug = `/forum/around/${(await t.db.prepare('SELECT slug FROM threads WHERE id = ?').get(row.id)).slug}`;
+        const title = 'The river is open again';
+        const events = require('../server/events');
+        events.init(t.db, { eventsUrl: 'http://127.0.0.1:9', clientSecret: 'test-secret', intervalMs: 3_600_000, fetchImpl: async () => { throw new Error('offline'); } });
+        const docs = require('../server/search/documents').createSearchDocuments({ db: t.db, fetchImpl });
+        const discovery = require('../server/discovery');
+        const surfaces = async () => {
+            discovery.resetCaches();
+            return {
+                board: (await call('/api/v1/spaces/around/threads')).text, index: (await call('/api/v1/spaces')).text, forum: (await call('/forum')).text,
+                feed: (await call('/forum/feed.xml')).text, boardFeed: (await call('/forum/around/feed.xml')).text,
+                sitemap: (await call('/sitemap.xml')).text,
+            };
+        };
+        for (const [where, text] of Object.entries(await surfaces())) assert.ok(text.includes(where === 'sitemap' ? slug : title), `listed in ${where} while public`);
+        assert.strictEqual(await docs.publishThread(row.id), 'sent', 'Search holds it while public');
+
+        shown = false;
+        const realNow = Date.now;
+        Date.now = () => realNow() + 61_000;   // Network's answer is kept a minute
+        try {
+            // The menu card is read only now: it keeps its answer five minutes on its own clock.
+            const menu = (await call('/.well-known/openvibe-menu.json')).text;
+            for (const [where, text] of Object.entries({ ...await surfaces(), menu })) {
+                assert.ok(!text.includes(title) && !text.includes(slug), `${where} no longer names it`);
+            }
+            assert.strictEqual((await call('/api/v1/spaces/around/threads')).json().total, 0, 'the board counts it no more');
+            assert.strictEqual((await call(`/api/v1/spaces/around/threads${slug.slice('/forum/around'.length)}`)).status, 404);
+            assert.strictEqual(await docs.publishThread(row.id), 'tombstone', 'Search gets a tombstone');
+            const sent = (await t.db.prepare('SELECT envelope FROM event_outbox ORDER BY id').all())
+                .map((r) => (typeof r.envelope === 'string' ? JSON.parse(r.envelope) : r.envelope)).filter((e) => e.event_type === 'community.index_document.deleted');
+            assert.deepStrictEqual(sent.map((e) => e.payload), [{ type: 'thread', id: String(row.id), revision: 2 }]);
+        } finally {
+            Date.now = realNow;
+            events._reset();
+        }
+    });
+
     await check('an item that is no longer public: its thread answers 404 (Network asked, kept a minute)', async () => {
         shown = false;
         const row = await t.db.prepare("SELECT id FROM comment_threads WHERE ref_service = 'news' AND ref_id = 'sty_2'").get();
