@@ -29,7 +29,7 @@ const { createShares, ShareError } = require('openvibe-sdk/share');
 const { serviceAuth } = require('openvibe-contracts');
 const config = require('./config');
 const events = require('./events');
-const { reviewHidden } = require('./pastes/review');
+const { reviewHidden, HELD_REQUEST } = require('./pastes/review');
 
 const SERVICE = 'community';
 const KIND = 'paste';
@@ -139,7 +139,7 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
             }
         }
         // A change made in the share sheet is a change by hand: a recording never makes the paste more public than this.
-        await tx.exec('UPDATE pastes SET visibility = $1, hand_audience = $3, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL', [VISIBILITY[audience] || 'private', ref.id, audience]);
+        await tx.exec(`UPDATE pastes SET visibility = $1, hand_audience = $3, ${HELD_REQUEST('$1', '$3')}, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL`, [VISIBILITY[audience] || 'private', ref.id, audience]);
         // Its board thread comes back only for a live public paste (not one deleted, in its Undo window or after) and
         // never when its author or a moderator deleted the thread; Undo decides again from this share row (pastes/store.js).
         await tx.exec(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
@@ -222,6 +222,12 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
      */
     async function canViewPaste(viewer, p) {
         if (!p) return false;
+        // A picture the review hid, quarantined or has not finished is its owner's (and staff's) alone, whatever the share
+        // row says: a share row the review failed to close (a database error on that path) must not keep it public.
+        if (reviewHidden(p)) {
+            const v = viewer || {};
+            if (!(v.staff || (v.subject && p.owner_subject && v.subject === p.owner_subject))) return false;
+        }
         if (await canView(viewer, p.slug)) return true;
         if (await shareOf(p.slug)) return false;
         const v = viewer || {};

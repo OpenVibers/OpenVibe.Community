@@ -67,7 +67,7 @@ const fail = (status, error, extra) => { throw new PasteError(status, { error, .
 
 const truthy = (v) => v === true || v === 1 || v === '1' || v === 'true' || v === 'on';
 // A pending or hidden review keeps a paste out of public/unlisted visibility, whatever the owner asks later.
-const { reviewHidden } = require('./review');
+const { reviewHidden, HELD_REQUEST } = require('./review');
 const intIn = (v, def, min, max) => Math.min(Math.max(parseInt(v, 10) || def, min), max);
 
 function parseJson(text) { try { return text ? JSON.parse(text) : null; } catch { return null; } }
@@ -895,7 +895,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             const row = await db.tx(async () => {
                 const r = await store.updatePaste(db, p.id, patch, v.subject || null);
                 // Set by hand: a recording's audience never makes this paste more public (./recording-pictures.js).
-                if (audience) await db.prepare('UPDATE pastes SET hand_audience = ? WHERE id = ?').run(audience, p.id);
+                if (audience) await db.prepare(`UPDATE pastes SET hand_audience = ?, ${HELD_REQUEST('?', '?')} WHERE id = ?`).run(audience, patch.visibility, audience, p.id);
                 // The share row is the authority; its onAudienceChange keeps pastes.visibility in step
                 // (people maps to private) and drops the paste from Search.
                 if (audience && shares) await shareCall(() => shares.setAudience(v, p.slug, audience));
@@ -1126,7 +1126,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                         // Staff moderation sets the same audience the old column names, so canView agrees.
                         if (shares) await db.prepare(`UPDATE shares SET audience = ? WHERE service = 'community' AND kind = 'paste' AND resource_id = ?`)
                             .run(audienceOf(v, action), String(slug));
-                        await db.prepare('UPDATE pastes SET hand_audience = ? WHERE id = ?').run(audienceOf(v, action), p.id);
+                        await db.prepare(`UPDATE pastes SET hand_audience = ?, ${HELD_REQUEST('?', '?')} WHERE id = ?`).run(audienceOf(v, action), action, audienceOf(v, action), p.id);
                     }
                     if (action !== 'public') await tell((pl) => pl.pasteGone(p.slug));
                     pingIndexNow(action === 'public' ? { ...p, visibility: 'public' } : p);

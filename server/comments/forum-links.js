@@ -153,4 +153,12 @@ async function hidePasteThread(db, slug, visible) {
         .run(visible ? 1 : 0, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread };
+/** The Pastes board thread follows the paste as it is when this runs: shown only while it is live and public. */
+async function followPaste(db, slug) {
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
+            WHEN EXISTS (SELECT 1 FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}) THEN NULL ELSE ov_now() END
+        WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
+        .run(slug, `community:paste:${slug}`);
+}
+
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };
