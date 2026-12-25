@@ -70,6 +70,11 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         await db.prepare("UPDATE share_access_requests SET state = 'dismissed' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
     }
 
+    /** A paste the review closed is not public, so its board thread is hidden (a retry that clears it decides again). */
+    async function hideThread(db, paste) {
+        await require('../comments/forum-links').hidePasteThread(db, paste.slug, false);
+    }
+
     /** Write one category. Exported so a test or an operator route can apply the same three labels. */
     async function applyCategory(db, paste, category, reportId = null) {
         if (!['fine', 'sex_acts', 'minor_sexual'].includes(category)) throw new Error(`unknown review category: ${category}`);
@@ -85,6 +90,8 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         // The share row closes after the paste is marked: a share-sheet change in between then either sees the mark
         // (and is refused) or lands first and is closed here.
         if (category !== 'fine') await closeShares(db, paste);
+        // Its Pastes board thread goes too, after the mark for the same reason: a private paste's comments are not public.
+        if (category !== 'fine') await hideThread(db, paste);
         return await db.prepare('SELECT * FROM pastes WHERE id = ?').get(paste.id);
     }
 
@@ -99,6 +106,8 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         } catch (err) {
             await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_status = 'pending' WHERE id = ?").run(paste.id);
             await closeShares(db, paste).catch(() => {});
+            // Not swallowed: a thread left on the board would publish what was said under a private paste.
+            await hideThread(db, paste);
             log.warn(`[Pastes] ${paste.slug}: review failed, the paste stays private and pending (${String((err && err.message) || err).slice(0, 200)})`);
             return await db.prepare('SELECT * FROM pastes WHERE id = ?').get(paste.id);
         }

@@ -22,9 +22,20 @@ function createReviewRetry({ db, review, intervalMs = Number(process.env.COMMUNI
         const nsfw = Number(row.review_requested_nsfw) || 0;
         const audience = row.review_requested_audience
             || (visibility === 'public' ? 'public' : visibility === 'unlisted' ? 'link' : 'private');
-        await db.prepare('UPDATE pastes SET visibility = ?, is_nsfw = ? WHERE id = ?').run(visibility, nsfw, row.id);
+        // Only a paste still cleared: a new review (a replaced picture) that made it pending or hidden meanwhile keeps it closed.
+        const n = (await db.prepare("UPDATE pastes SET visibility = ?, is_nsfw = ? WHERE id = ? AND review_status = 'clear' AND review_category = 'fine'")
+            .run(visibility, nsfw, row.id)).changes;
+        if (!n) return false;
+        let shared = true;
         await db.prepare("UPDATE shares SET audience = ?, revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?")
-            .run(audience, row.slug).catch(() => {});
+            .run(audience, row.slug).catch(() => { shared = false; });
+        // The review hid its Pastes board thread. It comes back only if the paste is now live and public, as read in the same
+        // statement (one deleted or made private while Vision answered stays hidden), and never when the share row could
+        // not follow.
+        const links = require('../comments/forum-links');
+        if (shared) await links.followPaste(db, row.slug);
+        else await links.hidePasteThread(db, row.slug, false);
+        return true;
     }
 
     async function runOnce({ limit = 20 } = {}) {

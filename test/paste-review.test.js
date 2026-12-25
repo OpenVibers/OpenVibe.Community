@@ -7,6 +7,8 @@
 const assert = require('assert');
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { boot, check, done } = require('./helpers/app');
 const { createPasteReview } = require('../server/pastes/review');
 const { createReviewRetry } = require('../server/pastes/review-retry');
@@ -25,11 +27,12 @@ const PNG = (() => {
 
 (async () => {
     // ── Vision stand-in: a token, then one category for the next review ──
-    const state = { category: 'fine', fail: false, requests: [] };
+    const state = { category: 'fine', fail: false, requests: [], onReview: null };
     const vision = http.createServer((req, res) => {
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
-        req.on('end', () => {
+        req.on('end', async () => {
+            if (req.url === '/api/v1/review' && state.onReview) { const hook = state.onReview; state.onReview = null; await hook(); }
             const send = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
             if (req.url === '/oauth/token') return send(200, { access_token: 'svc-vision', token_type: 'Bearer', expires_in: 300 });
             if (req.url === '/api/v1/review') {
@@ -53,7 +56,7 @@ const PNG = (() => {
     });
     const media = { async upload({ mime }) { return { url: `https://openvibe.media/o/med_${crypto.randomBytes(10).toString('hex')}`, media_ref: 'med_x', size: PNG.length, mime }; } };
 
-    const t = await boot({ pasteLimits: { cooldownSeconds: 0 }, appOpts: { media, review } });
+    const t = await boot({ pasteLimits: { cooldownSeconds: 0 }, appOpts: { media, review, commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } } } });
     const net = t.network;
     const alex = net.addUser({ network_user_id: 7, username: 'alex', display_name: 'Alex' });
     const sam = net.addUser({ network_user_id: 9, username: 'sam', display_name: 'Sam' });
@@ -207,6 +210,125 @@ const PNG = (() => {
             assert.ok(last.object_id);
             assert.match(last.image_url, /^https:\/\/openvibe\.media\/o\/med_/);
             assert.ok(!JSON.stringify(last).includes('89504e47'), 'no image bytes in the review request');
+        });
+
+        // 12-24: a picture the review makes private takes its Pastes board thread with it, and a retry that clears it
+        // brings the thread back only when the paste is public again.
+        const quiet = { log() {}, warn() {}, error() {} };
+        const anonStatus = async (url) => (await t.get(url)).status;
+        const onBoard = async (item) => (await t.get('/api/v1/spaces/pastes/threads')).json().threads.some((x) => x.slug === item);
+        const discussed = async (title, requested = 'public') => {
+            state.fail = false; state.category = 'fine';
+            const r = await upload(alexJwt, { title, visibility: 'public' });
+            assert.strictEqual(r.status, 201, r.text);
+            const slug = r.json().paste.slug;
+            const resolved = await t.get('/api/v1/comments/threads/resolve', { method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ ref: { service: 'community', type: 'paste', id: slug } }), cookies: [`ov_token=${alexJwt}`] });
+            const access = resolved.json().thread.id;
+            const said = await t.get(`/api/v1/comments/threads/${access}/comments`, { method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ message: `Said under ${title}` }), cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(said.status, 201, said.text);
+            const row = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(access);
+            const api = `/api/v1/spaces/pastes/threads/item-${row.id}`;
+            assert.strictEqual(await anonStatus(api), 200, `${title}: a public picture's thread is on the board`);
+            assert.ok(await onBoard(`item-${row.id}`), `${title}: and in the board list`);
+            if (requested !== 'public') {
+                await t.db.prepare('UPDATE pastes SET review_requested_visibility = ?, review_requested_audience = ? WHERE slug = ?')
+                    .run(requested, requested === 'unlisted' ? 'link' : requested, slug);
+            }
+            const paste = await t.db.prepare('SELECT * FROM pastes WHERE slug = ?').get(slug);
+            return { slug, api, paste, item: `item-${row.id}`, page: `/forum/pastes/item-${row.id}` };
+        };
+
+        for (const category of ['sex_acts', 'minor_sexual']) {
+            await check(`${category}: a review that hides a public picture hides its board thread too`, async () => {
+                const { api, paste, item, page } = await discussed(`Later ${category}`);
+                state.category = category;
+                const row = await review.reviewPaste(t.db, paste, paste.screenshot_url);
+                assert.strictEqual(row.visibility, 'private');
+                assert.strictEqual(await anonStatus(api), 404, 'the thread is off the board API');
+                assert.strictEqual(await anonStatus(page), 404, 'and off the board page');
+                assert.ok(!(await onBoard(item)), 'and out of the board list');
+                assert.ok(!(await t.get('/api/v1/spaces/pastes/threads')).text.includes(`Said under Later ${category}`), 'no comment text');
+            });
+        }
+
+        let downCase;
+        await check('Vision down on a re-review: the picture goes private and pending and its board thread is hidden', async () => {
+            downCase = await discussed('Later unreviewed');
+            state.fail = true;
+            const row = await review.reviewPaste(t.db, downCase.paste, downCase.paste.screenshot_url);
+            assert.deepStrictEqual([row.visibility, row.review_status], ['private', 'pending']);
+            assert.strictEqual(await anonStatus(downCase.api), 404);
+            assert.ok(!(await onBoard(downCase.item)), 'out of the board list');
+        });
+
+        await check('a retry that clears a picture its owner wanted public brings its board thread back', async () => {
+            state.fail = false; state.category = 'fine';
+            const out = await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            assert.strictEqual(out.cleared, 1);
+            assert.strictEqual((await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(downCase.slug)).visibility, 'public');
+            assert.strictEqual(await anonStatus(downCase.api), 200, 'the thread is back');
+        });
+
+        await check('a retry that clears a picture its owner wanted link-only or private keeps its board thread hidden', async () => {
+            const cases = [await discussed('Wanted link-only', 'unlisted'), await discussed('Wanted private', 'private')];
+            state.fail = true;
+            for (const c of cases) await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            state.fail = false; state.category = 'fine';
+            const out = await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            assert.strictEqual(out.cleared, 2);
+            for (const c of cases) {
+                const row = await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(c.slug);
+                assert.notStrictEqual(row.visibility, 'public');
+                assert.strictEqual(await anonStatus(c.api), 404, `${c.slug}: the thread stays hidden`);
+            }
+        });
+
+        await check('a picture deleted while Vision answers stays off the board; Undo then brings back the public thread', async () => {
+            const c = await discussed('Deleted while reviewed');
+            state.fail = true;
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            state.fail = false; state.category = 'fine';
+            let undo = null;
+            state.onReview = async () => {
+                const gone = await t.get(`/api/pastes/${c.slug}`, { method: 'DELETE', cookies: [`ov_token=${alexJwt}`] });
+                assert.strictEqual(gone.status, 200, gone.text);
+                undo = gone.json().undo.restore;
+            };
+            await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            assert.ok(undo, 'the delete ran while Vision was answering');
+            assert.strictEqual(await anonStatus(c.api), 404, 'a deleted paste\'s thread is not shown by the retry');
+            const back = await t.get(undo, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(back.status, 200, back.text);
+            assert.strictEqual(await anonStatus(c.api), 200, 'Undo restores the public paste and its thread');
+        });
+
+        await check('a re-review that hides the picture while a clearing retry finishes keeps it and its thread closed', async () => {
+            const c = await discussed('Hidden mid-retry');
+            state.fail = true;
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            state.fail = false; state.category = 'fine';
+            const retry = createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet });
+            const cleared = await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            await review.applyCategory(t.db, c.paste, 'sex_acts');   // a replaced picture's review lands first
+            assert.strictEqual(await retry.restore(cleared), false);
+            const row = await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(c.slug);
+            assert.strictEqual(row.visibility, 'private');
+            assert.strictEqual(await anonStatus(c.api), 404);
+        });
+
+        await check('migration 0051 hides the board threads the review left on the board before this change', async () => {
+            const c = await discussed('Born before');
+            state.category = 'sex_acts';
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            // As the previous release left it: the paste hidden by the review, its thread still shown.
+            await t.db.prepare("UPDATE threads SET deleted_at = NULL WHERE external_key = ?").run(`community:paste:${c.slug}`);
+            const keep = await discussed('Born before, fine');
+            assert.strictEqual(await anonStatus(c.api), 200);
+            await t.db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0051_review_hidden_paste_threads.sql'), 'utf8'));
+            assert.strictEqual(await anonStatus(c.api), 404, 'the hidden picture\'s thread is hidden');
+            assert.strictEqual(await anonStatus(keep.api), 200, 'a fine public picture keeps its thread');
         });
     } finally {
         await t.close();
