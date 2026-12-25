@@ -18,7 +18,6 @@ const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = r
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
 const { pasteIndexable } = require('../pastes/indexable');
-const OVTerms = require('openvibe-shared/ov-terms');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -600,11 +599,15 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         // away. Copy, Raw and Download still give the source. The term linker runs over the rendered document (plan
         // link graph, piece 5): headings, code, quotes, existing links and captions stay untouched.
         let docHtml = isDoc ? renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true }) : '';
-        const optOut = p.autolink === false || !!(meta && meta.autolink === false);
-        if (isDoc && !optOut && pasteIndexable(p, share) && terms && terms.matcher) {
-            const linked = OVTerms.linkHtml(docHtml, { matcher: terms.matcher, self: terms.self || null, density: 60 });
+        if (isDoc && terms && terms.linker) {
+            const linked = terms.linker.link(docHtml, {
+                // Its own subject is the page at either address (the canonical one and the short slug).
+                self: [...new Set([pageSlug, p.slug])].filter(Boolean).map((s) => `${terms.base}/p/${encodeURIComponent(s)}`),
+                public: pasteIndexable(p, share),
+                optOut: p.autolink === false || !!(meta && meta.autolink === false),
+            });
             docHtml = linked.html;
-            pasteMentions = linked.mentions || [];
+            pasteMentions = linked.mentions;
         }
         bodyBlock = isDoc ? `<div class="md paste-doc">${docHtml}</div>
   <details class="paste-source">
@@ -734,7 +737,7 @@ window.addEventListener('DOMContentLoaded', function () {
         jsonLd: lockedMeta ? [] : [
             (() => {
                 const pasteLd = ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE });
-                if (pasteMentions.length) pasteLd.mentions = OVTerms.jsonLd(pasteMentions);
+                if (pasteMentions.length) pasteLd.mentions = terms.linker.jsonLd(pasteMentions);
                 return pasteLd;
             })(),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Pastes', url: '/pastes' }, { name: title, url: `/p/${pageSlug}` }]),

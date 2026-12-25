@@ -296,22 +296,20 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         const threadViews = await decorateViews([out.thread], threadRef, req);
         const postViews = await decorateViews(out.posts || [], postRef, req);
         if (threadViews.hasReal || postViews.hasReal) res.set('Cache-Control', 'private, no-store');
-        // Terms (plan-link-graph-1218, piece 5): link only an indexable public thread page, after all access checks
-        // and before a registry fetch (an ineligible or noindex render pays no wait and adds no JSON-LD mentions). All
+        // Terms (plan-link-graph-1218, piece 5, Shared's ov-terms-linker): only an indexable public thread page links,
+        // after all access checks; the linker returns any other page as written and never waits on the registry. All
         // posts share one 60-word budget so three short adjacent posts do not each get a link.
         let mentionsLd = [];
         const gatedThread = !!(out.space.members_only || out.thread.members_only);
         const pageIndexable = status === 200 && !error && out.space.visibility === 'public' && !gatedThread;
         const threadOptOut = out.thread.autolink === false || out.space.autolink === false;
-        const matcher = pageIndexable && !threadOptOut && terms && typeof terms.matcher === 'function'
-            ? await terms.matcher().catch(() => null) : null;
-        if (matcher && Array.isArray(out.posts) && out.posts.length) {
+        if (terms && Array.isArray(out.posts) && out.posts.length) {
             const basePath = `/forum/${out.space.slug}/${out.thread.slug}`;
             const self = `${String(config.baseUrl).replace(/\/+$/, '')}${basePath}`;
             const marker = (i) => `<i data-ov-post-sep="${i}"></i>`;
             const linkablePost = (p) => p && !p.deleted && p.autolink !== false && typeof p.body_html === 'string' && p.body_html;
             const combined = out.posts.map((p, i) => `${linkablePost(p) ? p.body_html : ''}${marker(i)}`).join('');
-            const linked = terms.linkHtml(combined, { matcher, self, density: 60 });
+            const linked = terms.link(combined, { self, public: pageIndexable, optOut: threadOptOut });
             const pieces = new Map();
             const re = /<i data-ov-post-sep="(\d+)"><\/i>/g;
             let cursor = 0, m;
@@ -326,7 +324,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
                     return next !== p.body_html ? { ...p, body_html: next } : p;
                 });
             }
-            if ((linked.mentions || []).length) mentionsLd = terms.jsonLd(linked.mentions);
+            if (linked.mentions.length) mentionsLd = terms.jsonLd(linked.mentions);
         }
         const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
         // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.

@@ -40,7 +40,7 @@ const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
-const { createTermsLinker } = require('./terms-linker');
+const { createLinker: createTermsLinker } = require('openvibe-shared/ov-terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
@@ -188,10 +188,14 @@ async function createApp(opts = {}) {
     app.locals.feedProxy = feedProxy;
     // View numbers from OpenVibe.Media (views plan step 5, Task 21): public counts cached 60 s; the creator's own items get real counts only for their subject.
     const mediaViews = opts.mediaViews || createMediaViews({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
-    // The term registry's one compiled matcher (plan-link-graph-1218, piece 5): paste documents and forum posts link
-    // their first safe mention of a known term and carry the mentions as DefinedTerm JSON-LD. A missing registry leaves
-    // the text plain and never breaks a page; opts.terms injects a linker in tests.
-    const terms = opts.terms || createTermsLinker({ config, fetchImpl: opts.fetchImpl || globalThis.fetch, log: opts.termsLog || null });
+    // Registry term links (plan-link-graph-1218, piece 5) through Shared's one server-side linker: it reads Network's
+    // /api/v1/terms in the background, keeps the last good matcher and never blocks a render. Community only says which
+    // pages are public prose, their own subject and their opt-out. Off in a restore drill; opts.terms injects one in tests.
+    const terms = opts.terms || createTermsLinker({
+        url: config.networkInternalUrl || config.networkUrl, site: 'community',
+        fetch: opts.fetchImpl || globalThis.fetch, log: opts.termsLog || console, drill: !!(config.analytics && config.analytics.drill),
+    });
+    app.locals.terms = terms;
     // The old write hooks the forum, pastes and status call after a change. They are no-ops now: the one
     // feed reads Community's public activity directly (server/activity/service.js), so there is nothing
     // to record a second time. Kept while their callers are still named pulse.* (they are removed with
@@ -791,18 +795,7 @@ async function createApp(opts = {}) {
             } while (cursor);
         }
         const canonicalSlug = paste.canonical_slug || paste.slug;
-        // Terms link only into indexable public Markdown paste documents (and never an author opt-out); an ineligible
-        // render neither waits for a registry refresh nor adds mentions JSON-LD.
-        let pasteMeta = paste.metadata;
-        if (typeof pasteMeta === 'string') { try { pasteMeta = JSON.parse(pasteMeta); } catch { pasteMeta = null; } }
-        const pasteOptOut = paste.autolink === false || !!(pasteMeta && pasteMeta.autolink === false);
-        let isDoc = false;
-        if (!paste.locked && paste.type !== 'screenshot' && typeof paste.content === 'string') {
-            try { isDoc = require('./render/highlight').highlight(paste.content, paste.language).language === 'markdown'; } catch { isDoc = false; }
-        }
-        const termsEligible = isDoc && !pasteOptOut && require('./pastes/indexable').pasteIndexable(paste, share);
-        const matcher = termsEligible && terms && typeof terms.matcher === 'function' ? await terms.matcher().catch(() => null) : null;
-        const termLink = matcher ? { matcher, self: `${String(config.baseUrl).replace(/\/+$/, '')}/p/${encodeURIComponent(canonicalSlug)}` } : null;
+        const termLink = { linker: terms, base: String(config.baseUrl).replace(/\/+$/, '') };
         return {
             status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
             body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink,
