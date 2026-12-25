@@ -934,6 +934,8 @@ async function createApp(opts = {}) {
             if (isPreview(ctxOf(req)) && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
             const read = await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug, { ticket });
             const row = await db.prepare('SELECT media_ref, screenshot_url, visibility, burn_after_read, locked FROM pastes WHERE (slug = ? OR public_id = ?) AND deleted_at IS NULL').get(req.params.slug, require('./pastes/url').publicIdOfRef(req.params.slug) || '');
+            // Its reader's other load took the picture after this one was checked: it was read, not missing.
+            if (!row && read.take) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             if (!row) return notFound(res);
             // A public paste's screenshot never changes under this URL, so it is cached like any other
             // content-addressed asset: the home page shows six of them and each is several hundred KB,
