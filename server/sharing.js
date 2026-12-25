@@ -136,7 +136,11 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
         }
         // A change made in the share sheet is a change by hand: a recording never makes the paste more public than this.
         await tx.exec('UPDATE pastes SET visibility = $1, hand_audience = $3, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL', [VISIBILITY[audience] || 'private', ref.id, audience]);
-        await tx.exec(`UPDATE threads SET deleted_at = CASE WHEN $1 = 'public' THEN NULL ELSE ov_now() END
+        // Its board thread comes back only for a live public paste (not one deleted, in its Undo window or after) and
+        // never when its author or a moderator deleted the thread; Undo decides again from this share row (pastes/store.js).
+        await tx.exec(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
+                WHEN $1 = 'public' AND EXISTS (SELECT 1 FROM pastes WHERE slug = $2 AND deleted_at IS NULL AND burn_after_read = 0) THEN NULL
+                ELSE ov_now() END
             WHERE external_key = 'community:paste:' || $2 AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`, [audience, ref.id]);
         tx.afterCommit(() => refreshSearch(ref.id));
     }
