@@ -79,6 +79,24 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         assert.deepStrictEqual(got.map((r) => r.status).sort(), [200, 410]);
     });
 
+    await check('the slower of two loads finds the picture taken after its own check: "already read", not "not found"', async () => {
+        const at = await burnShot();
+        const src = picOf((await send(at, { who: sam })).text);
+        const pastes = t.app.locals.pastes, real = pastes.screenshotUrl;
+        let first;
+        pastes.screenshotUrl = async (...a) => {
+            const read = await real.apply(pastes, a);
+            pastes.screenshotUrl = real;
+            first = await send(src, { who: sam });
+            return read;
+        };
+        let slower;
+        try { slower = await send(src, { who: sam }); } finally { pastes.screenshotUrl = real; }
+        assert.strictEqual(first.status, 200);
+        assert.strictEqual(slower.status, 410, slower.text.slice(0, 120));
+        assert.ok(!slower.buf.equals(PNG));
+    });
+
     await check('Media down when the picture loads: the read is not spent, and the next try gets it', async () => {
         const at = await burnShot();
         const src = picOf((await send(at, { who: sam })).text);
