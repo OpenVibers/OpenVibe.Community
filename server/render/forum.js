@@ -278,11 +278,21 @@ function crosspostBlock(c, base) {
     return from || to || form ? `<div class="crosspost">${from}${to}${form}</div>` : '';
 }
 
-/** A post's images. */
+/**
+ * A post's images. A description AI wrote (alt_source 'ai', the composer's auto caption) is said to be AI's, in the
+ * alt text a screen reader reads and in a line under the pictures, so a wrong guess is not taken for the poster's
+ * own words (plan 115).
+ */
 function postImages(p) {
-    return `${(p.attachments || []).length ? `<div class="post-images">${p.attachments.map((a) => /^image\//.test(a.mime || '')
-        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.alt || a.filename || 'Image')}" loading="lazy" decoding="async"></a>`
-        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>` : ''}`;
+    const list = p.attachments || [];
+    if (!list.length) return '';
+    const byAi = (a) => a.alt_source === 'ai' && !!a.alt;
+    const alt = (a) => (byAi(a) ? `AI description: ${a.alt}` : a.alt || a.filename || 'Image');
+    const ai = list.filter((a) => /^image\//.test(a.mime || '') && byAi(a)).length;
+    const note = ai ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${ai === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>` : '';
+    return `<div class="post-images">${list.map((a) => /^image\//.test(a.mime || '')
+        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(alt(a))}" loading="lazy" decoding="async"></a>`
+        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>${note}`;
 }
 /**
  * A post's ratings (Facepunch-style): the ratings given, as buttons that take yours back or switch to them,
@@ -337,7 +347,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, mentionsLd = [] }) {
+function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -385,6 +395,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         description,
         canonicalPath: `${base}${page > 1 ? `?page=${page}` : ''}`,
         ...(openView ? { openView } : {}),
+        train,   // false: someone whose words are on this page said no to AI training (server/identity/ai-training.js)
         robots: indexable ? 'index,follow' : 'noindex,nofollow',
         ogType: 'article',
         published: thread.created_at || undefined,

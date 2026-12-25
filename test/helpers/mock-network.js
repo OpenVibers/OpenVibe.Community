@@ -26,6 +26,9 @@ function start({ clientSecret = 'shh' } = {}) {
     const issued = [];      // every client-credentials access token handed out (security-secrets.test.js looks for them)
     const follows = new Map(); // follower subject → [{ target_type, target_id }]
     let issuer = 'http://network.test';
+    // "Use my public posts for AI training": subject → { use, revision } (unset: on at revision 0, as Network keeps it);
+    // down: the check answers 503. checks: the subjects of every check asked.
+    const aiTraining = { people: new Map(), down: false, checks: [] };
 
     // Network accounts: { network_user_id, subject_id, username, display_name, avatar_url }, plus
     // legacy ids other services registered: legacy[system][id] = subject_id.
@@ -123,6 +126,21 @@ function start({ clientSecret = 'shh' } = {}) {
                 }
                 return json(200, { results });
             }
+            if (req.url === '/internal/ai-training/check' && req.method === 'POST') {
+                const auth = String(req.headers.authorization || '');
+                const v = serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: publicPem, issuer, audience: 'openvibe.network' });
+                if (!v.ok) return json(401, { code: v.code, error: v.reason });
+                if (!(v.claims.cap || []).includes('network.ai_training.read')) return json(403, { code: 'capability.denied', error: 'not granted' });
+                let body = {}; try { body = JSON.parse(raw); } catch { /* */ }
+                aiTraining.checks.push(body.subjects || []);
+                if (aiTraining.down) return json(503, { code: 'ai_training.unavailable' });
+                const subjects = {};
+                for (const s of body.subjects || []) {
+                    const a = aiTraining.people.get(s) || { use: true, revision: 0 };
+                    subjects[s] = { use_for_training: a.use, revision: a.revision };
+                }
+                return json(200, { subjects, checked_at: new Date().toISOString() });
+            }
             if (req.url === '/internal/notifications/push' && req.method === 'POST') {
                 const auth = String(req.headers.authorization || '');
                 const v = serviceAuth.verifyServiceToken(auth.slice(7), { publicKey: publicPem, issuer, audience: 'openvibe.network' });
@@ -161,7 +179,7 @@ function start({ clientSecret = 'shh' } = {}) {
         const url = `http://127.0.0.1:${server.address().port}`;
         issuer = url;
         resolve({
-            url, grants, issued, resolveCalls, pushes, keyCalls, directory, addUser, sign, signService, publicPem,
+            url, grants, issued, resolveCalls, pushes, keyCalls, directory, addUser, sign, signService, publicPem, aiTraining,
             addFollow: (follower, targetType, targetId) => {
                 const list = follows.get(follower) || [];
                 if (!list.some((f) => f.target_type === targetType && f.target_id === targetId)) list.push({ target_type: targetType, target_id: targetId });

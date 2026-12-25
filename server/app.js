@@ -13,7 +13,7 @@
  *   GET /p/:slug/raw    raw text       /api/v1/pulse/*         Pulse (pulse/api.js)
  *   GET /p/:slug/screenshot → image    /api/v1/relay/*         Discord relay admin (relay/api.js)
  *   GET /p/:slug/download              GET /api/health, /api/ready, /release.json, /metrics (loopback)
- *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /forum/feed.xml
+ *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /feed.json, /forum/feed.xml
  *   GET /my             signed-in user's pastes                /auth/login|callback|logout|me|refresh
  *   GET /forum …        spaces, threads, posts (forum/routes.js)    POST /release-metrics (open tabs' update reports)
  *   GET /s …            301/308 to /forum (old forum links)
@@ -73,11 +73,16 @@ const { pulsePage } = require('./render/pulse');
 const { feedPage } = require('./render/feed');
 const { extensionFor } = require('./render/highlight');
 const { createIndexNow } = require('openvibe-shared/indexnow');
+const analytics = require('openvibe-sdk/analytics');
 const { createPasteService } = require('./pastes/service');
 const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Every prefix a router below is mounted at, so a request is labelled /api/v1/comments/:id and not /api/v1/:mount/:id.
+const ROUTER_MOUNTS = ['/auth', '/api/pastes', '/api/v1/submissions', '/api/v1/comments', '/api/v1/activity', '/api/v1/feed',
+    '/api/v1/me/status', '/api/v1/profiles', '/internal/events', '/api/v1/spaces', '/api/v1/posts', '/api/v1/space-groups',
+    '/api/v1/relay', '/api/v1/resources/control', '/api/v1/resources'];
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A card asks the screenshot proxy for one of Media's two card widths (?w=320|640&fmt=webp). The
 // format is in the URL, never negotiated: a shared cache stores by URL and ignores Vary.
@@ -112,6 +117,16 @@ async function createApp(opts = {}) {
     const metrics = require('openvibe-shared/metrics').instrument(app, { service: 'community', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
     app.locals.metrics = metrics.registry;
+    // Request analytics (openvibe-sdk/analytics): before the routes, labelled with the prefixes the routers below are
+    // mounted at. Null (nothing mounted) when ANALYTICS_INGEST_URL is unset, in a drill, or half configured.
+    const traffic = analytics.forService({
+        service: 'Community', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        ingestUrl: config.analytics.ingestUrl, visitorKey: config.analytics.visitorKey, drill: config.analytics.drill,
+        mounts: ROUTER_MOUNTS,
+    });
+    if (traffic) app.use(traffic);
+    app.locals.traffic = traffic;
     // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
     app.use(require('./http/iso-times').isoJsonTimes);
 
@@ -317,6 +332,9 @@ async function createApp(opts = {}) {
     // Submissions (clips, art, ideas, reports for review): their own table, not tied to the forum.
     const submissions = createSubmissionService({ db, network, pulse, indexnow, config, limits: opts.submissionLimits });
     discovery.useForum(forum);
+    // "Use my public posts for AI training" (server/identity/ai-training.js): null while COMMUNITY_AI_TRAINING is off.
+    const aiTraining = opts.aiTraining !== undefined ? opts.aiTraining : require('./identity/ai-training').createCommunityAiTraining({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    discovery.useAiTraining(aiTraining);
     Object.assign(app.locals, { db, network, pulse, relay, relayInbound, vip, forum, comments, submissions, indexnow, sharing });
     if (opts.startRelay !== false) relay.start();
 
@@ -389,7 +407,7 @@ async function createApp(opts = {}) {
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
     app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
-    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
+    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
@@ -491,21 +509,31 @@ async function createApp(opts = {}) {
         try { rows = await discovery.sitemapRows(); } catch { return res.status(503).end(); }
         res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.sitemapXml(rows));
     });
-    // The newest public pastes as RSS and Atom through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
+    // The newest public pastes as RSS, Atom and JSON Feed through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
     const sendPasteFeed = async (req, res, format) => {
-        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : '/feed.atom'}`;
-        const items = await discovery.pasteFeedItems();
+        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : format === 'atom' ? '/feed.atom' : '/feed.json'}`;
+        const listed = await discovery.pasteFeedItems();
+        // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable row-id
+        // urn as the item id (never the stored slug) while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
+        const items = format === 'json'
+            ? listed.map(({ content, jsonText, stableId, ...it }) => ({
+                ...it,
+                ...(jsonText !== undefined ? { description: jsonText } : {}),
+                ...(stableId ? { guid: stableId } : {}),
+            }))
+            : listed;
         const updated = items.reduce((max, it) => { const d = it.updated || it.published; const t = d ? Date.parse(d) : NaN; return Number.isFinite(t) && (!max || t > Date.parse(max)) ? new Date(t).toISOString() : max; }, null) || '1970-01-01T00:00:00.000Z';
         const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
             language: 'en', publisher: { name: SITE_NAME, url: `${String(config.baseUrl).replace(/\/+$/, '')}/` }, updated, selfUrl, items }, { format });
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
-        res.type(format === 'rss' ? 'application/rss+xml' : 'application/atom+xml').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        res.type(format === 'rss' ? 'application/rss+xml' : format === 'atom' ? 'application/atom+xml' : 'application/feed+json').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
         const inm = req.headers && req.headers['if-none-match'];
         if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
         return res.send(xml);
     };
     app.get('/feed.xml', wrap((req, res) => sendPasteFeed(req, res, 'rss')));
     app.get('/feed.atom', wrap((req, res) => sendPasteFeed(req, res, 'atom')));
+    app.get('/feed.json', wrap((req, res) => sendPasteFeed(req, res, 'json')));
     // GET /<key>.txt — the IndexNow key file (only when a key is configured; it serves itself).
     if (indexnow.enabled) app.use(indexnow.keyFile);
     // /.well-known/security.txt (RFC 9116, SEO-30). Contact, Expires and Canonical are required; Canonical is
@@ -976,7 +1004,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, terms }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, aiTraining, terms }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

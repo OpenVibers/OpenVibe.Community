@@ -58,6 +58,9 @@ curl -fsS -H "Accept: text/markdown" "${u}/" | head -20
 // the feeds and /llms-full.txt.
 let _forum = null;
 function useForum(forum) { _forum = forum || null; resetCaches(); }
+// The AI training reader (server/identity/ai-training.js), when it is on: /llms-full.txt leaves out the people who said no.
+let _aiTraining = null;
+function useAiTraining(reader) { _aiTraining = reader || null; }
 
 // ── llms.txt / llms-full.txt (llmstxt.org) ───────────────────
 function llmsSections() {
@@ -92,7 +95,7 @@ function llmsSections() {
         ],
         optional: [
             { title: 'Sitemap', url: `${u}/sitemap.xml` },
-            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS and Atom (${u}/feed.atom) for newest public posts` },
+            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS, Atom (${u}/feed.atom) and JSON Feed (${u}/feed.json) for newest public posts` },
             { title: 'Latest pastes (RSS)', url: `${u}/feed.xml` },
             { title: 'Latest threads (RSS)', url: `${u}/forum/feed.xml` },
             { title: 'Full text for language models', url: `${u}/llms-full.txt` },
@@ -108,15 +111,20 @@ async function llmsFullSections() {
         { title: 'Command line', pages: [{ title: 'curl and jq recipes', url: abs('/llms.txt'), text: commandLine().replace(/^## Command line\n\n/, '') }] },
         { title: 'Content labels', pages: [{ title: 'Who wrote what', url: '/', text: CONTENT_LABELS }] },
     ];
+    const { datasetFilter } = require('./identity/ai-training');
     if (_forum) {
-        const threads = await _forum.recentPublic({ limit: 50 });
+        const recent = await _forum.recentPublic({ limit: 50 });
+        // The opening post is the thread author's words; a person who said no to AI training is left out.
+        const may = await datasetFilter(_aiTraining, recent.map((t) => t.author_subject));
+        const threads = recent.filter((t) => may(t.author_subject));
         sections.push({ title: 'Latest threads', pages: threads.map((t) => ({
             title: `${t.title} (${t.space_name})`, url: abs(threadPath(t.space_slug, t.slug)), text: markdownToText(t.opening, Infinity),
         })) });
     }
     const pastes = (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw) && !Number(p.burn_after_read) && p.type !== 'screenshot');
-    const full = await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)));
-    sections.push({ title: 'Latest pastes', pages: full.filter(Boolean).map((p) => ({
+    const found = (await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)))).filter(Boolean);
+    const mayPaste = await datasetFilter(_aiTraining, found.map((p) => p.owner_subject));
+    sections.push({ title: 'Latest pastes', pages: found.filter((p) => mayPaste(p.owner_subject)).map((p) => ({
         title: p.title || 'Untitled', url: abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`), text: String(p.content || ''),
     })) });
     // Sharing (design 2026-11-06): the four audiences, the transfer, and the curls an agent uses.
@@ -159,8 +167,16 @@ async function sitemapRows() {
 async function pasteFeedItems() {
     return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
-        const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
-        return { title: p.title || 'Untitled', link: url, guid: url, description, content: description,
+        const shot = p.type === 'screenshot';
+        const description = shot ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
+        // JSON Feed keeps the paste's original line breaks and indentation as plain text; RSS/Atom keep the collapsed
+        // description they already served. The item identity is the immutable row id: it survives legacy public-id
+        // assignment and title/content edits, while the link carries the current canonical address. Never the stored
+        // slug: it is the access key of a link-only paste, and a paste made link-only later keeps it (server/sharing.js).
+        const raw = String(p.content || '');
+        const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
+        const stableId = p.id != null && p.id !== '' ? `urn:openvibe.community:paste:${p.id}` : null;
+        return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });
 }
@@ -189,4 +205,4 @@ function postFeedItems(space, thread, posts) {
 
 function resetCaches() { _sitemap = null; _sitemapAt = 0; }
 
-module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, commandLine, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, resetCaches };
+module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, commandLine, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, useAiTraining, resetCaches };

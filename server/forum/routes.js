@@ -39,8 +39,10 @@ const { ApiError } = require('../http/v1');
 const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
+const { pageTraining } = require('../identity/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 
-function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, terms = null }) {
+function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, aiTraining = null, terms = null }) {
     const router = express.Router();
     const viewOwnerOf = (item) => (item && item.author && item.author.subject) || (item && item.author_subject) || null;
     async function decorateViews(items, refOf, req) {
@@ -65,8 +67,9 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         return html(res, pages.errorPage({ status: 410, title: 'Images moved', message: 'Images are uploaded one by one before the post is sent. Reload this page and choose them again.' }), 410);
     };
     const worthUploading = (title, body) => (title == null || String(title).trim().length >= 3) && String(body || '').trim().length > 0;
-    const html = (res, body, status = 200) => {
+    const html = (res, body, status = 200, { train } = {}) => {
         setRobotsHeader(res, body);
+        if (train === false) noTraining(res);   // after setRobotsHeader, which replaces the header
         return res.status(status).type('html').set('Cache-Control', cache.htmlHeaders({ private: true })).send(body);
     };
     const login = (res, next) => res.redirect(303, `/auth/login?next=${encodeURIComponent(next)}`);
@@ -326,8 +329,11 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             if ((linked.mentions || []).length) mentionsLd = terms.jsonLd(linked.mentions);
         }
         const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow, openView, mentionsLd };
-        html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status);
+        // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
+        // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
+        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow, openView, mentionsLd, ...signal };
+        html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }
 
     router.get('/forum/:space/:slug', withViewer, wrap(async (req, res, next) => {

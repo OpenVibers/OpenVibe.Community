@@ -20,7 +20,7 @@ const { escapeHtml } = require('./highlight');
 
 const SITE_NAME = 'OpenVibe.Community';
 const NETWORK_URL = 'https://openvibe.network';
-const DEFAULT_DESCRIPTION = 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.';
+const DEFAULT_DESCRIPTION = 'Free online pastebin and community forums: share code snippets, logs and screenshots by link, and talk in public threads. No account needed to read.';
 // The site's content-hashed share card (openvibe-shared/social), served from this site's own /shared copy.
 const DEFAULT_OG_IMAGE = `${config.baseUrl}${social.url('community')}`;
 
@@ -126,14 +126,14 @@ function renderPage(o) {
     const foot = footerInit(o);
     const feedTags = o.feeds
         ? o.feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`)
-        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', title: `${SITE_NAME} — latest pastes` }).split('\n');
+        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', title: `${SITE_NAME} — latest pastes` }).split('\n');
     const image = o.ogImage || DEFAULT_OG_IMAGE;
 
     // shell.page writes the document, the SEO head and ai-summary, the theme-loader, navbar.js/footer.js
     // with the navbar init, the noscript nav and the SSR footer; the rest of the head is this site's own.
     const html = shell.page({
         name: SITE_NAME, service: 'community', lang: 'en',
-        title: o.title || `${SITE_NAME} — the people of OpenVibe`,
+        title: o.title || 'Free Pastebin & Community Forums · OpenVibe.Community',
         titleSuffix: o.title ? ` · ${SITE_NAME}` : undefined,
         siteName: SITE_NAME, description, canonical, robots: o.robots || 'index,follow',
         type: o.ogType || 'website', image, imageAlt: o.imageAlt,
@@ -141,6 +141,8 @@ function renderPage(o) {
         // The page names its Markdown twin (openvibe-shared/agent-layer) in the head; only pages whose
         // twin is mounted set o.agentLayer (the home, /pastes and a paste).
         agentLayer: !!o.agentLayer && !!canonical,
+        // false: someone whose words are on the page said no to AI training (noai, noimageai in robots).
+        ...(Object.prototype.hasOwnProperty.call(o, 'train') ? { train: o.train } : {}),
         summary: description, url: canonical, updated: o.modified,
         navbar: nav, home: '/', navLinks: nav.links.map(({ label, href }) => ({ label, href })),
         footer: { service: 'community', variant: 'auto', path: o.canonicalPath, updates: '/updates' },   // full on the front page only (Shared 4.19)

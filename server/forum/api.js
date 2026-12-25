@@ -48,6 +48,7 @@
 const express = require('express');
 const multer = require('multer');
 const contracts = require('openvibe-contracts');
+const { ALT_SOURCES } = require('./service');
 const { run, serviceCap, serviceAnyCap, jsonBody, fail } = require('../http/v1');
 
 const POST = 'community.post.create';
@@ -140,7 +141,9 @@ function createPostsApi({ forum, pulse = null, viewers, limits, db = null, baseU
         const pictures = body.pictures == null ? [] : body.pictures;
         if (!Array.isArray(pictures) || pictures.length > 4) fail(400, 'post.invalid_pictures', 'pictures is an array of at most four { media_id, alt }');
         for (const p of pictures) {
-            if (!p || typeof p.media_id !== 'string' || (p.alt != null && typeof p.alt !== 'string')) fail(400, 'post.invalid_pictures', 'Every picture is { media_id, alt? }');
+            if (!p || typeof p.media_id !== 'string' || (p.alt != null && typeof p.alt !== 'string')) fail(400, 'post.invalid_pictures', 'Every picture is { media_id, alt?, alt_source? }');
+            // Who wrote the description: 'ai' (the composer asked AI) or 'person'. Absent means not said (plan 115).
+            if (p.alt_source != null && !ALT_SOURCES.includes(p.alt_source)) fail(400, 'post.invalid_pictures', `alt_source is one of ${ALT_SOURCES.join(', ')}`);
         }
         const fileIds = body.attachments == null ? [] : body.attachments;
         if (!Array.isArray(fileIds) || fileIds.length > 10 || fileIds.some((id) => !/^att_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) || new Set(fileIds).size !== fileIds.length) {
@@ -166,14 +169,15 @@ function createPostsApi({ forum, pulse = null, viewers, limits, db = null, baseU
             }
             files.push({ id, name: String(f.name || 'File').slice(0, 255), mime: String(f.mime || 'application/octet-stream').slice(0, 120), size: Number(f.size), url: url.href });
         }
-        // A picture-only post is named by what it shows (its alt text), so two of them are not "the same thread".
-        const firstAlt = String((pictures[0] && pictures[0].alt) || '').trim();
+        // A picture-only post is named by the person's own description, never by an AI description: an AI guess is
+        // not the poster's words and must not become the thread's name (plan 115).
+        const firstAlt = pictures[0] && pictures[0].alt_source !== 'ai' ? String(pictures[0].alt || '').trim() : '';
         const title = `Status: ${text.replace(/https?:\/\/[^\s<>]+/gi, '').trim().slice(0, 110) || firstAlt.slice(0, 110) || `Shared a picture · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`}`;
         // The post, its paste and the thread they share are written together (plan §AB.36): a post with
         // pictures also makes one paste, and the paste opens this post's thread, so the three are one thing.
         // A post without pictures makes no paste, and nothing else changes.
         const write = async () => {
-            const { thread, post } = await forum.createThread(v, 'status', { title, body: text, pictures: pictures.map((p) => ({ media_id: p.media_id, alt: String(p.alt || '') })) });
+            const { thread, post } = await forum.createThread(v, 'status', { title, body: text, pictures: pictures.map((p) => ({ media_id: p.media_id, alt: String(p.alt || ''), alt_source: p.alt_source || null })) });
             if (files.length) await forum.attachComposerFiles(v, post.id, files);
             const paste = await forum.ensurePostPaste(v, { thread, post, spaceSlug: 'status' });
             return { thread, post, paste };
@@ -188,7 +192,7 @@ function createPostsApi({ forum, pulse = null, viewers, limits, db = null, baseU
         }
         return { id: thread.id, post_id: post.id, text,
             url: `${String(baseUrl).replace(/\/$/, '')}/forum/status/${thread.slug}`,
-            pictures: (post.attachments || []).filter((a) => /^image\//.test(a.mime)).map((a) => ({ media_id: a.media_id, alt: a.alt || null, url: a.url })),
+            pictures: (post.attachments || []).filter((a) => /^image\//.test(a.mime)).map((a) => ({ media_id: a.media_id, alt: a.alt || null, alt_source: a.alt_source || null, url: a.url })),
             attachments: files,
             // The paste this post made (plan §AB.36): its address, and the thread they share.
             paste: paste ? { slug: paste.slug, url: `${String(baseUrl).replace(/\/$/, '')}${made.paste.url}`, thread_url: `${String(baseUrl).replace(/\/$/, '')}/forum/status/${thread.slug}` } : null,
