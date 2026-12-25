@@ -78,24 +78,31 @@ async function publish(envelope) {
 
 // ── Builders (read the row as it is after the change) ─────────────────────────────
 // The id alone: an event is a machine envelope, and the canonical title+id address would carry the title.
-const pasteUrl = (p) => (p.visibility === 'public' && !p.deleted_at ? `${config.baseUrl}/p/${encodeURIComponent(p.public_id || p.slug)}` : null);
+// Public means a public paste that does not burn: a link-only, private or burn paste's slug is what keeps it
+// closed, and a public event reaches every realtime listener and app.
+const pastePublic = (p) => !!p && p.visibility === 'public' && !Number(p.burn_after_read);
+const pasteUrl = (p) => (pastePublic(p) && !p.deleted_at ? `${config.baseUrl}/p/${encodeURIComponent(p.public_id || p.slug)}` : null);
 const actorOf = (sub) => { const r = subjectRef(sub); return r ? { type: r.type, id: r.id } : null; };
 
 async function pasteCreated(p) {
     return await record('community.paste.created', { type: 'paste', id: p.slug }, {
         paste_id: p.slug, type: p.type === 'screenshot' ? 'screenshot' : 'paste', origin: ['user', 'ai', 'import'].includes(p.origin) ? p.origin : 'user',
         visibility: p.visibility || 'public', owner: subjectRef(p.owner_subject), url: pasteUrl(p),
-    }, { isPublic: p.visibility === 'public', actor: actorOf(p.owner_subject) });
+    }, { isPublic: pastePublic(p), actor: actorOf(p.owner_subject) });
 }
 async function pasteUpdated(p, changed) {
     const list = [...new Set(changed)].filter((c) => ['title', 'content', 'language', 'visibility', 'is_nsfw', 'pinned'].includes(c));
     if (!list.length) return null;
     return await record('community.paste.updated', { type: 'paste', id: p.slug, revision: Number(p.revision) || 1 }, {
         paste_id: p.slug, changed: list, visibility: p.deleted_at ? 'deleted' : (p.visibility || 'public'), revision: Number(p.revision) || 1, url: pasteUrl(p),
-    }, { isPublic: p.visibility === 'public' });
+    }, { isPublic: pastePublic(p) });
 }
-async function pasteDeleted(slug) {
-    return await record('community.paste.deleted', { type: 'paste', id: slug }, { paste_id: slug }, { isPublic: true });
+/**
+ * The row as it was just before the delete. An Undo brings a paste back with the same slug and audience,
+ * so the delete of a paste that was not public stays internal like its other events.
+ */
+async function pasteDeleted(p) {
+    return await record('community.paste.deleted', { type: 'paste', id: p.slug }, { paste_id: p.slug }, { isPublic: pastePublic(p) });
 }
 // A thread or post is public only in a public space and outside a members-only thread (staff spaces count as members).
 const forumVisibility = (thread, spaceVisibility) => (thread.members_only_owner || spaceVisibility !== 'public' ? 'members' : 'public');

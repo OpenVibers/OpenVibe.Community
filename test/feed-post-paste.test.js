@@ -336,6 +336,30 @@ const postsApi = require('../server/forum/api');
         assert.strictEqual((await t.get(`/p/${pasteSlug}`)).status, 404, 'and its page is gone');
     });
 
+    await check('the paste a deleted post takes with it sends community.paste.deleted once, with the audience it had', async () => {
+        const events = require('../server/events');
+        events.init(t.db, { eventsUrl: 'http://127.0.0.1:9', clientSecret: 'test-secret', intervalMs: 3_600_000, fetchImpl: async () => { throw new Error('offline'); } });
+        try {
+            const queued = async () => (await t.db.prepare('SELECT envelope FROM event_outbox ORDER BY id').all())
+                .map((r) => (typeof r.envelope === 'string' ? JSON.parse(r.envelope) : r.envelope));
+            // The reader posts here: the poster has used up the minute's posts.
+            const four = await picture('four.png', reader.subject_id);
+            const r = await post({ text: 'Another picture to take back', pictures: [{ media_id: four, alt: 'Take this back too' }] }, readerJwt);
+            assert.strictEqual(r.status, 201, r.text);
+            const pasteSlug = r.json().paste.slug;
+            const made = (await queued()).filter((e) => e.event_type === 'community.paste.created' && e.payload.paste_id === pasteSlug);
+            assert.strictEqual(made.length, 1);
+            assert.strictEqual(made[0].visibility, 'public', 'the paste was announced in public');
+            // Twice at once: one delete, one event.
+            const gone = await Promise.all([1, 2].map(() => call(`/api/v1/posts/${r.json().post_id}`, { method: 'DELETE', token: readerJwt })));
+            assert.ok(gone.some((g) => g.status === 200), gone.map((g) => g.text).join(' | '));
+            const del = (await queued()).filter((e) => e.event_type === 'community.paste.deleted' && e.payload.paste_id === pasteSlug);
+            assert.strictEqual(del.length, 1, 'consumers that indexed the paste are told to drop it, once');
+            assert.strictEqual(del[0].visibility, 'public', 'as public as it was before the delete closed it');
+            assert.ok(require('openvibe-contracts').validate('community.paste.deleted@1', del[0].payload).valid);
+        } finally { events._reset(); }
+    });
+
     await t.close();
     done();
 })().catch((err) => { console.error(err); process.exitCode = 1; });

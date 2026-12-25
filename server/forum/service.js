@@ -551,9 +551,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             JOIN pastes p ON p.id = pp.paste_id
             WHERE o.thread_id = ? AND o.is_opening = 1 AND p.deleted_at IS NULL`).all(threadId);
         for (const row of rows) {
+            // The audience as the delete finds it (locked, so a delete or visibility change beside this one waits),
+            // read before the update below makes it private.
+            const was = await db.prepare('SELECT slug, visibility, burn_after_read FROM pastes WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(row.id);
+            if (!was) continue;
             await db.prepare("UPDATE pastes SET deleted_at = ov_now(), visibility = 'private', updated_at = ov_now() WHERE id = ?").run(row.id);
             // The share row is the authority: a closed paste is nobody's but its owner's.
             await db.prepare("UPDATE shares SET audience = 'private' WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(row.slug);
+            // Consumers that indexed it drop it: community.paste.deleted, in this transaction, internal unless it was public.
+            await require('../events').pasteDeleted(was);
         }
         return rows.length;
     }
