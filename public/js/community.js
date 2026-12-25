@@ -490,6 +490,7 @@
           fd.append('screenshot', shotFile);
           fd.append('title', common.title || 'Screenshot'); fd.append('description', el.description.value); fd.append('visibility', common.visibility);
           if (shotKeepBoth) fd.append('keep_both', '1');
+          if (common.burn_after_read) fd.append('burn_after_read', '1');
           if (common.is_nsfw) fd.append('is_nsfw', '1');
           p = uploadScreenshot(fd);
         } else {
