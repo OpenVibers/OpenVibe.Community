@@ -253,12 +253,12 @@ async function getUndoable(db, slug, now) {
     return await db.prepare(`SELECT * FROM pastes WHERE slug = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after > ?`).get(String(slug), now) || null;
 }
 
-/** Undo: the paste is back as it was, with its thread. */
+/** Undo: the paste is back as it was; its Pastes board thread comes back only if the paste is public (as updatePaste decides). */
 async function unhide(db, id) {
     return await db.tx(async () => {
         const n = (await db.prepare(`UPDATE pastes SET deleted_at = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL`).run(id)).changes;
         const back = n ? await getById(db, id) : null;
-        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, true);
+        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read);
         return back;
     });
 }
