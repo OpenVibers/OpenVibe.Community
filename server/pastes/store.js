@@ -236,15 +236,18 @@ async function listVersions(db, pasteId) {
 
 /**
  * The owner's delete (2026-11-12): hidden everywhere at once, its words and picture kept until purgeAfter so the owner
- * can undo it (./undo.js clears it after). The thread under it is hidden and community.paste.deleted goes out now.
+ * can undo it (./undo.js clears it after). The thread under it is hidden and community.paste.deleted goes out now
+ * (internal unless the paste was public: Undo brings it back with the same slug and audience).
  */
 async function hideForUndo(db, id, purgeAfter) {
     return await db.tx(async () => {
         const cur = await getById(db, id);
-        const n = (await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), purge_after = ?, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL`).run(purgeAfter, id)).changes;
-        if (n && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
-        if (n && cur) await require('../events').pasteDeleted(cur.slug);   // community.paste.deleted
-        return n;
+        // RETURNING: the audience as the delete found it (a visibility change that landed after the read above counts).
+        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), purge_after = ?, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL
+                       RETURNING slug, visibility, burn_after_read`).get(purgeAfter, id);
+        if (gone && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
+        if (gone && cur) await require('../events').pasteDeleted(gone);   // community.paste.deleted, internal unless it was public
+        return gone ? 1 : 0;
     });
 }
 
@@ -267,11 +270,12 @@ async function unhide(db, id) {
 async function softDelete(db, id) {
     return await db.tx(async () => {
         const cur = await getById(db, id);
-        const n = (await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL,
-                       ai_summary = NULL, ai_tags = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL`).run(id)).changes;
-        if (n && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
-        if (n && cur) await require('../events').pasteDeleted(cur.slug);   // community.paste.deleted
-        return n;
+        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL,
+                       ai_summary = NULL, ai_tags = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL
+                       RETURNING slug, visibility, burn_after_read`).get(id);
+        if (gone && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
+        if (gone && cur) await require('../events').pasteDeleted(gone);   // community.paste.deleted, internal unless it was public
+        return gone ? 1 : 0;
     });
 }
 
