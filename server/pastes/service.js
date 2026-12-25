@@ -598,9 +598,17 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
         /** The share state of a paste for the page: its audience and, for the recipient, their pending offer. */
         async shareState(v, p) { return await shareInfo(v, p); },
 
-        /** GET /api/pastes/:slug — counts a page view unless noView; burns a spent burn-after-read paste. */
+        /**
+         * GET /api/pastes/:slug — counts a page view unless noView; burns a spent burn-after-read paste. `look` is a call
+         * that shows nobody the paste (a link preview, a crawler, a HEAD request, a form that only needs its slug): it never
+         * spends a burn paste's read, and answers 409 for one (410 once it has been read), its owner's own looks excepted.
+         */
         async get(v, slug, ctx = {}) {
             const p = await visible(v, slug);
+            if (ctx.look && Number(p.burn_after_read) && !isOwner(v, p)) {
+                if (Number(p.views) > 0) fail(410, 'This paste has been burned after reading.');
+                fail(409, 'This paste burns after reading: open its page to read it.', { code: 'paste.burns_after_reading' });
+            }
             // ?no_view=1 skips view counting, never the burn: any read of a burn paste is the read.
             if ((!ctx.noView || p.burn_after_read) && !isOwner(v, p)) {
                 if (p.burn_after_read) {

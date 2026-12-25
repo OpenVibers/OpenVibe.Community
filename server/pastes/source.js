@@ -6,7 +6,7 @@
  *
  * app.js installs the service once at boot (source.use(service)); the call shapes
  * (listPastes / getPaste / listByUser / createPaste) are stable, and `ctx` carries the visitor
- * ({ token, ip, userAgent, viewer, noView }).
+ * ({ token, ip, userAgent, viewer, noView, look }; look: shows nobody the paste, so never spends a burn paste).
  */
 const { ANONYMOUS } = require('../identity/viewer');
 
@@ -18,7 +18,7 @@ function localSource(service) {
         local: true,
         service,
         listPastes: (query, ctx = {}) => service.list(who(ctx), query || {}),
-        getPaste: async (slug, ctx = {}) => (await service.get(who(ctx), slug, { noView: !!ctx.noView, ip: ctx.ip, userAgent: ctx.userAgent })).paste,
+        getPaste: async (slug, ctx = {}) => (await service.get(who(ctx), slug, { noView: !!ctx.noView, look: !!ctx.look, ip: ctx.ip, userAgent: ctx.userAgent })).paste,
         publicForDiscovery: (slug) => service.publicForDiscovery(slug),
         listByUser: (username, query, ctx = {}) => service.byUser(who(ctx), username, query || {}),
         createPaste: (body, ctx = {}) => service.createText(who(ctx), body || {}),
