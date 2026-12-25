@@ -25,10 +25,11 @@ const { canonicalSlug } = require('./pastes/url');
  * transfer if they are the recipient — never a title, content, screenshot or comment count.
  */
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { createShares } = require('openvibe-sdk/share');
+const { createShares, ShareError } = require('openvibe-sdk/share');
 const { serviceAuth } = require('openvibe-contracts');
 const config = require('./config');
 const events = require('./events');
+const { reviewHidden } = require('./pastes/review');
 
 const SERVICE = 'community';
 const KIND = 'paste';
@@ -126,16 +127,24 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
 
     async function onAudienceChange(ref, audience, tx) {
         if (ref.service !== SERVICE || ref.kind !== KIND) return;
-        // A burn-after-reading paste ends on its first read: it cannot name people who must each read it.
-        if (audience === 'people') {
-            const p = await tx.maybe('SELECT burn_after_read FROM pastes WHERE slug = $1 AND deleted_at IS NULL', [ref.id]);
-            if (p && Number(p.burn_after_read)) {
-                const { ShareError } = require('openvibe-sdk/share');
+        if (audience !== 'private') {
+            // Read inside the share's own transaction, so a review that hid the picture a moment ago is seen here.
+            const p = await tx.maybe('SELECT burn_after_read, review_status, review_category FROM pastes WHERE slug = $1 AND deleted_at IS NULL', [ref.id]);
+            // A picture the unsafe-image review hid, quarantined or has not finished is its owner's alone: the share
+            // sheet cannot open it to anyone, as the paste API and the bulk action cannot.
+            if (reviewHidden(p)) throw new ShareError(409, 'paste.review_hidden', 'This paste is hidden by an unsafe-image review and cannot be made public');
+            // A burn-after-reading paste ends on its first read: it cannot name people who must each read it.
+            if (audience === 'people' && p && Number(p.burn_after_read)) {
                 throw new ShareError(400, 'share.invalid', 'Burn-after-reading pastes cannot be shared with specific people');
             }
         }
-        await tx.exec('UPDATE pastes SET visibility = $1, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL', [VISIBILITY[audience] || 'private', ref.id]);
-        await tx.exec(`UPDATE threads SET deleted_at = CASE WHEN $1 = 'public' THEN NULL ELSE ov_now() END
+        // A change made in the share sheet is a change by hand: a recording never makes the paste more public than this.
+        await tx.exec('UPDATE pastes SET visibility = $1, hand_audience = $3, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL', [VISIBILITY[audience] || 'private', ref.id, audience]);
+        // Its board thread comes back only for a live public paste (not one deleted, in its Undo window or after) and
+        // never when its author or a moderator deleted the thread; Undo decides again from this share row (pastes/store.js).
+        await tx.exec(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
+                WHEN $1 = 'public' AND EXISTS (SELECT 1 FROM pastes WHERE slug = $2 AND deleted_at IS NULL AND burn_after_read = 0) THEN NULL
+                ELSE ov_now() END
             WHERE external_key = 'community:paste:' || $2 AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`, [audience, ref.id]);
         tx.afterCommit(() => refreshSearch(ref.id));
     }
@@ -259,12 +268,12 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
 /**
  * The uniform API's describe(ref): the sheet shows the paste's title and link to its owner. A locked paste also says
  * where its envelope is, and which audiences make sense: it can never be public, and a people lock is opened by its
- * people, not by whoever holds a link.
+ * people, not by whoever holds a link. A picture hidden by the unsafe-image review offers only private.
  */
 function describeRef(db) {
     return async (ref) => {
         if (ref.service !== SERVICE || ref.kind !== KIND) return {};
-        const p = await db.maybe('SELECT slug, title, locked, lock_kind, title_shown FROM pastes WHERE slug = $1 AND deleted_at IS NULL', [ref.id]);
+        const p = await db.maybe('SELECT slug, title, locked, lock_kind, title_shown, review_status, review_category FROM pastes WHERE slug = $1 AND deleted_at IS NULL', [ref.id]);
         if (!p) return {};
         const out = {
             title: !p.locked || p.title_shown ? (p.title || 'Untitled') : 'A locked paste',
@@ -277,6 +286,8 @@ function describeRef(db) {
             out.audiences = p.lock_kind === 'people' ? ['people', 'private'] : ['link', 'private'];
             out.envelope_url = `${config.baseUrl}/p/${encodeURIComponent(canonicalSlug(p))}/raw`;
         }
+        // A picture the unsafe-image review keeps hidden (or has not finished) can only stay private.
+        if (reviewHidden(p)) out.audiences = ['private'];
         return out;
     };
 }

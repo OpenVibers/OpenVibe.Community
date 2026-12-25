@@ -40,6 +40,7 @@ const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
+const { createLinker: createTermsLinker } = require('openvibe-shared/ov-terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
@@ -72,11 +73,16 @@ const { pulsePage } = require('./render/pulse');
 const { feedPage } = require('./render/feed');
 const { extensionFor } = require('./render/highlight');
 const { createIndexNow } = require('openvibe-shared/indexnow');
-const { createPasteService } = require('./pastes/service');
+const analytics = require('openvibe-sdk/analytics');
+const { createPasteService, isPreview } = require('./pastes/service');
 const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Every prefix a router below is mounted at, so a request is labelled /api/v1/comments/:id and not /api/v1/:mount/:id.
+const ROUTER_MOUNTS = ['/auth', '/api/pastes', '/api/v1/submissions', '/api/v1/comments', '/api/v1/activity', '/api/v1/feed',
+    '/api/v1/me/status', '/api/v1/profiles', '/internal/events', '/api/v1/spaces', '/api/v1/posts', '/api/v1/space-groups',
+    '/api/v1/relay', '/api/v1/resources/control', '/api/v1/resources'];
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A card asks the screenshot proxy for one of Media's two card widths (?w=320|640&fmt=webp). The
 // format is in the URL, never negotiated: a shared cache stores by URL and ignores Vary.
@@ -111,6 +117,16 @@ async function createApp(opts = {}) {
     const metrics = require('openvibe-shared/metrics').instrument(app, { service: 'community', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
     app.locals.metrics = metrics.registry;
+    // Request analytics (openvibe-sdk/analytics): before the routes, labelled with the prefixes the routers below are
+    // mounted at. Null (nothing mounted) when ANALYTICS_INGEST_URL is unset, in a drill, or half configured.
+    const traffic = analytics.forService({
+        service: 'Community', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        ingestUrl: config.analytics.ingestUrl, visitorKey: config.analytics.visitorKey, drill: config.analytics.drill,
+        mounts: ROUTER_MOUNTS,
+    });
+    if (traffic) app.use(traffic);
+    app.locals.traffic = traffic;
     // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
     app.use(require('./http/iso-times').isoJsonTimes);
 
@@ -166,12 +182,20 @@ async function createApp(opts = {}) {
     const viewers = createViewerResolver({ auth, config, network, revocations });
     // Community's public activity, read directly from its own tables for the one feed (OpenVibe.Network
     // server/feed/). Pulse reads Network's feed now; there is no local Pulse store and no collector.
-    const activity = createActivity({ db, config });
+    const activity = createActivity({ db, config, fetchImpl: opts.fetchImpl || globalThis.fetch });
     // The menu's Feed and Pulse: one proxy to Network (feed.item@1), forwarding the person's own token.
     const feedProxy = createFeedProxy({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch });
     app.locals.feedProxy = feedProxy;
     // View numbers from OpenVibe.Media (views plan step 5, Task 21): public counts cached 60 s; the creator's own items get real counts only for their subject.
     const mediaViews = opts.mediaViews || createMediaViews({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    // Registry term links (plan-link-graph-1218, piece 5) through Shared's one server-side linker: it reads Network's
+    // /api/v1/terms in the background, keeps the last good matcher and never blocks a render. Community only says which
+    // pages are public prose, their own subject and their opt-out. Off in a restore drill; opts.terms injects one in tests.
+    const terms = opts.terms || createTermsLinker({
+        url: config.networkInternalUrl || config.networkUrl, site: 'community',
+        fetch: opts.fetchImpl || globalThis.fetch, log: opts.termsLog || console, drill: !!(config.analytics && config.analytics.drill),
+    });
+    app.locals.terms = terms;
     // The old write hooks the forum, pastes and status call after a change. They are no-ops now: the one
     // feed reads Community's public activity directly (server/activity/service.js), so there is nothing
     // to record a second time. Kept while their callers are still named pulse.* (they are removed with
@@ -312,6 +336,9 @@ async function createApp(opts = {}) {
     // Submissions (clips, art, ideas, reports for review): their own table, not tied to the forum.
     const submissions = createSubmissionService({ db, network, pulse, indexnow, config, limits: opts.submissionLimits });
     discovery.useForum(forum);
+    // "Use my public posts for AI training" (server/identity/ai-training.js): null while COMMUNITY_AI_TRAINING is off.
+    const aiTraining = opts.aiTraining !== undefined ? opts.aiTraining : require('./identity/ai-training').createCommunityAiTraining({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    discovery.useAiTraining(aiTraining);
     Object.assign(app.locals, { db, network, pulse, relay, relayInbound, vip, forum, comments, submissions, indexnow, sharing });
     if (opts.startRelay !== false) relay.start();
 
@@ -384,7 +411,7 @@ async function createApp(opts = {}) {
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
     app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
-    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
+    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
@@ -530,7 +557,7 @@ async function createApp(opts = {}) {
     // ── Pages ────────────────────────────────────────────────
     // Pages are for browsers: the viewer (subject, staff) is resolved here too.
     const withUser = viewers.middleware({ services: false });
-    const ctxOf = (req) => ({ token: req.token, ip: req.ip, userAgent: req.get('user-agent') || '', viewer: req.viewer });
+    const ctxOf = (req) => ({ token: req.token, ip: req.ip, userAgent: req.get('user-agent') || '', method: req.method, viewer: req.viewer });
     const html = (res, body, status = 200) => {
         setRobotsHeader(res, body);
         return res.status(status).type('html').set('Cache-Control', PAGE_CACHE).send(body);
@@ -720,7 +747,14 @@ async function createApp(opts = {}) {
     /** The paste page's body, or the error page it answers with; the HTML route and the twin share it. */
     async function pasteView(slug, query, { viewer, user, ctx, twin = false } = {}) {
         if (!SLUG_RE.test(slug)) return { status: 404, body: pages.errorPage({ status: 404, title: 'Paste not found', message: 'That link does not point at a paste.' }) };
-        // A twin is not a person reading: never consume a burn-after-read paste for one.
+        // A twin is not a person reading: never consume a burn-after-read paste for one. Nor a link preview, a crawler
+        // or a HEAD request: it gets a page that says nothing of the paste, and the read stays for the person.
+        if (!twin && isPreview(ctx)) {
+            // Asked as this viewer: a paste they may not see answers below exactly as it does to a person.
+            let burns = null;
+            try { burns = await app.locals.pastes.burnsAfterReading(viewer, slug); } catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
+            if (burns) return { status: 200, body: pages.burnPreviewPage() };
+        }
         if (twin) {
             let row = await db.prepare('SELECT burn_after_read FROM pastes WHERE slug = ?').get(slug);
             if (!row) {
@@ -767,9 +801,11 @@ async function createApp(opts = {}) {
                 cursor = page.next_cursor;
             } while (cursor);
         }
+        const canonicalSlug = paste.canonical_slug || paste.slug;
+        const termLink = { linker: terms, base: String(config.baseUrl).replace(/\/+$/, '') };
         return {
-            status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug, hasReal: pasteViews.hasReal,
-            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share,
+            status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
+            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink,
                 undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
         };
     }
@@ -880,7 +916,10 @@ async function createApp(opts = {}) {
         const variant = screenshotVariant(req.query);
         if (variant && variant.error) return res.status(400).type('text/plain').set('X-Content-Type-Options', 'nosniff').send(variant.error);
         try {
-            await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug);
+            const ticket = /^[A-Za-z0-9_-]{16,64}$/.test(String(req.query.read || '')) ? String(req.query.read) : null;
+            // A link preview or a crawler never spends a burning screenshot, and never sees it.
+            if (isPreview(ctxOf(req)) && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
+            const read = await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug, { ticket });
             const row = await db.prepare('SELECT media_ref, screenshot_url, visibility, burn_after_read, locked FROM pastes WHERE (slug = ? OR public_id = ?) AND deleted_at IS NULL').get(req.params.slug, require('./pastes/url').publicIdOfRef(req.params.slug) || '');
             if (!row) return notFound(res);
             // A public paste's screenshot never changes under this URL, so it is cached like any other
@@ -895,6 +934,8 @@ async function createApp(opts = {}) {
                 if (key) keepShot(key, got);
             }
             if (!got) return notFound(res);
+            // The first reader's held picture: it is theirs once, and the paste goes with it.
+            if (read.take && !await read.take()) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             res.set('X-Content-Type-Options', 'nosniff')
                 .set('Cache-Control', shared ? cache.assetHeaders('screenshot.png', { hashed: true }) : cache.htmlHeaders({ private: true }));
             res.type(got.type || 'application/octet-stream').send(got.body);
@@ -910,7 +951,15 @@ async function createApp(opts = {}) {
         const { slug } = req.params;
         if (!SLUG_RE.test(slug)) return res.status(404).type('text/plain').send('Not found');
         let paste;
-        try { paste = await source.getPaste(slug, { ...ctxOf(req), noView: true }); }
+        try {
+            // A link preview, a crawler or a HEAD request never spends a burning screenshot here either (the screenshot's
+            // rule), and a HEAD never spends any burn paste: it carries no body, so it is never the read.
+            if (isPreview(ctxOf(req))) {
+                const burns = await app.locals.pastes.burnsAfterReading(req.viewer, slug);
+                if (burns && (burns.type === 'screenshot' || req.method === 'HEAD')) return res.status(404).type('text/plain').send('Not found');
+            }
+            paste = await source.getPaste(slug, { ...ctxOf(req), noView: true });
+        }
         catch (err) { if (err.status === 404 || err.status === 410) return res.status(err.status).type('text/plain').send('Not found'); throw err; }
         if (paste.locked) {
             try {
@@ -920,7 +969,11 @@ async function createApp(opts = {}) {
                     .type('application/octet-stream').send(out.bytes);
             } catch (err) { if (err.status === 404) return res.status(404).type('text/plain').send('Not found'); throw err; }
         }
-        if (paste.type === 'screenshot') return res.redirect(302, `/p/${encodeURIComponent(paste.canonical_slug || slug)}/screenshot`);
+        if (paste.type === 'screenshot') {
+            // A burning screenshot's first reader keeps its one-time picture address on the way.
+            const read = String(paste.screenshot_url || '').match(/\?read=[A-Za-z0-9_-]+$/);
+            return res.redirect(302, `/p/${encodeURIComponent(paste.canonical_slug || slug)}/screenshot${read ? read[0] : ''}`);
+        }
         res.set('Content-Disposition', `attachment; filename="${slug}.${extensionFor(paste.language)}"`);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         res.type('text/plain; charset=utf-8').send(String(paste.content || ''));
@@ -968,7 +1021,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, aiTraining, terms }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

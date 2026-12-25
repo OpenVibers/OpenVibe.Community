@@ -38,6 +38,10 @@ module.exports = {
         scope: 'profile theme',
     },
 
+    // "Use my public posts for AI training" (server/identity/ai-training.js): off until COMMUNITY_AI_TRAINING=1. On,
+    // client `community` needs the Network grant network.ai_training.read; without it every page says noai.
+    aiTraining: { enabled: /^(1|true|yes|on)$/i.test(String(process.env.COMMUNITY_AI_TRAINING || '').trim()) },
+
     // Cookies are host-only for openvibe.community (no Domain attribute — there are no subdomains).
     cookies: {
         secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction,
@@ -94,6 +98,15 @@ module.exports = {
     // /<key>.txt and a public, indexable page appearing, changing or going away pings the engines.
     // Unset: off — nothing is mounted and nothing is sent.
     indexnow: { key: process.env.INDEXNOW_KEY || '' },
+
+    // Request analytics (openvibe-sdk/analytics forService): Community's requests counted at Network's ingest with its
+    // own service token. Off unless ANALYTICS_INGEST_URL is set, and off in a restore drill (COMMUNITY_DRILL=1); a
+    // missing visitor key or client secret is one log line, never a failed boot.
+    analytics: {
+        ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
+        visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || ''),
+        drill: /^(1|true|yes|on)$/i.test(String(process.env.COMMUNITY_DRILL || '').trim()),
+    },
 
     // OpenVibe.Chat — a space can attach a chat room (server/chat-rooms.js). Community asks Chat, with the
     // signed-in person's own Network token, whether they manage the room; the space page links it.

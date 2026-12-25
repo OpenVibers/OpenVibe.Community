@@ -519,7 +519,7 @@ function withoutTitle(content, title) {
     return m && bare(m[1]) && bare(m[1]) === bare(title) ? text.slice(m[0].length) : text;
 }
 
-function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null }) {
+function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null }) {
     const isShot = p.type === 'screenshot';
     // A locked paste (Locker design 2026-11-06, the pilot): Community holds an envelope and never the plaintext. The
     // title is here only if its owner chose to show it; the page opens the envelope in the browser.
@@ -527,8 +527,12 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const pageSlug = p.canonical_slug || canonicalSlug(p);
     const title = p.title || (locked ? 'A locked paste' : isShot ? 'Screenshot' : 'Untitled paste');
     const description = pasteDescription(p);
-    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL.
-    const shot = isShot ? screenshotSrc(p) : null;
+    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL. A burning
+    // screenshot's first reader has a one-time address for it (?read=…, in screenshot_url), which loads it once.
+    const readTicket = (String(p.screenshot_url || '').match(/[?&]read=([A-Za-z0-9_-]+)$/) || [])[1];
+    const shot = isShot ? `${screenshotSrc(p)}${readTicket ? `?read=${readTicket}` : ''}` : null;
+    // Its picture is never a link preview's, and is shown once: no link to open it again.
+    const burns = !!p.burn_after_read;
     // A paste made from a forum post (plan §AB.36): every picture of that post, and the post it came from.
     const meta = (() => {
         const raw = p.metadata;
@@ -536,7 +540,21 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         if (typeof raw === 'object') return raw;
         try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : null; } catch { return null; }
     })();
-    const morePictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url).slice(1) : [];
+    const postPictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url) : [];
+    const morePictures = postPictures.slice(1);
+    // Each picture of a post's paste is read by its own description, never by the title (plan 115): the title may be the
+    // post's words or another picture's description. AI's says it is AI's, a person's or an unsaid (older) one is as
+    // written, and a picture without one gets a neutral name. A paste that did not come from a post keeps its title.
+    const pictureAlt = (x, i) => {
+        const text = String((x && x.alt) == null ? '' : x.alt).replace(/\s+/g, ' ').trim();
+        if (text) return x.alt_source === 'ai' ? `AI description: ${text}` : text;
+        return `${postPictures.length > 1 ? `Picture ${i + 1} of ${postPictures.length}` : 'Picture'}, no description`;
+    };
+    const shotAlt = postPictures.length ? pictureAlt(postPictures[0], 0) : title;
+    const aiPictures = postPictures.filter((x) => x && x.alt_source === 'ai' && String(x.alt || '').trim());
+    const aiNote = aiPictures.length
+        ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${aiPictures.length === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>`
+        : '';
     const fromPost = meta && meta.source_post && meta.source_post.url ? meta.source_post : null;
     // Specific people and Only me get a generic link preview, even for someone allowed to read them:
     // a crawler or a chat client must never learn the title, the description or the picture. A locked paste always
@@ -546,7 +564,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const metaTitle = locked ? 'A locked paste on OpenVibe Community' : restricted ? 'A paste on OpenVibe Community' : title;
     const metaDescription = locked ? 'A locked paste on OpenVibe Community. Only the people it is locked for can read it.'
         : restricted ? 'A paste shared with specific people on OpenVibe Community.' : description;
-    const metaImage = lockedMeta ? undefined : (shot || undefined);
+    const metaImage = lockedMeta || burns ? undefined : (shot || undefined);
     // Pastes name their owner by Network subject; the projection cache supplies the display fields.
     const isOwner = !!(user && (p.is_owner === true
         || (p.owner_subject && user.subject_id && p.owner_subject === user.subject_id)
@@ -559,6 +577,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     // older (Shared's 18+ gate, ov-labels.js + ov-gate.js, 4.418.0; the answer counts on every site). Its author sees it.
     const adultGate = p.is_nsfw && !locked ? ` data-ov-labels="18+" data-ov-labels-opened${p.owner_subject && /^[A-Za-z0-9_-]{1,80}$/.test(String(p.owner_subject)) ? ` data-ov-labels-owner="${esc(p.owner_subject)}"` : ''}` : '';
     let bodyBlock;
+    let pasteMentions = [];
     if (locked) {
         // The card ov-locker.js draws: a link lock opens with the key after #, a password with its password, a people
         // lock with the reader's own locker. The plaintext is written here, on the device, and nowhere else.
@@ -566,12 +585,13 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <p class="muted">Opening on your device…</p>
   </div>`;
     } else if (isShot) {
+        const img = `<img src="${esc(shot)}" alt="${esc(shotAlt)}">`;
         bodyBlock = `<figure class="shot${p.is_nsfw ? ' nsfw' : ''}">
-    <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(title)}"></a>
+    ${burns && !isOwner ? img : `<a href="${esc(shot)}" target="_blank" rel="noopener">${img}</a>`}
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
-  </figure>${morePictures.map((x) => `<figure class="shot">
-    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt || title)}" loading="lazy"></a>
-  </figure>`).join('')}`;
+  </figure>${morePictures.map((x, i) => `<figure class="shot">
+    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(pictureAlt(x, i + 1))}" loading="lazy"></a>
+  </figure>`).join('')}${aiNote}`;
     } else {
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');
         // It scrolls (long lines, long pastes), so keyboard users must be able to reach and scroll it: a labelled region
@@ -581,8 +601,20 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <pre class="code"><code class="hljs language-${esc(hl.language)}" id="paste-content">${hl.html}</code></pre>
   </div>`;
         // A Markdown paste is a document: shown formatted (the same safe renderer as forum posts), its source a click
-        // away. Copy, Raw and Download still give the source.
-        bodyBlock = isDoc ? `<div class="md paste-doc">${renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true })}</div>
+        // away. Copy, Raw and Download still give the source. The term linker runs over the rendered document (plan
+        // link graph, piece 5): headings, code, quotes, existing links and captions stay untouched.
+        let docHtml = isDoc ? renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true }) : '';
+        if (isDoc && terms && terms.linker) {
+            const linked = terms.linker.link(docHtml, {
+                // Its own subject is the page at either address (the canonical one and the short slug).
+                self: [...new Set([pageSlug, p.slug])].filter(Boolean).map((s) => `${terms.base}/p/${encodeURIComponent(s)}`),
+                public: pasteIndexable(p, share),
+                optOut: p.autolink === false || !!(meta && meta.autolink === false),
+            });
+            docHtml = linked.html;
+            pasteMentions = linked.mentions;
+        }
+        bodyBlock = isDoc ? `<div class="md paste-doc">${docHtml}</div>
   <details class="paste-source">
     <summary><i class="ovg-fill" data-ov-icon="code" aria-hidden="true"></i> Markdown source <span class="muted small">${num(hl.lines)} lines</span></summary>
     ${code}
@@ -596,8 +628,8 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>` : `<div class="actions">
     ${!isShot ? `<button type="button" class="btn btn-sm btn-primary" data-copy-content="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="copy" aria-hidden="true"></i> Copy</button>` : ''}
-    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
-    <a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>
+    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
+    ${isShot && burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>`}
     ${!isShot ? `<a class="btn btn-sm" href="/new?fork=${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="branch" aria-hidden="true"></i> Fork</a>` : ''}
     <button type="button" class="btn btn-sm" data-ov-share-sheet data-title="${esc(title)}" data-kind="paste" data-id="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="nodes" aria-hidden="true"></i> Share</button>
     ${!restricted && p.visibility === 'public' && !p.burn_after_read ? `<a class="btn btn-sm" href="${esc(comments && comments.thread.forum_url || '#comments')}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Discuss in the forum</a>` : ''}
@@ -708,7 +740,11 @@ window.addEventListener('DOMContentLoaded', function () {
         historyTitle: title,
         footerVariant: 'compact',
         jsonLd: lockedMeta ? [] : [
-            ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE }),
+            (() => {
+                const pasteLd = ld.pasteLd(p, { description, image: (!burns && shot) || DEFAULT_OG_IMAGE });
+                if (pasteMentions.length) pasteLd.mentions = terms.linker.jsonLd(pasteMentions);
+                return pasteLd;
+            })(),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Pastes', url: '/pastes' }, { name: title, url: `/p/${pageSlug}` }]),
         ],
         styles: ['kit.css', 'thread.css', 'thread-inline.css'], scripts: ['ov-thread.js'],
@@ -907,5 +943,13 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
     return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
 }
 
-module.exports = { looksDrawn,
+/** What a link preview or a crawler gets for a paste that burns after reading: nothing of it, and the read stays. */
+function burnPreviewPage() {
+    const title = 'A paste that burns after reading';
+    const text = 'Open the link in your browser to read it. It can be read once.';
+    const body = kit.gone({ title, text, icon: 'fire', actions: [{ href: '/', label: 'Home', icon: 'home' }] });
+    return renderPage({ title, description: text, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
+}
+
+module.exports = { looksDrawn, burnPreviewPage,
     captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName, nameAttr };

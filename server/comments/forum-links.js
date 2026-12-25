@@ -72,6 +72,18 @@ async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
     return item;
 }
 
+/**
+ * Whether a forum thread may still be shown: an Around OpenVibe thread only while Network still lists its item as
+ * public (publicFeedItem, kept a minute; a failed lookup hides it); every other thread, and an around thread without
+ * an item key, is not this check's to decide. Used by the thread page, the board, the board index's last post and
+ * newest topic, the sitemap and feeds, the menu card and the Search documents alike.
+ */
+async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
+    if (spaceSlug !== 'around' || !externalKey) return true;
+    const [service, type, ...rest] = String(externalKey).split(':');
+    return !!await publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl);
+}
+
 async function eligiblePaste(db, thread) {
     if (thread.ref_service !== 'community' || thread.ref_type !== 'paste') return null;
     return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}`)
@@ -134,10 +146,11 @@ async function updatePost(db, comment) {
         .run(post.thread_id, post.thread_id);
 }
 
+/** A paste's Pastes board thread follows the paste; a thread its author or a moderator deleted stays deleted. */
 async function hidePasteThread(db, slug, visible) {
-    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN ? THEN NULL ELSE ov_now() END
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at WHEN ? THEN NULL ELSE ov_now() END
         WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
         .run(visible ? 1 : 0, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, ensureForumThread, syncComment, updatePost, hidePasteThread };
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread };

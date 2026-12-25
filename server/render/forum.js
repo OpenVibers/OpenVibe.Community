@@ -278,11 +278,21 @@ function crosspostBlock(c, base) {
     return from || to || form ? `<div class="crosspost">${from}${to}${form}</div>` : '';
 }
 
-/** A post's images. */
+/**
+ * A post's images. A description AI wrote (alt_source 'ai', the composer's auto caption) is said to be AI's, in the
+ * alt text a screen reader reads and in a line under the pictures, so a wrong guess is not taken for the poster's
+ * own words (plan 115).
+ */
 function postImages(p) {
-    return `${(p.attachments || []).length ? `<div class="post-images">${p.attachments.map((a) => /^image\//.test(a.mime || '')
-        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.alt || a.filename || 'Image')}" loading="lazy" decoding="async"></a>`
-        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>` : ''}`;
+    const list = p.attachments || [];
+    if (!list.length) return '';
+    const byAi = (a) => a.alt_source === 'ai' && !!a.alt;
+    const alt = (a) => (byAi(a) ? `AI description: ${a.alt}` : a.alt || a.filename || 'Image');
+    const ai = list.filter((a) => /^image\//.test(a.mime || '') && byAi(a)).length;
+    const note = ai ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${ai === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>` : '';
+    return `<div class="post-images">${list.map((a) => /^image\//.test(a.mime || '')
+        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(alt(a))}" loading="lazy" decoding="async"></a>`
+        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>${note}`;
 }
 /**
  * A post's ratings (Facepunch-style): the ratings given, as buttons that take yours back or switch to them,
@@ -337,7 +347,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null }) {
+function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -378,11 +388,14 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}
 </article>`;
     const description = gated ? `A thread for VIP members in ${space.name} on OpenVibe.Community.` : (ld.clean(opening ? markdownToText(opening.body_markdown, 200) : thread.title, 200) || thread.title);
+    const threadLd = gated ? null : ld.threadLd({ space, thread, posts, opening, description });
+    if (threadLd && Array.isArray(mentionsLd) && mentionsLd.length) threadLd.mentions = mentionsLd;
     return renderPage({
         title: `${thread.title}${page > 1 ? ` (page ${page})` : ''}`,
         description,
         canonicalPath: `${base}${page > 1 ? `?page=${page}` : ''}`,
         ...(openView ? { openView } : {}),
+        train,   // false: someone whose words are on this page said no to AI training (server/identity/ai-training.js)
         robots: indexable ? 'index,follow' : 'noindex,nofollow',
         ogType: 'article',
         published: thread.created_at || undefined,
@@ -399,7 +412,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
             { title: `OpenVibe.Community — ${thread.title}`, href: `${base}/feed.xml` },
         ],
         jsonLd: [
-            ...(gated ? [] : [ld.threadLd({ space, thread, posts, opening, description })]),
+            ...(threadLd ? [threadLd] : []),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Forum', url: '/forum' }, { name: space.name, url: `/forum/${space.slug}` }, { name: thread.title, url: base }]),
         ],
         body,

@@ -67,6 +67,30 @@ const PNG = (() => {
         return await t.get('/api/pastes/screenshot', { method: 'POST', body: fd, cookies: [`ov_token=${cookie}`] });
     };
     const as = (cookie, p) => t.get(p, { cookies: cookie ? [`ov_token=${cookie}`] : [] });
+    // The share sheet's own API (openvibe-sdk/share), as the owner.
+    const share = (cookie, slug, json) => t.get(`/api/v1/paste/${encodeURIComponent(slug)}/share`, {
+        method: json ? 'PUT' : 'GET', headers: { 'x-requested-with': 'ov-share', ...(json ? { 'content-type': 'application/json' } : {}) },
+        body: json ? JSON.stringify(json) : undefined, cookies: [`ov_token=${cookie}`],
+    });
+    const shareAudience = async (slug) => (await t.db.prepare("SELECT audience FROM shares WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").get(slug)).audience;
+    // The owner opens the share sheet on a picture the review keeps hidden: only private is offered, and every wider
+    // audience is refused with the same code as the paste API, leaving the share row and the page closed.
+    const sheetStaysPrivate = async (slug, label) => {
+        const sheet = await share(alexJwt, slug);
+        assert.strictEqual(sheet.status, 200, sheet.text);
+        assert.deepStrictEqual(sheet.json().audiences, ['private'], `${label}: the sheet offers only private`);
+        for (const audience of ['public', 'link', 'people']) {
+            const r = await share(alexJwt, slug, { audience });
+            assert.deepStrictEqual([r.status, r.json().code], [409, 'paste.review_hidden'], `${label}: ${audience} is refused`);
+            assert.strictEqual(await shareAudience(slug), 'private', `${label}: the share row stays private after ${audience}`);
+        }
+        const row = await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(slug);
+        assert.strictEqual(row.visibility, 'private', `${label}: the paste stays private`);
+        assert.strictEqual((await as(null, `/p/${slug}`)).status, 404, `${label}: an anonymous visitor still cannot open it`);
+        assert.strictEqual((await as(samJwt, `/p/${slug}`)).status, 404, `${label}: nor can another person`);
+        const keep = await share(alexJwt, slug, { audience: 'private' });
+        assert.strictEqual(keep.status, 200, `${label}: private is still accepted`);
+    };
 
     try {
         let fineSlug, finePage;
@@ -99,6 +123,40 @@ const PNG = (() => {
             assert.strictEqual(shareRow.audience, 'private', 'the sharing gate is closed too');
         });
 
+        await check('sex_acts: the share sheet cannot make it public, link-only or shared with people', async () => {
+            await sheetStaysPrivate(sexSlug, 'sex_acts');
+        });
+
+        await check('fine: the share sheet still offers every audience and can make it link-only', async () => {
+            const sheet = await share(alexJwt, fineSlug);
+            assert.deepStrictEqual(sheet.json().audiences, ['public', 'link', 'people', 'private']);
+            const r = await share(alexJwt, fineSlug, { audience: 'link' });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.strictEqual(await shareAudience(fineSlug), 'link');
+        });
+
+        await check('a share-sheet change while the review is being written cannot leave the picture open', async () => {
+            state.category = 'fine';
+            const r = await upload(alexJwt, { title: 'Racing shot', visibility: 'unlisted' });
+            assert.strictEqual(r.status, 201, r.text);
+            const slug = r.json().paste.slug;
+            const paste = await t.db.prepare('SELECT * FROM pastes WHERE slug = ?').get(slug);
+            // The owner widens the audience at the moment the review marks the picture hidden.
+            let raced = null;
+            const db = new Proxy(t.db, { get(target, key) {
+                if (key !== 'prepare') { const val = target[key]; return typeof val === 'function' ? val.bind(target) : val; }
+                return (sql) => {
+                    const st = target.prepare(sql);
+                    if (!/review_category = 'sex_acts'/.test(sql)) return st;
+                    return { run: async (...args) => { raced = await share(alexJwt, slug, { audience: 'public' }); return await st.run(...args); } };
+                };
+            } });
+            await review.applyCategory(db, paste, 'sex_acts');
+            assert.ok(raced, 'the share call ran inside the review write');
+            assert.strictEqual(await shareAudience(slug), 'private', 'the share row ends private');
+            assert.strictEqual((await as(null, `/p/${slug}`)).status, 404, 'an anonymous visitor cannot open it');
+        });
+
         let minorSlug;
         await check('minor_sexual: private and quarantined with the operator report id', async () => {
             state.category = 'minor_sexual';
@@ -113,6 +171,7 @@ const PNG = (() => {
             const row = await t.db.prepare('SELECT visibility, is_nsfw, review_report_id FROM pastes WHERE slug = ?').get(minorSlug);
             assert.deepStrictEqual([row.visibility, Number(row.is_nsfw)], ['private', 1]);
             assert.strictEqual(row.review_report_id, 'vor_01JAB2C3D4E5F6G7H8J9K0MNPQ');
+            await sheetStaysPrivate(minorSlug, 'minor_sexual');
         });
 
         let pendingSlug;
@@ -126,6 +185,7 @@ const PNG = (() => {
             assert.strictEqual((await as(null, `/p/${p.slug}`)).status, 404);
             const row = await t.db.prepare('SELECT review_requested_visibility, review_requested_audience FROM pastes WHERE slug = ?').get(pendingSlug);
             assert.deepStrictEqual([row.review_requested_visibility, row.review_requested_audience], ['public', 'public']);
+            await sheetStaysPrivate(pendingSlug, 'pending');
         });
 
         await check('a retry that comes back fine restores the owner\'s visibility', async () => {

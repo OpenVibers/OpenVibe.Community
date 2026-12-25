@@ -74,6 +74,8 @@ const FIRST_STATUS = { request: 'open', roadmap: 'planned' };
 const CATEGORY_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Attachments (WS-J task 2): images only, stored in OpenVibe.Media as med_ objects (media/objects.js).
 const ATTACH_MAX = 4;
+/** Who wrote a picture's description (attachments.alt_source): AI when the composer asked it, or the person. */
+const ALT_SOURCES = ['ai', 'person'];
 const ATTACH_BYTES = 8 * 1024 * 1024;
 const MED_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 // Pastes on posts: a card with the paste's first lines (or its screenshot). Public and unlisted pastes only.
@@ -218,11 +220,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         if (!thread) fail(404, 'thread.not_found', 'No such thread');
         if (!await mappedItemPublic(thread)) fail(404, 'thread.not_found', 'No such thread');
         // Around OpenVibe: the item must still be public in the feed (Network's word, kept a minute).
-        if (space.slug === 'around' && thread.external_key) {
-            const [service, type, ...rest] = thread.external_key.split(':');
-            if (!await forumLinks.publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl)) fail(404, 'thread.not_found', 'No such thread');
-        }
+        if (!await aroundPublic(thread, space.slug)) fail(404, 'thread.not_found', 'No such thread');
         return { space, thread };
+    }
+
+    /** An Around OpenVibe thread is shown only while its feed item is public (forum-links.js aroundThreadPublic). */
+    const aroundPublic = async (row, spaceSlug) => await forumLinks.aroundThreadPublic(spaceSlug, row.external_key, fetchImpl);
+
+    /**
+     * Up to `limit` rows of `read(limit, offset)` (rows with space_slug and external_key) left after the Around
+     * OpenVibe check, reading on while rows are dropped (five pages at most), so a list stays full.
+     */
+    async function keepAroundPublic(read, limit) {
+        const out = [];
+        for (let offset = 0, page = 0; out.length < limit && page < 5; page++) {
+            const rows = await read(limit, offset);
+            offset += rows.length;
+            const shown = await Promise.all(rows.map((r) => aroundPublic(r, r.space_slug)));
+            out.push(...rows.filter((_, i) => shown[i]));
+            if (rows.length < limit) break;
+        }
+        return out.slice(0, limit);
     }
 
     async function mappedItemPublic(thread) {
@@ -288,7 +306,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         };
     }
 
-    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null, mime: a.mime, size_bytes: a.size_bytes });
+    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null,
+        alt_source: (a.alt && ALT_SOURCES.includes(a.alt_source) && a.alt_source) || null, mime: a.mime, size_bytes: a.size_bytes });
     /** post id → [attachment], in order. */
     async function attachmentsOf(postIds) {
         const out = new Map();
@@ -320,19 +339,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      * or by AI when they leave it, 11-12); a picture without one is still posted, its alt left empty. An upload made through
      * /api/v1/spaces/:space/attachments is already an attachments row; a direct Media upload (the SDK's
      * posts.create path) is checked with Media's object API, where the person owns the image, and remembered
-     * here with the alt text. → rows ready for claimable()
+     * here with the alt text. `alt_source` says who wrote it ('ai' or 'person', plan 115); kept only beside an alt text,
+     * so the forum can mark an AI description as AI's. → rows ready for claimable()
      */
     async function preparePictures(w, list) {
         if (list === undefined || list === null) return [];
         const pictures = Array.isArray(list) ? list : [list];
         if (pictures.length > ATTACH_MAX) fail(400, 'pictures.too_many', `At most ${ATTACH_MAX} images per post`);
         if (!w.author && pictures.length) fail(403, 'attachments.person_only', 'Only people attach images');
+        // Who wrote a description is 'ai' or 'person', or not said. Anything else is refused on every route, as
+        // POST /api/v1/posts does, and before any picture is touched: read as "not said", an AI description ('AI',
+        // 'auto', …) would be shown as the poster's own words (plan 115).
+        if (pictures.some((p) => p && p.alt_source != null && !ALT_SOURCES.includes(p.alt_source))) {
+            fail(400, 'pictures.invalid', `alt_source is one of ${ALT_SOURCES.join(', ')}`);
+        }
         const out = [];
         for (const p of pictures) {
             const mediaId = String((p && p.media_id) || '');
             const alt = String((p && p.alt) == null ? '' : p.alt).replace(/\s+/g, ' ').trim();
             if (!MED_ID.test(mediaId)) fail(400, 'pictures.invalid', 'Every picture needs a Media media_id');
             if (alt.length > 300) fail(400, 'pictures.alt_too_long', 'Alt text is at most 300 characters');
+            const altSource = alt && ALT_SOURCES.includes(p && p.alt_source) ? p.alt_source : null;
             let row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
             if (row) {
                 if (row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
@@ -354,8 +381,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
                 if (!row || row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
             }
-            if ((row.alt || '') !== alt) await db.prepare('UPDATE attachments SET alt = ? WHERE media_id = ?').run(alt, mediaId);
-            out.push({ ...row, alt });
+            if ((row.alt || '') !== alt || (row.alt_source || null) !== altSource) {
+                await db.prepare('UPDATE attachments SET alt = ?, alt_source = ? WHERE media_id = ?').run(alt, altSource, mediaId);
+            }
+            out.push({ ...row, alt, alt_source: altSource });
         }
         return out;
     }
@@ -429,7 +458,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      */
     async function ensurePostPaste(v, { thread, post, spaceSlug }) {
         if (!pasteService || !thread || !post) return null;
-        const pictures = await db.prepare(`SELECT media_id, url, mime, alt FROM attachments
+        const pictures = await db.prepare(`SELECT media_id, url, mime, alt, alt_source FROM attachments
             WHERE post_id = ? AND mime LIKE 'image/%' ORDER BY position, media_id`).all(post.id);
         if (!pictures.length) return null;
         const made = await db.prepare(`SELECT p.* FROM post_pastes pp JOIN pastes p ON p.id = pp.paste_id
@@ -437,7 +466,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         if (made) return { paste: made, created: false };
         const space = await store.getSpace(db, String(spaceSlug || ''));
         const audience = space && space.visibility === 'public' && !space.members_only_owner ? 'public' : 'private';
-        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '' }));
+        // Who wrote each description goes with it (plan 115), so the paste's page can say an AI one is AI's.
+        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '',
+            ...(p.alt && ALT_SOURCES.includes(p.alt_source) ? { alt_source: p.alt_source } : {}) }));
         const source = {
             id: post.id,
             thread_id: thread.id,
@@ -445,10 +476,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             slug: thread.slug,
             url: `${site}${threadPath((space && space.slug) || '', thread.slug)}#post-${post.id}`,
         };
-        // The paste is named after the post: its words, or what the first picture shows. Never "Status: …":
-        // a paste is not a status, and the name is its address.
+        // The paste is named after the post: its words, or the person's own description. Never "Status: …" and
+        // never an AI description: a paste is not a status, and an AI guess is not the poster's name for it (plan 115).
         const words = String(post.body_markdown || '').replace(/\s+/g, ' ').trim();
-        const title = (words || shown[0].alt || 'A picture').slice(0, 120);
+        const firstAlt = shown[0] && shown[0].alt_source !== 'ai' ? String(shown[0].alt || '').trim() : '';
+        const title = (words || firstAlt || 'A picture').slice(0, 120);
         const paste = await pasteService.createPostPaste(v, {
             title,
             content: post.body_markdown,
@@ -535,9 +567,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             JOIN pastes p ON p.id = pp.paste_id
             WHERE o.thread_id = ? AND o.is_opening = 1 AND p.deleted_at IS NULL`).all(threadId);
         for (const row of rows) {
+            // The audience as the delete finds it (locked, so a delete or visibility change beside this one waits),
+            // read before the update below makes it private.
+            const was = await db.prepare('SELECT slug, visibility, burn_after_read FROM pastes WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(row.id);
+            if (!was) continue;
             await db.prepare("UPDATE pastes SET deleted_at = ov_now(), visibility = 'private', updated_at = ov_now() WHERE id = ?").run(row.id);
             // The share row is the authority: a closed paste is nobody's but its owner's.
             await db.prepare("UPDATE shares SET audience = 'private' WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(row.slug);
+            // Consumers that indexed it drop it: community.paste.deleted, in this transaction, internal unless it was public.
+            await require('../events').pasteDeleted(was);
         }
         return rows.length;
     }
@@ -723,7 +761,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (person(v) || moderator(v)) vis.push('members');
             if (moderator(v)) vis.push('staff');
             const rows = await store.listSpaces(db, vis);
-            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id));
+            const around = rows.find((r) => r.slug === 'around');
+            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id),
+                new Map(around ? [[around.id, (l) => aroundPublic(l, 'around')]] : []));
             const projections = await authors.projectionsFor([...rows.map((r) => r.members_only_owner), ...[...last.values()].map((l) => l.author_subject)]);
             const shaped = await Promise.all(rows.map(async (r) => {
                 const sp = await shapeSpace(r, await membersOnly(r.members_only_owner, projections));
@@ -852,10 +892,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (q.category && !category) fail(404, 'category.not_found', 'No such category in this forum');
             const statuses = STATUSES[space.thread_kind] || [];
             if (q.status && !statuses.includes(q.status)) fail(400, 'thread.invalid_status', statuses.length ? `status is one of ${statuses.join(', ')}` : 'Threads in this forum have no status');
-            const externalBoard = ['videos', 'clips', 'pictures'].includes(space.slug);
+            const externalBoard = ['videos', 'clips', 'pictures', 'around'].includes(space.slug);
             const { rows, total: storedTotal } = await store.listThreads(db, space.id, { sort, limit: externalBoard ? 1000 : perPage,
                 offset: externalBoard ? 0 : (page - 1) * perPage, now: q.now || new Date(), categoryId: category ? category.id : null, status: q.status || null });
-            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) ? row : null))).filter(Boolean) : rows;
+            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) && await aroundPublic(row, space.slug) ? row : null))).filter(Boolean) : rows;
             const total = externalBoard ? visibleRows.length : storedTotal;
             const publicRows = externalBoard ? visibleRows.slice((page - 1) * perPage, page * perPage) : visibleRows;
             const index = await this.listSpaces(v);
@@ -1116,6 +1156,28 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         },
 
         /**
+         * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
+         * (its title is on every page), every post's author that is not deleted, and the owner of each paste a post shows.
+         * AI and Discord-relayed words name no Network person.
+         */
+        async voicesOn(out) {
+            const people = new Set();
+            const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
+            add(out && out.thread && out.thread.author && out.thread.author.subject);
+            const slugs = new Set();
+            for (const p of (out && out.posts) || []) {
+                if (p.deleted) continue;
+                add(p.author && p.author.subject);
+                for (const c of p.pastes || []) slugs.add(c.slug);
+            }
+            if (slugs.size) {
+                const rows = await db.prepare(`SELECT owner_subject FROM pastes WHERE slug IN (${[...slugs].map(() => '?').join(', ')})`).all(...slugs);
+                for (const r of rows) add(r.owner_subject);
+            }
+            return [...people];
+        },
+
+        /**
          * New thread { title, body, members_only? } → { thread, post }. members_only: true gates it to
          * the author's own VIP members; { owner } names the creator (moderators, or the author themselves).
          */
@@ -1143,9 +1205,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
                    WHERE p.deleted_at IS NULL AND t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}) AS posts,
                 (SELECT COUNT(DISTINCT p.author_subject) FROM posts p WHERE p.deleted_at IS NULL AND p.author_subject IS NOT NULL AND p.origin = 'user') AS people`).get();
-            const newest = await db.prepare(`SELECT t.title, t.slug, s.slug AS space FROM threads t JOIN spaces s ON s.id = t.space_id
+            const [newest] = await keepAroundPublic(async (limit, offset) => await db.prepare(`SELECT t.title, t.slug, t.external_key, s.slug AS space, s.slug AS space_slug
+                FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}
-                ORDER BY t.created_at DESC, t.id DESC LIMIT 1`).get();
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(limit, offset), 1);
             return { topics: Number(row.topics) || 0, posts: Number(row.posts) || 0, people: Number(row.people) || 0,
                 newest: newest ? { title: newest.title, url: `/forum/${newest.space}/${newest.slug}` } : null };
         },
@@ -1171,13 +1234,17 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
+            // "You just posted that" means the same name and the same pictures: a picture-only post that no description of
+            // the person's names (an AI one or none) is called "Shared a picture · <minute>", and two different pictures
+            // under that name are two posts (plan 115). The same pictures twice never get here: claimable() refuses them.
+            const repeatKey = images.length ? `${title}\n${images.map((x) => x.media_id).join(',')}` : title;
             if (w.key) {
-                threadLimiter.check(w.key, title);
+                threadLimiter.check(w.key, repeatKey);
                 if (threadsPerDay > 0 && await store.countThreadsSince(db, w.author, '-1 day') >= threadsPerDay) fail(429, 'request.rate_limited', `Daily thread limit reached (${threadsPerDay}/day)`);
             }
             const { thread, post } = await store.createThread(db, { space_id: space.id, title, author_subject: w.author, origin: w.origin, body_markdown: text, members_only_owner: gate,
                 kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null });
-            threadLimiter.record(w.key, title);
+            threadLimiter.record(w.key, repeatKey);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
@@ -1439,7 +1506,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** Latest threads in public spaces, with their opening post (sitemap, feeds). */
         async recentPublic({ limit = 50, space = null } = {}) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit, spaceSlug: space });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset, spaceSlug: space }), limit);
             const opening = db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1');
             return (await Promise.all(rows.map(async (t) => ({ ...t, opening: (await opening.get(t.id) || {}).body_markdown || '' }))));
         },
@@ -1449,7 +1516,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** The newest threads in public, open spaces, with author names, for the network menu card's fallback. */
         async newestPublic(limit = 12) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset }), limit);
             const projections = await authors.projectionsFor(rows.map((r) => r.author_subject));
             return rows.map((r) => ({ ...r, author: authors.author(r.author_subject, r.origin, projections) }));
         },
@@ -1457,9 +1524,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /** The six threads with the most live replies in the last seven days, for the network menu card. */
         async hotThisWeek(limit = 6) {
             const since = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString().replace('T', ' ').slice(0, 19);
-            return (await store.hotThisWeek(db, { since, limit })).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
+            return (await keepAroundPublic((n, offset) => store.hotThisWeek(db, { since, limit: n, offset }), limit)).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
         },
     };
 }
 
-module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
+module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, ALT_SOURCES, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
