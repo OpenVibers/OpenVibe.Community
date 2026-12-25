@@ -68,7 +68,7 @@ const { boot, check, done } = require('./helpers/app');
         const r = await create('Backfilled paste', 'older paste');
         const row = await t.db.prepare('SELECT id FROM pastes WHERE slug = ?').get(r.json().paste.slug);
         await t.db.prepare('UPDATE pastes SET thread_id = NULL WHERE id = ?').run(row.id);
-        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0051_paste_thread_id.sql'), 'utf8');
+        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0052_paste_thread_id.sql'), 'utf8');
         // The whole migration, DDL included, as the owner that runs it in production (the serving role may not ALTER).
         await t.db.asOwner((owner) => owner.exec(sql));
         const { thread_id: filled } = await t.db.prepare('SELECT thread_id FROM pastes WHERE id = ?').get(row.id);

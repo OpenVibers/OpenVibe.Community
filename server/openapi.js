@@ -165,8 +165,9 @@ route('get', '/api/pastes/by-user/{username}', {
 });
 route('get', '/api/pastes/{slug}', {
     operationId: 'getPaste', summary: 'One paste (a read counts a view)', tags: ['pastes'], security: ANONYMOUS,
+    description: 'A link preview, a crawler or a HEAD request never spends a burn-after-read paste: it gets 409 (410 once it has been read).',
     parameters: [SLUG('slug'), query('no_view', { type: 'string', enum: ['1'] }, 'Do not count this read (never for a burn-after-read paste)')],
-    responses: { 200: json('The paste and whether the caller liked it', { type: 'object', properties: { paste: ref('Paste'), liked: { type: 'boolean' } } }), ...errors([400, 404, 429]) },
+    responses: { 200: json('The paste and whether the caller liked it', { type: 'object', properties: { paste: ref('Paste'), liked: { type: 'boolean' } } }), ...errors([400, 404, 409, 410, 429]) },
 });
 route('put', '/api/pastes/{slug}', {
     operationId: 'updatePaste', summary: 'Edit a paste', tags: ['pastes'], security: PERSON, parameters: [SLUG('slug')],
