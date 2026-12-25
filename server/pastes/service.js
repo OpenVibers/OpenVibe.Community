@@ -62,7 +62,7 @@ const fail = (status, error, extra) => { throw new PasteError(status, { error, .
 
 const truthy = (v) => v === true || v === 1 || v === '1' || v === 'true' || v === 'on';
 // A pending or hidden review keeps a paste out of public/unlisted visibility, whatever the owner asks later.
-const reviewHidden = (p) => Boolean(p) && (p.review_status === 'pending' || ['sex_acts', 'minor_sexual'].includes(p.review_category));
+const { reviewHidden } = require('./review');
 const intIn = (v, def, min, max) => Math.min(Math.max(parseInt(v, 10) || def, min), max);
 
 function parseJson(text) { try { return text ? JSON.parse(text) : null; } catch { return null; } }

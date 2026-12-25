@@ -16,6 +16,12 @@
  */
 const { serviceAuth } = require('openvibe-contracts');
 
+/**
+ * A pending or hidden review keeps a paste the owner's alone (no public, link or people audience), whatever the owner
+ * asks later. One rule for every path that can widen a paste: the paste API, the bulk action and the share sheet.
+ */
+const reviewHidden = (p) => Boolean(p) && (p.review_status === 'pending' || ['sex_acts', 'minor_sexual'].includes(p.review_category));
+
 function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const base = String((config.vision && config.vision.url) || process.env.OV_VISION_URL || process.env.VISION_URL || '').replace(/\/+$/, '');
     const enabled = Boolean(base && config.oauth && config.oauth.clientSecret);
@@ -67,16 +73,18 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
     /** Write one category. Exported so a test or an operator route can apply the same three labels. */
     async function applyCategory(db, paste, category, reportId = null) {
         if (!['fine', 'sex_acts', 'minor_sexual'].includes(category)) throw new Error(`unknown review category: ${category}`);
-        if (category !== 'fine') await closeShares(db, paste);
+        if (category === 'minor_sexual' && reportId && !/^vor_[0-9A-HJKMNP-TV-Z]{26}$/.test(reportId)) throw new Error('invalid operator report id');
         if (category === 'fine') {
             await db.prepare("UPDATE pastes SET review_category = 'fine', review_status = 'clear', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?").run(paste.id);
         } else if (category === 'sex_acts') {
             await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'sex_acts', review_status = 'hidden', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?").run(paste.id);
         } else {
-            if (reportId && !/^vor_[0-9A-HJKMNP-TV-Z]{26}$/.test(reportId)) throw new Error('invalid operator report id');
             await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'minor_sexual', review_status = 'quarantined', review_report_id = ?, reviewed_at = ov_now() WHERE id = ?").run(reportId, paste.id);
             log.error(`[Pastes] ${paste.slug} quarantined: sexual content involving a minor; operator report ${reportId || '(missing)'}`);
         }
+        // The share row closes after the paste is marked: a share-sheet change in between then either sees the mark
+        // (and is refused) or lands first and is closed here.
+        if (category !== 'fine') await closeShares(db, paste);
         return await db.prepare('SELECT * FROM pastes WHERE id = ?').get(paste.id);
     }
 
@@ -99,4 +107,4 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
     return { enabled, classify, reviewPaste, applyCategory, closeShares };
 }
 
-module.exports = { createPasteReview };
+module.exports = { createPasteReview, reviewHidden };
