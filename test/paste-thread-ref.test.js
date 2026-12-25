@@ -64,6 +64,19 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual((await t.get('/c/thr_0000000000000000000000000Z')).status, 404);
     });
 
+    await check('an edit keeps the shared thread reference and a fork mints its own', async () => {
+        const headers = { cookie: `ov_token=${jwt}`, 'content-type': 'application/json' };
+        const edited = await t.get(`/api/pastes/${encodeURIComponent(first.slug)}`, { method: 'PUT', headers, body: JSON.stringify({ content: 'one paste, edited' }) });
+        assert.strictEqual(edited.status, 200, edited.text);
+        assert.deepStrictEqual(edited.json().paste.thread, first.thread, 'the edit keeps the same shared ID');
+        const forked = await t.get(`/api/pastes/${encodeURIComponent(first.slug)}/fork`, { method: 'POST', headers, body: '{}' });
+        assert.strictEqual(forked.status, 201, forked.text);
+        const fork = forked.json().paste;
+        assert.match(fork.thread.id, /^thr_[0-9A-HJKMNP-TV-Z]{26}$/);
+        assert.notStrictEqual(fork.thread.id, first.thread.id, 'a fork is its own thread');
+        assert.deepStrictEqual(fork.thread.owner, { service: 'community', type: 'paste', id: fork.slug });
+    });
+
     await check('the backfill gives existing pastes random references, never ones derived from the row id', async () => {
         const r = await create('Backfilled paste', 'older paste');
         const row = await t.db.prepare('SELECT id FROM pastes WHERE slug = ?').get(r.json().paste.slug);

@@ -224,7 +224,7 @@ const PNG = (() => {
             const slug = r.json().paste.slug;
             const resolved = await t.get('/api/v1/comments/threads/resolve', { method: 'POST', headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ ref: { service: 'community', type: 'paste', id: slug } }), cookies: [`ov_token=${alexJwt}`] });
-            const access = resolved.json().thread.id;
+            const access = resolved.json().thread.access_id;
             const said = await t.get(`/api/v1/comments/threads/${access}/comments`, { method: 'POST', headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ message: `Said under ${title}` }), cookies: [`ov_token=${alexJwt}`] });
             assert.strictEqual(said.status, 201, said.text);
