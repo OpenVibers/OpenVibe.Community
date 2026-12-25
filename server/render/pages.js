@@ -527,8 +527,12 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const pageSlug = p.canonical_slug || canonicalSlug(p);
     const title = p.title || (locked ? 'A locked paste' : isShot ? 'Screenshot' : 'Untitled paste');
     const description = pasteDescription(p);
-    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL.
-    const shot = isShot ? screenshotSrc(p) : null;
+    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL. A burning
+    // screenshot's first reader has a one-time address for it (?read=…, in screenshot_url), which loads it once.
+    const readTicket = (String(p.screenshot_url || '').match(/[?&]read=([A-Za-z0-9_-]+)$/) || [])[1];
+    const shot = isShot ? `${screenshotSrc(p)}${readTicket ? `?read=${readTicket}` : ''}` : null;
+    // Its picture is never a link preview's, and is shown once: no link to open it again.
+    const burns = !!p.burn_after_read;
     // A paste made from a forum post (plan §AB.36): every picture of that post, and the post it came from.
     const meta = (() => {
         const raw = p.metadata;
@@ -560,7 +564,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const metaTitle = locked ? 'A locked paste on OpenVibe Community' : restricted ? 'A paste on OpenVibe Community' : title;
     const metaDescription = locked ? 'A locked paste on OpenVibe Community. Only the people it is locked for can read it.'
         : restricted ? 'A paste shared with specific people on OpenVibe Community.' : description;
-    const metaImage = lockedMeta ? undefined : (shot || undefined);
+    const metaImage = lockedMeta || burns ? undefined : (shot || undefined);
     // Pastes name their owner by Network subject; the projection cache supplies the display fields.
     const isOwner = !!(user && (p.is_owner === true
         || (p.owner_subject && user.subject_id && p.owner_subject === user.subject_id)
@@ -581,8 +585,9 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <p class="muted">Opening on your device…</p>
   </div>`;
     } else if (isShot) {
+        const img = `<img src="${esc(shot)}" alt="${esc(shotAlt)}">`;
         bodyBlock = `<figure class="shot${p.is_nsfw ? ' nsfw' : ''}">
-    <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(shotAlt)}"></a>
+    ${burns && !isOwner ? img : `<a href="${esc(shot)}" target="_blank" rel="noopener">${img}</a>`}
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
   </figure>${morePictures.map((x, i) => `<figure class="shot">
     <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(pictureAlt(x, i + 1))}" loading="lazy"></a>
@@ -623,8 +628,8 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>` : `<div class="actions">
     ${!isShot ? `<button type="button" class="btn btn-sm btn-primary" data-copy-content="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="copy" aria-hidden="true"></i> Copy</button>` : ''}
-    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
-    <a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>
+    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
+    ${isShot && burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>`}
     ${!isShot ? `<a class="btn btn-sm" href="/new?fork=${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="branch" aria-hidden="true"></i> Fork</a>` : ''}
     <button type="button" class="btn btn-sm" data-ov-share-sheet data-title="${esc(title)}" data-kind="paste" data-id="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="nodes" aria-hidden="true"></i> Share</button>
     ${!restricted && p.visibility === 'public' && !p.burn_after_read ? `<a class="btn btn-sm" href="${esc(comments && comments.thread.forum_url || '#comments')}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Discuss in the forum</a>` : ''}
@@ -736,7 +741,7 @@ window.addEventListener('DOMContentLoaded', function () {
         footerVariant: 'compact',
         jsonLd: lockedMeta ? [] : [
             (() => {
-                const pasteLd = ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE });
+                const pasteLd = ld.pasteLd(p, { description, image: (!burns && shot) || DEFAULT_OG_IMAGE });
                 if (pasteMentions.length) pasteLd.mentions = terms.linker.jsonLd(pasteMentions);
                 return pasteLd;
             })(),
@@ -938,5 +943,13 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
     return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
 }
 
-module.exports = { looksDrawn,
+/** What a link preview or a crawler gets for a paste that burns after reading: nothing of it, and the read stays. */
+function burnPreviewPage() {
+    const title = 'A paste that burns after reading';
+    const text = 'Open the link in your browser to read it. It can be read once.';
+    const body = kit.gone({ title, text, icon: 'fire', actions: [{ href: '/', label: 'Home', icon: 'home' }] });
+    return renderPage({ title, description: text, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
+}
+
+module.exports = { looksDrawn, burnPreviewPage,
     captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName, nameAttr };

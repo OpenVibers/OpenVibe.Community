@@ -46,6 +46,11 @@ const SERVICE_SLUG_RE = /^[A-Za-z0-9_-]{3,80}$/;
 const RESERVED_SLUGS = new Set(['config', 'screenshot', 'bulk', 'admin', 'by-user']);
 const BOT_UA = /bot|crawl|spider|slurp|facebookexternalhit|preview|discordbot|twitterbot|whatsapp|telegram|curl\/|wget\/|python-requests|go-http-client|headless/i;
 const AI_DISPLAY_NAME = 'OpenVibe AI';
+/** A link preview, a crawler or a HEAD request: it never spends a burn-after-read paste (and is shown nothing of it). */
+const isPreview = ({ userAgent = '', method = 'GET' } = {}) => method === 'HEAD' || BOT_UA.test(String(userAgent));
+/** How long a burning screenshot's first reader has to load its picture after their page opened. */
+const BURN_HOLD_MS = 10 * 60_000;
+const holdHash = (ticket) => crypto.createHash('sha256').update(String(ticket)).digest('hex');
 /** What a locked paste is called when its owner kept the title inside the envelope. */
 const LOCKED_TITLE = 'A locked paste';
 const LOCK_KINDS = ['people', 'password', 'link'];
@@ -179,6 +184,8 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 if (byId && byId.visibility === 'public' && !Number(byId.burn_after_read)) p = byId;
             }
         }
+        // A burning screenshot goes when its first reader's picture loads: whoever comes after finds it read, not missing.
+        if (!p && await store.burnedScreenshot(db, ref)) fail(410, 'This paste has been burned after reading.');
         if (!p || !await mayView(v, p)) fail(404, 'Paste not found');
         return p;
     }
@@ -271,7 +278,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             // The guarded address, never Media's own object URL: screenshots are stored private in Media (the share
             // rules decide who sees one), so /o/<id> is a 404 to every browser. /p/<slug>/screenshot checks the paste's
             // audience and streams the bytes (2026-11-07: every image paste and AI moment on openvibe.live was broken).
-            screenshot_url: p.screenshot_url && !locked ? `${site || ''}/p/${encodeURIComponent(canonical)}/screenshot` : null,
+            screenshot_url: p.screenshot_url && !locked ? `${site || ''}/p/${encodeURIComponent(canonical)}/screenshot${p.read_ticket ? `?read=${p.read_ticket}` : ''}` : null,
             metadata: metadataFor(p.metadata, isOwner(v, p) || isService(v)),
             burn_after_read: !!p.burn_after_read,
             forked_from: p.forked_from || null,
@@ -391,6 +398,12 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
     async function burn(p) {
         await store.softDelete(db, p.id);
         fail(410, 'This paste has been burned after reading.');
+    }
+    const holdLive = (p) => !!p.burn_hold && Number(p.burn_hold_at) >= Date.now() - BURN_HOLD_MS;
+    /** A spent read: 410, and the paste goes, unless its first reader's picture is still held for them (it goes then). */
+    async function spent(p) {
+        if (holdLive(p)) fail(410, 'This paste has been burned after reading.');
+        await burn(p);
     }
 
     // ── validation helpers ───────────────────────────────────
@@ -571,7 +584,13 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if ((!ctx.noView || p.burn_after_read) && !isOwner(v, p)) {
                 if (p.burn_after_read) {
                     p.views = await store.bumpViews(db, p.id);
-                    if (p.views > 1) await burn(p);
+                    if (p.views > 1) await spent(p);
+                    // The page open is the read; the picture it shows is a second request, so it is held for this
+                    // reader by a one-time address in its screenshot_url, and goes once that address is loaded.
+                    if (p.type === 'screenshot' && p.screenshot_url) {
+                        const ticket = crypto.randomBytes(18).toString('base64url');
+                        if (await store.holdBurnRead(db, p.id, holdHash(ticket), Date.now())) p.read_ticket = ticket;
+                    }
                 } else {
                     await countView(v, p, ctx);
                 }
@@ -603,7 +622,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             }
             if (!isOwner(v, p)) {
                 if (p.burn_after_read) {
-                    if (p.views > 0) await burn(p);
+                    if (p.views > 0) await spent(p);
                     await store.bumpViews(db, p.id);
                 } else {
                     await countView(v, p, ctx);
@@ -612,15 +631,30 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             return { content: String(p.content || '') };
         },
 
-        /** GET /p/:slug/screenshot target (the stored Media URL). For a burn-after-read screenshot it is a read (raw's rule). */
-        async screenshotUrl(v, slug) {
+        /**
+         * GET /p/:slug/screenshot: { url, take }. For a burn-after-read screenshot opened first by this address it is the
+         * read (raw's rule). Its first reader's one-time address (`ticket`, from their page) gets the held picture: `take`
+         * is then set, and the route calls it once it has the bytes; it is true for one caller only, and removes the paste.
+         */
+        async screenshotUrl(v, slug, { ticket } = {}) {
             const p = await visible(v, slug);
             if (!p.screenshot_url) fail(404, 'Not found');
+            let take = null;
             if (p.burn_after_read && !isOwner(v, p)) {
-                if (p.views > 0) await burn(p);
-                await store.bumpViews(db, p.id);
+                const hash = ticket ? holdHash(ticket) : '';
+                if (hash && holdLive(p) && hash === p.burn_hold) {
+                    take = async () => {
+                        // Taken only as it was checked: still there, still burning, the same audience.
+                        if (!await store.takeBurnRead(db, p.id, hash, Date.now() - BURN_HOLD_MS, p.visibility)) return false;
+                        await store.softDelete(db, p.id);
+                        return true;
+                    };
+                } else {
+                    if (p.views > 0) await spent(p);
+                    if (await store.bumpViews(db, p.id) > 1) await spent(p);
+                }
             }
-            return p.screenshot_url;
+            return { url: p.screenshot_url, take };
         },
 
         /** POST /api/pastes with locked: true */
@@ -1123,4 +1157,4 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
     };
 }
 
-module.exports = { createPasteService, PasteError, DEFAULT_LIMITS, AI_DISPLAY_NAME };
+module.exports = { createPasteService, PasteError, DEFAULT_LIMITS, AI_DISPLAY_NAME, isPreview };

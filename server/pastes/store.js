@@ -375,8 +375,27 @@ async function incrementCopies(db, pasteId) {
 
 /** Burn-after-read pastes keep a literal every-read counter. Returns the new count. */
 async function bumpViews(db, pasteId) {
-    await db.prepare('UPDATE pastes SET views = views + 1 WHERE id = ?').run(pasteId);
-    return (await db.prepare('SELECT views FROM pastes WHERE id = ?').get(pasteId)).views;
+    // One statement: two reads at once never both see the first count.
+    return Number((await db.prepare('UPDATE pastes SET views = views + 1 WHERE id = ? RETURNING views').get(pasteId)).views);
+}
+
+/** A burning screenshot's first page open holds its picture for that reader (the one-time address's hash). → held? */
+async function holdBurnRead(db, pasteId, hash, atMs) {
+    const r = await db.prepare('UPDATE pastes SET burn_hold = ?, burn_hold_at = ? WHERE id = ? AND burn_hold IS NULL AND deleted_at IS NULL RETURNING id')
+        .get(hash, atMs, pasteId);
+    return !!r;
+}
+
+/** Takes the held picture once: true for exactly one caller, and only while the hold is younger than `sinceMs`. */
+async function takeBurnRead(db, pasteId, hash, sinceMs, visibility) {
+    const r = await db.prepare(`UPDATE pastes SET burn_hold = NULL WHERE id = ? AND burn_hold = ? AND burn_hold_at >= ? AND deleted_at IS NULL
+                                AND burn_after_read = 1 AND visibility = ? RETURNING id`).get(pasteId, hash, sinceMs, visibility);
+    return !!r;
+}
+
+/** A burning screenshot removed by its one read (its page then says "already read", not "not found"). */
+async function burnedScreenshot(db, slug) {
+    return !!await db.prepare("SELECT 1 FROM pastes WHERE slug = ? AND deleted_at IS NOT NULL AND type = 'screenshot' AND burn_after_read = 1 AND views > 0").get(String(slug));
 }
 
 /**
@@ -533,7 +552,7 @@ async function mapSet(db, system, type, id, targetType, targetId) {
 module.exports = { ensurePublicId, getByPublicId, canonicalForRef, canonicalSlug, publicIdOfRef,
     generateSlug, slugTaken, retireSlug, sanitizeTitle, detectLanguage,
     getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes,
-    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, recordVisit, pruneVisits,
+    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, holdBurnRead, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,
     setAi, setScreenshot, setVisibility, stats, statSeries, listForks, deleteAllForks,
     getProjections, upsertProjection, subjectsByUsername,
     mapGet, mapSet,
