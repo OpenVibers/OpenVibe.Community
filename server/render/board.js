@@ -232,7 +232,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
 }
 
 // ── /forum/:space/:slug (forum style) ──────────────────────────
-function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true }) {
+function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -274,6 +274,8 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}
 </article>`;
     const description = gated ? `A topic for VIP members in ${space.name} on OpenVibe.Community.` : (ld.clean(opening ? markdownToText(opening.body_markdown, 200) : thread.title, 200) || thread.title);
+    const threadLd = gated ? null : ld.threadLd({ space, thread, posts, opening, description });
+    if (threadLd && Array.isArray(mentionsLd) && mentionsLd.length) threadLd.mentions = mentionsLd;
     return renderPage({
         title: `${thread.title}${page > 1 ? ` (page ${page})` : ''}`,
         description,
@@ -296,7 +298,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
             { title: `OpenVibe.Community — ${thread.title}`, href: `${base}/feed.xml` },
         ],
         jsonLd: [
-            ...(gated ? [] : [ld.threadLd({ space, thread, posts, opening, description })]),
+            ...(threadLd ? [threadLd] : []),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Forum', url: '/forum' }, { name: space.name, url: `/forum/${space.slug}` }, { name: thread.title, url: base }]),
         ],
         body,
