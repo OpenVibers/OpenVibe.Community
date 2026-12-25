@@ -159,8 +159,8 @@ const { boot, check, done } = require('./helpers/app');
         await t.db.prepare("UPDATE threads SET deleted_at = ov_now(), deleted_by_person = false WHERE external_key = ?").run(key(kept.slug));
         await t.db.prepare('UPDATE threads SET deleted_by_person = false WHERE external_key = ?').run(key(hidden.slug));
         const sql = fs.readFileSync(path.join(__dirname, '../migrations/0049_thread_deleted_by_person.sql'), 'utf8');
-        await t.db.exec(sql);
-        await t.db.exec(sql);
+        // Its ALTER TABLE needs the owner, as at boot: the serving role may not (test:pg, "must be owner of table threads").
+        await t.db.asOwner(async (owner) => { await owner.exec(sql); await owner.exec(sql); });
         const flag = async (slug) => (await t.db.prepare('SELECT deleted_by_person FROM threads WHERE external_key = ?').get(key(slug))).deleted_by_person;
         assert.strictEqual(await flag(kept.slug), true, 'deleted while its paste was public: a person deleted it');
         assert.strictEqual(await flag(hidden.slug), false, 'hidden by its private paste');
