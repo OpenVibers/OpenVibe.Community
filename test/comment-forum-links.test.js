@@ -56,7 +56,7 @@ const { boot, check, done } = require('./helpers/app');
     const commentedThenDeleted = async (privateFirst) => {
         const slug = await create('public');
         const resolved = await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } });
-        const access = resolved.json().thread.id;
+        const access = resolved.json().thread.access_id;
         assert.strictEqual((await call(`/api/v1/comments/threads/${access}/comments`, 'POST', { message: 'Said in public' })).status, 201);
         const row = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(access);
         const api = `/api/v1/spaces/pastes/threads/item-${row.id}`;
@@ -102,7 +102,7 @@ const { boot, check, done } = require('./helpers/app');
     });
     const publicWithThread = async () => {
         const slug = await create('public');
-        const access = (await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } })).json().thread.id;
+        const access = (await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'community', type: 'paste', id: slug } })).json().thread.access_id;
         const said = await call(`/api/v1/comments/threads/${access}/comments`, 'POST', { message: `Said ${slug}` });
         assert.strictEqual(said.status, 201, said.text);
         const row = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(access);
