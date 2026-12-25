@@ -170,13 +170,24 @@ async function canonicalForRef(db, ref) {
 
 const INSERT_COLUMNS = ['slug', 'public_id', 'owner_subject', 'origin', 'type', 'title', 'content', 'language', 'visibility',
     'screenshot_url', 'media_ref', 'stream_ref', 'metadata', 'content_hash', 'source_hash', 'burn_after_read', 'forked_from', 'pinned', 'is_nsfw',
-    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown'];
+    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id'];
+
+// Shared thread ids (common.thread-reference@1, plan-connected-content-1219): a paste is a thread
+// (kind 'paste'), minted once on creation; a fork gets its own. 26 Crockford-base32 chars after the prefix.
+const THREAD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const mintThreadId = () => `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ALPHABET[b & 31]).join('')}`;
+async function uniqueThreadId(db) {
+    for (;;) {
+        const id = mintThreadId();
+        if (!(await db.prepare('SELECT 1 AS found FROM pastes WHERE thread_id = ?').get(id))) return id;
+    }
+}
 
 /** Insert a new paste (fields already validated); returns the stored row. */
 async function insertPaste(db, fields) {
     // Every paste gets its public id once, even a secret one: the column is what a later public title+id
     // address is built from, and it never changes.
-    const values = { ...fields, public_id: fields.public_id || newPublicId() };
+    const values = { ...fields, public_id: fields.public_id || newPublicId(), thread_id: await uniqueThreadId(db) };
     const cols = INSERT_COLUMNS.filter((c) => values[c] !== undefined);
     return await db.tx(async () => {
         const info = await db.prepare(`INSERT INTO pastes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`)

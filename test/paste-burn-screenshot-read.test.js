@@ -175,8 +175,11 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         const title = `burning picture ${n}`;
         // The first open's count waits until the second open has read the paste; the second's count waits until the
         // first open has its page (and its hold). On PostgreSQL two requests interleave like this by themselves.
+        // The second open is sent only once the first one's count has begun: sent together, the two raced to the count,
+        // and when the second won it (now and then on a busy runner) each waited for the other and the file timed out.
         const realPrepare = t.db.prepare.bind(t.db);
-        let secondCalled, firstPage;
+        let firstCalled, secondCalled, firstPage;
+        const firstCounting = new Promise((r) => { firstCalled = r; });
         const second = new Promise((r) => { secondCalled = r; });
         const pageDone = new Promise((r) => { firstPage = r; });
         let counts = 0;
@@ -186,7 +189,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
             const get = st.get.bind(st);
             return { ...st, get: async (...a) => {
                 const k = ++counts;
-                if (k === 1) await second;
+                if (k === 1) { firstCalled(); await second; }
                 if (k === 2) { secondCalled(); await pageDone; }
                 return await get(...a);
             } };
@@ -194,6 +197,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         let first, later;
         try {
             const a = send(at, { who: sam });
+            await Promise.race([firstCounting, a]);
+            assert.strictEqual(counts, 1, 'the first open is counting its read');
             const b = send(at, { who: kim });
             first = await a;
             firstPage();
