@@ -182,7 +182,7 @@ async function createApp(opts = {}) {
     const viewers = createViewerResolver({ auth, config, network, revocations });
     // Community's public activity, read directly from its own tables for the one feed (OpenVibe.Network
     // server/feed/). Pulse reads Network's feed now; there is no local Pulse store and no collector.
-    const activity = createActivity({ db, config });
+    const activity = createActivity({ db, config, fetchImpl: opts.fetchImpl || globalThis.fetch });
     // The menu's Feed and Pulse: one proxy to Network (feed.item@1), forwarding the person's own token.
     const feedProxy = createFeedProxy({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch });
     app.locals.feedProxy = feedProxy;
