@@ -16,6 +16,7 @@
  * text is capped at 280 on one line.
  */
 const { sqlTime } = require('../http/v1');
+const forumLinks = require('../comments/forum-links');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const https = (u) => { try { const x = new URL(String(u)); return x.protocol === 'https:' ? x.href.slice(0, 2000) : null; } catch { return null; } };
@@ -47,8 +48,39 @@ const counts = (c) => {
     return out;
 };
 
-function createActivity({ db, config = {} } = {}) {
+/** Whether a forum thread that is a view of another product's item may be listed: the item must still be public now.
+ *  Around OpenVibe asks Network's feed; a Live VOD/clip or a Pics picture asks its product (the same answers the
+ *  forum's own read gate uses, server/forum/service.js threadFor). Anything else is Community's own thread. An answer
+ *  that failed or did not come counts as private. */
+async function itemStillPublic(row, fetchImpl) {
+    const key = row.external_key ? String(row.external_key) : '';
+    const around = row.space === 'around';
+    if (!key || (!around && !/^(live|pics):/.test(key))) return true;
+    const [service, type, ...rest] = key.split(':');
+    const ref = { service, type, id: rest.join(':') };
+    try {
+        return !!(around ? await forumLinks.publicFeedItem(ref, fetchImpl) : await forumLinks.publicExternalItem(ref, fetchImpl));
+    } catch { return false; }
+}
+
+const ITEM_CHECKS_AT_ONCE = 8;
+
+function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) {
     const base = String(config.baseUrl || 'https://openvibe.community').replace(/\/+$/, '');
+
+    /** The rows whose thread may be listed now, in their order. Each item is asked once per call, a few at a time; no
+     *  answer is kept between calls, so an item made private leaves the next poll and one made public comes back. */
+    async function publicRows(rows) {
+        const keys = [...new Set(rows.filter((r) => r.external_key).map((r) => `${r.space}|${r.external_key}`))];
+        const answers = new Map();
+        for (let i = 0; i < keys.length; i += ITEM_CHECKS_AT_ONCE) {
+            await Promise.all(keys.slice(i, i + ITEM_CHECKS_AT_ONCE).map(async (k) => {
+                const cut = k.indexOf('|');
+                answers.set(k, await itemStillPublic({ space: k.slice(0, cut), external_key: k.slice(cut + 1) }, fetchImpl));
+            }));
+        }
+        return rows.filter((r) => !r.external_key || answers.get(`${r.space}|${r.external_key}`) === true);
+    }
 
     async function pastes(since, limit) {
         const rows = await db.prepare(`SELECT p.slug, p.title, p.content, p.origin, p.type, p.screenshot_url, p.views, p.likes, p.created_at,
@@ -84,7 +116,7 @@ function createActivity({ db, config = {} } = {}) {
     }
 
     async function threads(since, limit) {
-        const rows = await db.prepare(`SELECT t.id, t.slug AS thread_slug, t.title, t.created_at, t.author_subject, t.origin, t.views, t.score, t.reply_count, s.slug AS space,
+        const rows = await db.prepare(`SELECT t.id, t.slug AS thread_slug, t.title, t.created_at, t.author_subject, t.origin, t.views, t.score, t.reply_count, t.external_key, s.slug AS space,
                 (SELECT b.body_markdown FROM posts b WHERE b.thread_id = t.id AND b.is_opening = 1 AND b.deleted_at IS NULL LIMIT 1) AS opening
             FROM threads t JOIN spaces s ON s.id = t.space_id
             WHERE s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
@@ -94,7 +126,7 @@ function createActivity({ db, config = {} } = {}) {
               AND NOT EXISTS (SELECT 1 FROM post_pastes pp JOIN posts o ON o.id = pp.post_id JOIN pastes pa ON pa.id = pp.paste_id
                     WHERE o.thread_id = t.id AND o.is_opening = 1 AND pa.deleted_at IS NULL AND pa.visibility = 'public' AND pa.burn_after_read = 0)
             ORDER BY t.created_at DESC LIMIT ?`).all(since, limit);
-        return rows.map((t) => ({
+        return (await publicRows(rows)).map((t) => ({
             service: 'community', type: 'thread', id: String(t.id),
             title: clean(t.title, 300) || 'A thread', text: clean(t.opening, 280),
             url: `${base}/forum/${encodeURIComponent(t.space)}/${encodeURIComponent(t.thread_slug || '')}`,
@@ -105,7 +137,7 @@ function createActivity({ db, config = {} } = {}) {
     }
 
     async function posts(since, limit) {
-        const rows = await db.prepare(`SELECT p.id, p.body_markdown, p.created_at, p.author_subject, p.origin, t.title, t.slug AS thread_slug, s.slug AS space,
+        const rows = await db.prepare(`SELECT p.id, p.body_markdown, p.created_at, p.author_subject, p.origin, t.title, t.slug AS thread_slug, t.external_key, s.slug AS space,
                 (SELECT COUNT(*) FROM post_reactions r WHERE r.post_id = p.id) AS likes,
                 ct.comment_count
             FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
@@ -114,7 +146,7 @@ function createActivity({ db, config = {} } = {}) {
               AND s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
               AND p.created_at >= ?
             ORDER BY p.created_at DESC LIMIT ?`).all(since, limit);
-        return rows.map((p) => ({
+        return (await publicRows(rows)).map((p) => ({
             service: 'community', type: 'post', id: String(p.id),
             title: `Re: ${clean(p.title, 280)}`, text: clean(p.body_markdown, 280),
             url: `${base}/forum/${encodeURIComponent(p.space)}/${encodeURIComponent(p.thread_slug || '')}#post-${p.id}`,

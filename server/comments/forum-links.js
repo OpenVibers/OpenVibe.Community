@@ -146,8 +146,9 @@ async function updatePost(db, comment) {
         .run(post.thread_id, post.thread_id);
 }
 
+/** A paste's Pastes board thread follows the paste; a thread its author or a moderator deleted stays deleted. */
 async function hidePasteThread(db, slug, visible) {
-    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN ? THEN NULL ELSE ov_now() END
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at WHEN ? THEN NULL ELSE ov_now() END
         WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
         .run(visible ? 1 : 0, `community:paste:${slug}`);
 }

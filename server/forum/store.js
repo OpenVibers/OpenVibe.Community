@@ -278,7 +278,8 @@ async function setSpaceMembersOnly(db, id, owner) {
 }
 
 async function softDeleteThread(db, id) {
-    return (await db.prepare('UPDATE threads SET deleted_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(id)).changes;
+    // deleted_by_person: making its paste public again (or an Undo of the paste's delete) must not bring it back.
+    return (await db.prepare('UPDATE threads SET deleted_at = ov_now(), deleted_by_person = true WHERE id = ? AND deleted_at IS NULL').run(id)).changes;
 }
 
 /** Threads a subject opened since `sinceSql` (a datetime modifier, e.g. '-1 day'); deleted ones count. */

@@ -121,7 +121,9 @@ Moments feeds read it.
   (`server/pastes/review-retry.js`, `COMMUNITY_REVIEW_RETRY_MS`, off at 0) restores it when a later review says
   `fine`. Text pastes are not reviewed. `paste.review_category`, `review_status`, `review_report_id`,
   `reviewed_at` and the requested fields are in the paste shape; the enforcement lives in `server/pastes/review.js`.
-  Tests: `test/paste-review.test.js`.
+  A hidden, quarantined or pending picture stays its owner's alone on every path: `PUT /api/pastes/:slug`, the bulk
+  action and the share sheet (`PUT /api/v1/paste/:slug/share`) refuse a public, link or people audience with 409
+  `paste.review_hidden`, and the sheet offers only private. Tests: `test/paste-review.test.js`.
 - **Addresses**: a public paste's canonical address is `/p/<title-slug>-<public_id>`. The
   `public_id` is 8 base58 characters, generated once (migration 0021; existing rows are filled by
   `scripts/backfill-paste-public-ids.js` in batches, and a read fills one lazily). The title slug is
@@ -883,7 +885,7 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 - Games: https://openvibe.games (OpenVibers/OpenVibe.Games)
 
 <!-- versions:start -->
-- openvibe-contracts: v0.496.0
+- openvibe-contracts: v0.497.0
 - openvibe-sdk: v0.246.0
-- openvibe-shared: v4.518.0
+- openvibe-shared: v4.519.0
 <!-- versions:end -->
