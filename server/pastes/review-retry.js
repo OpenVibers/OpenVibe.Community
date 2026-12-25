@@ -17,14 +17,16 @@ function createReviewRetry({ db, review, intervalMs = Number(process.env.COMMUNI
         return new Date(Date.now() + seconds * 1000).toISOString().replace('T', ' ').slice(0, 19);
     }
 
-    async function restore(row) {
+    /** reviewedUrl: the picture the clearing answer was about; a paste showing another picture is left to that one's review. */
+    async function restore(row, reviewedUrl = row.screenshot_url) {
         const visibility = row.review_requested_visibility || 'private';
         const nsfw = Number(row.review_requested_nsfw) || 0;
         const audience = row.review_requested_audience
             || (visibility === 'public' ? 'public' : visibility === 'unlisted' ? 'link' : 'private');
-        // Only a paste still cleared: a new review (a replaced picture) that made it pending or hidden meanwhile keeps it closed.
-        const n = (await db.prepare("UPDATE pastes SET visibility = ?, is_nsfw = ? WHERE id = ? AND review_status = 'clear' AND review_category = 'fine'")
-            .run(visibility, nsfw, row.id)).changes;
+        // Only a paste still cleared and still showing the picture that was cleared: a new review (a replaced picture) that
+        // made it pending or hidden meanwhile, or a replacement whose review has not answered yet, keeps it closed.
+        const n = (await db.prepare("UPDATE pastes SET visibility = ?, is_nsfw = ? WHERE id = ? AND review_status = 'clear' AND review_category = 'fine' AND screenshot_url = ?")
+            .run(visibility, nsfw, row.id, reviewedUrl)).changes;
         if (!n) return false;
         let shared = true;
         await db.prepare("UPDATE shares SET audience = ?, revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?")
@@ -48,7 +50,7 @@ function createReviewRetry({ db, review, intervalMs = Number(process.env.COMMUNI
         for (const row of rows) {
             const updated = await review.reviewPaste(db, row, row.screenshot_url);
             if (!updated) { failed++; continue; }
-            if (updated.review_category === 'fine') { await restore(updated); cleared++; continue; }
+            if (updated.review_category === 'fine' && updated.review_status === 'clear') { if (await restore(updated, row.screenshot_url)) cleared++; else failed++; continue; }
             if (updated.review_status === 'hidden' || updated.review_status === 'quarantined') { closed++; continue; }
             const attempts = Number(row.review_attempts || 0) + 1;
             await db.prepare('UPDATE pastes SET review_attempts = ?, review_next_at = ? WHERE id = ?').run(attempts, nextAt(attempts), row.id);

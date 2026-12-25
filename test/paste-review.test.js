@@ -233,8 +233,9 @@ const PNG = (() => {
             assert.strictEqual(await anonStatus(api), 200, `${title}: a public picture's thread is on the board`);
             assert.ok(await onBoard(`item-${row.id}`), `${title}: and in the board list`);
             if (requested !== 'public') {
-                await t.db.prepare('UPDATE pastes SET review_requested_visibility = ?, review_requested_audience = ? WHERE slug = ?')
-                    .run(requested, requested === 'unlisted' ? 'link' : requested, slug);
+                // The owner's wish, set the way an owner sets it: the share sheet (a picture reviewed before it is re-reviewed).
+                const set = await share(alexJwt, slug, { audience: requested === 'unlisted' ? 'link' : requested });
+                assert.strictEqual(set.status, 200, set.text);
             }
             const paste = await t.db.prepare('SELECT * FROM pastes WHERE slug = ?').get(slug);
             return { slug, api, paste, item: `item-${row.id}`, page: `/forum/pastes/item-${row.id}` };
@@ -316,6 +317,114 @@ const PNG = (() => {
             const row = await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(c.slug);
             assert.strictEqual(row.visibility, 'private');
             assert.strictEqual(await anonStatus(c.api), 404);
+        });
+
+        await check('a late fine for the old picture does not reopen a paste whose new picture a newer review hid', async () => {
+            const c = await discussed('Censored mid-retry');
+            state.fail = true;
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            state.fail = false; state.category = 'fine';
+            const adminJwt = net.sign({ id: 1, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex', role: 'admin' });
+            let censored = null;
+            state.onReview = async () => {
+                // While Vision looks at the old picture, staff replace it and the new picture's review hides it.
+                state.category = 'sex_acts';
+                const fd = new FormData();
+                fd.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'new.png');
+                censored = await t.get(`/api/pastes/${c.slug}/censor`, { method: 'POST', body: fd, cookies: [`ov_token=${adminJwt}`] });
+                state.category = 'fine';
+            };
+            await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            assert.ok(censored, 'the newer review ran while the retry waited');
+            const row = await t.db.prepare('SELECT visibility, review_status, review_category FROM pastes WHERE slug = ?').get(c.slug);
+            assert.deepStrictEqual([row.visibility, row.review_status, row.review_category], ['private', 'hidden', 'sex_acts'], `censor ${censored.status}: ${JSON.stringify(row)}`);
+            assert.strictEqual(await anonStatus(`/p/${c.slug}`), 404);
+            assert.strictEqual(await anonStatus(c.api), 404);
+        });
+
+        await check('two picture replacements answered out of order: the later picture\'s hide stands, and the owner cannot reopen it', async () => {
+            const c = await discussed('Censored twice');
+            const adminJwt = net.sign({ id: 1, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex', role: 'admin' });
+            const censor = async () => {
+                const fd = new FormData();
+                fd.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'new.png');
+                return await t.get(`/api/pastes/${c.slug}/censor`, { method: 'POST', body: fd, cookies: [`ov_token=${adminJwt}`] });
+            };
+            let second = null;
+            state.fail = false; state.category = 'fine';
+            state.onReview = async () => { state.category = 'sex_acts'; second = await censor(); state.category = 'fine'; };
+            const first = await censor();   // its review answers fine, after the second picture's review hid the paste
+            assert.deepStrictEqual([first.status, second && second.status], [200, 200]);
+            const row = await t.db.prepare('SELECT visibility, review_status, review_category FROM pastes WHERE slug = ?').get(c.slug);
+            assert.deepStrictEqual([row.visibility, row.review_status, row.review_category], ['private', 'hidden', 'sex_acts'], JSON.stringify(row));
+            const publish = await t.get(`/api/pastes/${c.slug}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ visibility: 'public' }), cookies: [`ov_token=${alexJwt}`] });
+            assert.deepStrictEqual([publish.status, publish.json().code], [409, 'paste.review_hidden'], 'the owner cannot re-publish it');
+            assert.strictEqual(await anonStatus(`/p/${c.slug}`), 404);
+            assert.strictEqual(await anonStatus(c.api), 404);
+        });
+
+        await check('a clearing retry does not publish a picture replaced before its own review answered', async () => {
+            const c = await discussed('Replaced before restore');
+            state.fail = true;
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            state.fail = false; state.category = 'fine';
+            const retry = createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet });
+            const cleared = await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            await t.db.prepare('UPDATE pastes SET screenshot_url = ? WHERE id = ?').run('https://openvibe.media/o/med_replaced', c.paste.id);
+            assert.strictEqual(await retry.restore(cleared, c.paste.screenshot_url), false);
+            assert.strictEqual((await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(c.slug)).visibility, 'private');
+            assert.strictEqual(await anonStatus(c.api), 404);
+        });
+
+        await check('an owner who makes a pending picture private through the paste API keeps it private when a retry clears it', async () => {
+            const c = await discussed('Kept private via the paste API');
+            state.fail = true;
+            await review.reviewPaste(t.db, c.paste, c.paste.screenshot_url);
+            const r = await t.get(`/api/pastes/${c.slug}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ visibility: 'private' }), cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(r.status, 200, r.text);
+            state.fail = false; state.category = 'fine';
+            await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            const row = await t.db.prepare('SELECT visibility, review_status FROM pastes WHERE slug = ?').get(c.slug);
+            assert.deepStrictEqual([row.visibility, row.review_status], ['private', 'clear']);
+            assert.strictEqual(await shareAudience(c.slug), 'private', 'the share row stays private');
+            assert.strictEqual(await anonStatus(`/p/${c.slug}`), 404, 'nobody else can open it');
+            assert.strictEqual(await anonStatus(c.api), 404, 'its board thread stays hidden');
+        });
+
+        await check('a link-only picture whose replacement could not be reviewed comes back link-only, not as it was uploaded', async () => {
+            const c = await discussed('Link-only, then censored');
+            const r = await share(alexJwt, c.slug, { audience: 'link' });
+            assert.strictEqual(r.status, 200, r.text);
+            const adminJwt = net.sign({ id: 1, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex', role: 'admin' });
+            const fd = new FormData();
+            fd.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'new.png');
+            state.fail = true;
+            const censored = await t.get(`/api/pastes/${c.slug}/censor`, { method: 'POST', body: fd, cookies: [`ov_token=${adminJwt}`] });
+            assert.strictEqual(censored.status, 200, censored.text);
+            state.fail = false; state.category = 'fine';
+            await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            const row = await t.db.prepare('SELECT visibility, review_status FROM pastes WHERE slug = ?').get(c.slug);
+            assert.deepStrictEqual([row.visibility, row.review_status], ['unlisted', 'clear']);
+            assert.strictEqual(await shareAudience(c.slug), 'link');
+            assert.strictEqual(await anonStatus(c.api), 404, 'a link-only paste has no board thread');
+        });
+
+        await check('a failed review whose share row could not be closed still keeps the picture its owner\'s alone', async () => {
+            const c = await discussed('Share close failed');
+            state.fail = true;
+            // The database refuses the share row's close on the failure path (a lock timeout, a dropped connection).
+            const flaky = new Proxy(t.db, { get(o, k) {
+                if (k === 'prepare') return (sql) => (/^UPDATE shares SET audience = 'private'/.test(sql) ? { run: async () => { throw new Error('shares refused'); } } : o.prepare(sql));
+                const v = o[k]; return typeof v === 'function' ? v.bind(o) : v;
+            } });
+            const row = await review.reviewPaste(flaky, c.paste, c.paste.screenshot_url);
+            assert.deepStrictEqual([row.visibility, row.review_status], ['private', 'pending']);
+            assert.strictEqual(await shareAudience(c.slug), 'public', 'the share row stayed open');
+            assert.strictEqual(await anonStatus(`/p/${c.slug}`), 404, 'a signed-out visitor cannot open the unreviewed picture');
+            assert.strictEqual(await anonStatus(`/p/${c.slug}/screenshot`), 404, 'nor its picture');
+            assert.strictEqual((await as(samJwt, `/p/${c.slug}`)).status, 404, 'nor another person');
+            assert.strictEqual((await as(alexJwt, `/p/${c.slug}`)).status, 200, 'its owner still can');
+            assert.strictEqual(await anonStatus(c.api), 404, 'and its board thread is hidden');
         });
 
         await check('migration 0051 hides the board threads the review left on the board before this change', async () => {

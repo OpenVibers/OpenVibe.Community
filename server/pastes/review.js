@@ -22,6 +22,16 @@ const { serviceAuth } = require('openvibe-contracts');
  */
 const reviewHidden = (p) => Boolean(p) && (p.review_status === 'pending' || ['sex_acts', 'minor_sexual'].includes(p.review_category));
 
+// The failure path records the paste's current audience for the retry: after an earlier review, or with no request kept.
+const RECORD_NOW = "(review_status IN ('clear', 'hidden', 'quarantined') OR (review_status IS NULL AND review_requested_visibility IS NULL))";
+
+/**
+ * An audience set by hand while a review is pending (only private is accepted then) is the one a clearing retry
+ * restores, as recording-pictures.js does for a recording's audience. SET clauses for the hand_audience writers.
+ */
+const HELD_REQUEST = (visibility, audience) => `review_requested_visibility = CASE WHEN review_status = 'pending' THEN ${visibility} ELSE review_requested_visibility END,
+    review_requested_audience = CASE WHEN review_status = 'pending' THEN ${audience} ELSE review_requested_audience END`;
+
 function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const base = String((config.vision && config.vision.url) || process.env.OV_VISION_URL || process.env.VISION_URL || '').replace(/\/+$/, '');
     const enabled = Boolean(base && config.oauth && config.oauth.clientSecret);
@@ -75,18 +85,27 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         await require('../comments/forum-links').hidePasteThread(db, paste.slug, false);
     }
 
-    /** Write one category. Exported so a test or an operator route can apply the same three labels. */
-    async function applyCategory(db, paste, category, reportId = null) {
+    /**
+     * Write one category. Exported so a test or an operator route can apply the same three labels. Given the picture
+     * the answer is about (imageUrl), it is written only while the paste still shows that picture: a late answer about
+     * a replaced picture must not overwrite the newer picture's review (a stale "fine" would reopen a hidden paste).
+     */
+    async function applyCategory(db, paste, category, reportId = null, imageUrl = null) {
         if (!['fine', 'sex_acts', 'minor_sexual'].includes(category)) throw new Error(`unknown review category: ${category}`);
         if (category === 'minor_sexual' && reportId && !/^vor_[0-9A-HJKMNP-TV-Z]{26}$/.test(reportId)) throw new Error('invalid operator report id');
+        const same = imageUrl ? ' AND screenshot_url = ?' : '';
+        const pic = imageUrl ? [imageUrl] : [];
+        let n;
         if (category === 'fine') {
-            await db.prepare("UPDATE pastes SET review_category = 'fine', review_status = 'clear', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?").run(paste.id);
+            n = (await db.prepare(`UPDATE pastes SET review_category = 'fine', review_status = 'clear', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?${same}`).run(paste.id, ...pic)).changes;
         } else if (category === 'sex_acts') {
-            await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'sex_acts', review_status = 'hidden', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?").run(paste.id);
+            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'sex_acts', review_status = 'hidden', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?${same}`).run(paste.id, ...pic)).changes;
         } else {
-            await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'minor_sexual', review_status = 'quarantined', review_report_id = ?, reviewed_at = ov_now() WHERE id = ?").run(reportId, paste.id);
+            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'minor_sexual', review_status = 'quarantined', review_report_id = ?, reviewed_at = ov_now() WHERE id = ?${same}`).run(reportId, paste.id, ...pic)).changes;
             log.error(`[Pastes] ${paste.slug} quarantined: sexual content involving a minor; operator report ${reportId || '(missing)'}`);
         }
+        // The picture was replaced while Vision looked at the old one: the newer picture's review decides, not this answer.
+        if (!n) return await db.prepare('SELECT * FROM pastes WHERE id = ?').get(paste.id);
         // The share row closes after the paste is marked: a share-sheet change in between then either sees the mark
         // (and is refused) or lands first and is closed here.
         if (category !== 'fine') await closeShares(db, paste);
@@ -100,11 +119,20 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         if (!enabled || !paste || paste.type !== 'screenshot' || !imageUrl) return null;
         try {
             const out = await classify({ paste, imageUrl });
-            const row = await applyCategory(db, paste, out.category, out.report && out.report.id ? out.report.id : null);
+            const row = await applyCategory(db, paste, out.category, out.report && out.report.id ? out.report.id : null, imageUrl);
             if (out.category === 'sex_acts') log.warn(`[Pastes] ${paste.slug} hidden: the review found sex acts or porn`);
             return row;
         } catch (err) {
-            await db.prepare("UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_status = 'pending' WHERE id = ?").run(paste.id);
+            // A paste that was reviewed before (a replaced picture), or one older than the review, keeps the audience it
+            // has now for the retry, read in this statement (the upload's request is stale: a later link-only choice must
+            // not come back public). A new upload's request is already written, and a pending one keeps the one it has.
+            await db.prepare(`UPDATE pastes SET
+                    review_requested_audience = CASE WHEN ${RECORD_NOW} THEN COALESCE((SELECT s.audience FROM shares s
+                        WHERE s.service = 'community' AND s.kind = 'paste' AND s.resource_id = pastes.slug),
+                        CASE visibility WHEN 'public' THEN 'public' WHEN 'unlisted' THEN 'link' ELSE 'private' END) ELSE review_requested_audience END,
+                    review_requested_visibility = CASE WHEN ${RECORD_NOW} THEN visibility ELSE review_requested_visibility END,
+                    review_requested_nsfw = CASE WHEN ${RECORD_NOW} THEN is_nsfw ELSE review_requested_nsfw END,
+                    visibility = 'private', is_nsfw = 1, review_status = 'pending' WHERE id = ?`).run(paste.id);
             await closeShares(db, paste).catch(() => {});
             // Not swallowed: a thread left on the board would publish what was said under a private paste.
             await hideThread(db, paste);
@@ -116,4 +144,4 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
     return { enabled, classify, reviewPaste, applyCategory, closeShares };
 }
 
-module.exports = { createPasteReview, reviewHidden };
+module.exports = { createPasteReview, reviewHidden, HELD_REQUEST };
