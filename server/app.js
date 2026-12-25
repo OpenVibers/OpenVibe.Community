@@ -826,6 +826,15 @@ async function createApp(opts = {}) {
         html(res, out.body, out.status);
     }));
 
+    /** A comment form's paste that is not there, has burned or burns after reading (it takes no comments): its page. */
+    const pasteLookFailed = (res, err) => {
+        if (!err || err.name !== 'PasteError' || ![404, 409, 410].includes(err.status)) return false;
+        if (err.status === 410) html(res, pages.errorPage({ status: 410, title: 'This paste has burned', message: 'It was set to burn after reading, and it has been read.' }), 410);
+        else if (err.status === 409) html(res, pages.errorPage({ status: 409, title: 'No comments here', message: 'This paste burns after reading, so it takes no comments.' }), 409);
+        else html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
+        return true;
+    };
+
     // No-JS comment form: signed in, the cookie (SameSite=Lax) and no Origin from another site, as on /c/:accessId.
     // The thread opens on the first comment; the comment service decides the rest (visibility, lock, blocks, limits).
     app.post('/p/:slug/comments', withUser, express.urlencoded({ extended: false, limit: '64kb' }), commentForm.parse, wrap(async (req, res, next) => {
@@ -836,8 +845,9 @@ async function createApp(opts = {}) {
         try {
             if (!SLUG_RE.test(slug)) throw new v1.ApiError(404, 'ref.not_found', 'No such paste');
             // The URL may be the canonical title+id form; the comment thread is keyed by the paste's stored
-            // slug, so resolve the paste first and keep the stable ref.
-            const found = await source.getPaste(slug, { ...ctxOf(req), noView: true });
+            // slug, so resolve the paste first and keep the stable ref. Only a look: a burn-after-read paste takes no
+            // comments, and this form never spends its read (409, or 410 once read).
+            const found = await source.getPaste(slug, { ...ctxOf(req), noView: true, look: true });
             const stable = found.slug;
             back = `/p/${encodeURIComponent(found.canonical_slug || stable)}`;
             if (!req.viewer || !req.viewer.subject) return res.redirect(303, `/auth/login?next=${encodeURIComponent(back)}`);
@@ -847,6 +857,7 @@ async function createApp(opts = {}) {
             return res.redirect(303, `${back}#comment-${out.comment.id}`);
         } catch (err) {
             if (!(err instanceof v1.ApiError) && !(err && err.name === 'PasteError')) return next(err);
+            if (pasteLookFailed(res, err)) return;
             if (err.status === 401) return res.redirect(303, `/auth/login?next=${encodeURIComponent(back)}`);
             if (err.status === 404) return html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
             return html(res, pages.errorPage({ status: err.status, title: err.status === 429 ? 'Slow down' : 'That did not work', message: err.message }), err.status);
@@ -856,24 +867,24 @@ async function createApp(opts = {}) {
     app.post('/p/:slug/comments/delete', withUser, express.urlencoded({ extended: false, limit: '4kb' }), wrap(async (req, res, next) => {
         if (req.get('origin') && req.get('origin') !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
         try {
-            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
+            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true, look: true });
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
             const out = await comments.remove(req.viewer, id, pasteRef(found.slug));
             const at = `/p/${encodeURIComponent(found.canonical_slug || found.slug)}`;
             return res.redirect(303, out && out.undo ? `${at}?deleted=${id}#comments` : `${at}#comments`);
-        } catch (err) { return next(err); }
+        } catch (err) { if (!pasteLookFailed(res, err)) next(err); }
     }));
     // Undo a comment's delete (plan §U.2): its author, for two minutes, from the bar the delete left.
     app.post('/p/:slug/comments/restore', withUser, express.urlencoded({ extended: false, limit: '4kb' }), wrap(async (req, res, next) => {
         if (req.get('origin') && req.get('origin') !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
         try {
-            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
+            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true, look: true });
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
             await comments.restore(req.viewer, id);
             return res.redirect(303, `/p/${encodeURIComponent(found.canonical_slug || found.slug)}#comments`);
-        } catch (err) { return next(err); }
+        } catch (err) { if (!pasteLookFailed(res, err)) next(err); }
     }));
 
     // Raw text is served here, the screenshot link is the stored Media URL.
@@ -881,6 +892,8 @@ async function createApp(opts = {}) {
     app.get('/p/:slug/raw', withUser, async (req, res) => {
         if (!SLUG_RE.test(req.params.slug)) return notFound(res);
         try {
+            // A HEAD request carries no body, so it is never a burn paste's read (the download link's rule).
+            if (req.method === 'HEAD' && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
             const out = await app.locals.pastes.raw(req.viewer, req.params.slug, ctxOf(req));
             if (out.redirect) return res.redirect(302, out.redirect);
             res.set('X-Content-Type-Options', 'nosniff').set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -982,7 +995,8 @@ async function createApp(opts = {}) {
     app.get('/new', withUser, wrap(async (req, res) => {
         let fork = null;
         if (req.query.fork && SLUG_RE.test(String(req.query.fork))) {
-            try { const p = await source.getPaste(String(req.query.fork), { ...ctxOf(req), noView: true }); if (p && p.type === 'paste') fork = p; } catch { /* no fork, plain form */ }
+            // A look: only a burn-after-read paste's owner gets it in the form, and nobody else's open spends its read.
+            try { const p = await source.getPaste(String(req.query.fork), { ...ctxOf(req), noView: true, look: true }); if (p && p.type === 'paste') fork = p; } catch { /* no fork, plain form */ }
         }
         html(res, pages.newPage({ user: req.user, fork }));
     }));
