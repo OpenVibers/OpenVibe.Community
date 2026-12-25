@@ -220,11 +220,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         if (!thread) fail(404, 'thread.not_found', 'No such thread');
         if (!await mappedItemPublic(thread)) fail(404, 'thread.not_found', 'No such thread');
         // Around OpenVibe: the item must still be public in the feed (Network's word, kept a minute).
-        if (space.slug === 'around' && thread.external_key) {
-            const [service, type, ...rest] = thread.external_key.split(':');
-            if (!await forumLinks.publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl)) fail(404, 'thread.not_found', 'No such thread');
-        }
+        if (!await aroundPublic(thread, space.slug)) fail(404, 'thread.not_found', 'No such thread');
         return { space, thread };
+    }
+
+    /** An Around OpenVibe thread is shown only while its feed item is public (forum-links.js aroundThreadPublic). */
+    const aroundPublic = async (row, spaceSlug) => await forumLinks.aroundThreadPublic(spaceSlug, row.external_key, fetchImpl);
+
+    /**
+     * Up to `limit` rows of `read(limit, offset)` (rows with space_slug and external_key) left after the Around
+     * OpenVibe check, reading on while rows are dropped (five pages at most), so a list stays full.
+     */
+    async function keepAroundPublic(read, limit) {
+        const out = [];
+        for (let offset = 0, page = 0; out.length < limit && page < 5; page++) {
+            const rows = await read(limit, offset);
+            offset += rows.length;
+            const shown = await Promise.all(rows.map((r) => aroundPublic(r, r.space_slug)));
+            out.push(...rows.filter((_, i) => shown[i]));
+            if (rows.length < limit) break;
+        }
+        return out.slice(0, limit);
     }
 
     async function mappedItemPublic(thread) {
@@ -745,7 +761,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (person(v) || moderator(v)) vis.push('members');
             if (moderator(v)) vis.push('staff');
             const rows = await store.listSpaces(db, vis);
-            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id));
+            const around = rows.find((r) => r.slug === 'around');
+            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id),
+                new Map(around ? [[around.id, (l) => aroundPublic(l, 'around')]] : []));
             const projections = await authors.projectionsFor([...rows.map((r) => r.members_only_owner), ...[...last.values()].map((l) => l.author_subject)]);
             const shaped = await Promise.all(rows.map(async (r) => {
                 const sp = await shapeSpace(r, await membersOnly(r.members_only_owner, projections));
@@ -874,10 +892,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (q.category && !category) fail(404, 'category.not_found', 'No such category in this forum');
             const statuses = STATUSES[space.thread_kind] || [];
             if (q.status && !statuses.includes(q.status)) fail(400, 'thread.invalid_status', statuses.length ? `status is one of ${statuses.join(', ')}` : 'Threads in this forum have no status');
-            const externalBoard = ['videos', 'clips', 'pictures'].includes(space.slug);
+            const externalBoard = ['videos', 'clips', 'pictures', 'around'].includes(space.slug);
             const { rows, total: storedTotal } = await store.listThreads(db, space.id, { sort, limit: externalBoard ? 1000 : perPage,
                 offset: externalBoard ? 0 : (page - 1) * perPage, now: q.now || new Date(), categoryId: category ? category.id : null, status: q.status || null });
-            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) ? row : null))).filter(Boolean) : rows;
+            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) && await aroundPublic(row, space.slug) ? row : null))).filter(Boolean) : rows;
             const total = externalBoard ? visibleRows.length : storedTotal;
             const publicRows = externalBoard ? visibleRows.slice((page - 1) * perPage, page * perPage) : visibleRows;
             const index = await this.listSpaces(v);
@@ -1187,9 +1205,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
                    WHERE p.deleted_at IS NULL AND t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}) AS posts,
                 (SELECT COUNT(DISTINCT p.author_subject) FROM posts p WHERE p.deleted_at IS NULL AND p.author_subject IS NOT NULL AND p.origin = 'user') AS people`).get();
-            const newest = await db.prepare(`SELECT t.title, t.slug, s.slug AS space FROM threads t JOIN spaces s ON s.id = t.space_id
+            const [newest] = await keepAroundPublic(async (limit, offset) => await db.prepare(`SELECT t.title, t.slug, t.external_key, s.slug AS space, s.slug AS space_slug
+                FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}
-                ORDER BY t.created_at DESC, t.id DESC LIMIT 1`).get();
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(limit, offset), 1);
             return { topics: Number(row.topics) || 0, posts: Number(row.posts) || 0, people: Number(row.people) || 0,
                 newest: newest ? { title: newest.title, url: `/forum/${newest.space}/${newest.slug}` } : null };
         },
@@ -1487,7 +1506,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** Latest threads in public spaces, with their opening post (sitemap, feeds). */
         async recentPublic({ limit = 50, space = null } = {}) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit, spaceSlug: space });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset, spaceSlug: space }), limit);
             const opening = db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1');
             return (await Promise.all(rows.map(async (t) => ({ ...t, opening: (await opening.get(t.id) || {}).body_markdown || '' }))));
         },
@@ -1497,7 +1516,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** The newest threads in public, open spaces, with author names, for the network menu card's fallback. */
         async newestPublic(limit = 12) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset }), limit);
             const projections = await authors.projectionsFor(rows.map((r) => r.author_subject));
             return rows.map((r) => ({ ...r, author: authors.author(r.author_subject, r.origin, projections) }));
         },
@@ -1505,7 +1524,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /** The six threads with the most live replies in the last seven days, for the network menu card. */
         async hotThisWeek(limit = 6) {
             const since = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString().replace('T', ' ').slice(0, 19);
-            return (await store.hotThisWeek(db, { since, limit })).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
+            return (await keepAroundPublic((n, offset) => store.hotThisWeek(db, { since, limit: n, offset }), limit)).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
         },
     };
 }
