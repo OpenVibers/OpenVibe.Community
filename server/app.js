@@ -749,15 +749,19 @@ async function createApp(opts = {}) {
         if (!SLUG_RE.test(slug)) return { status: 404, body: pages.errorPage({ status: 404, title: 'Paste not found', message: 'That link does not point at a paste.' }) };
         // A twin is not a person reading: never consume a burn-after-read paste for one. Nor a link preview, a crawler
         // or a HEAD request: it gets a page that says nothing of the paste, and the read stays for the person.
-        const preview = !twin && isPreview(ctx);
-        if (twin || preview) {
+        if (!twin && isPreview(ctx)) {
+            // Asked as this viewer: a paste they may not see answers below exactly as it does to a person.
+            let burns = null;
+            try { burns = await app.locals.pastes.burnsAfterReading(viewer, slug); } catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
+            if (burns) return { status: 200, body: pages.burnPreviewPage() };
+        }
+        if (twin) {
             let row = await db.prepare('SELECT burn_after_read FROM pastes WHERE slug = ?').get(slug);
             if (!row) {
                 const id = require('./pastes/url').publicIdOfRef(slug);
                 if (id) row = await db.prepare('SELECT burn_after_read FROM pastes WHERE public_id = ?').get(id);
             }
-            if (twin && (!row || Number(row.burn_after_read))) return null;
-            if (preview && row && Number(row.burn_after_read)) return { status: 200, body: pages.burnPreviewPage() };
+            if (!row || Number(row.burn_after_read)) return null;
         }
         let paste;
         try {
@@ -914,10 +918,7 @@ async function createApp(opts = {}) {
         try {
             const ticket = /^[A-Za-z0-9_-]{16,64}$/.test(String(req.query.read || '')) ? String(req.query.read) : null;
             // A link preview or a crawler never spends a burning screenshot, and never sees it.
-            if (isPreview(ctxOf(req))) {
-                const burns = await db.prepare('SELECT burn_after_read FROM pastes WHERE (slug = ? OR public_id = ?) AND deleted_at IS NULL').get(req.params.slug, require('./pastes/url').publicIdOfRef(req.params.slug) || '');
-                if (burns && Number(burns.burn_after_read)) return notFound(res);
-            }
+            if (isPreview(ctxOf(req)) && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
             const read = await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug, { ticket });
             const row = await db.prepare('SELECT media_ref, screenshot_url, visibility, burn_after_read, locked FROM pastes WHERE (slug = ? OR public_id = ?) AND deleted_at IS NULL').get(req.params.slug, require('./pastes/url').publicIdOfRef(req.params.slug) || '');
             if (!row) return notFound(res);
@@ -950,7 +951,15 @@ async function createApp(opts = {}) {
         const { slug } = req.params;
         if (!SLUG_RE.test(slug)) return res.status(404).type('text/plain').send('Not found');
         let paste;
-        try { paste = await source.getPaste(slug, { ...ctxOf(req), noView: true }); }
+        try {
+            // A link preview, a crawler or a HEAD request never spends a burning screenshot here either (the screenshot's
+            // rule), and a HEAD never spends any burn paste: it carries no body, so it is never the read.
+            if (isPreview(ctxOf(req))) {
+                const burns = await app.locals.pastes.burnsAfterReading(req.viewer, slug);
+                if (burns && (burns.type === 'screenshot' || req.method === 'HEAD')) return res.status(404).type('text/plain').send('Not found');
+            }
+            paste = await source.getPaste(slug, { ...ctxOf(req), noView: true });
+        }
         catch (err) { if (err.status === 404 || err.status === 410) return res.status(err.status).type('text/plain').send('Not found'); throw err; }
         if (paste.locked) {
             try {

@@ -379,11 +379,18 @@ async function bumpViews(db, pasteId) {
     return Number((await db.prepare('UPDATE pastes SET views = views + 1 WHERE id = ? RETURNING views').get(pasteId)).views);
 }
 
-/** A burning screenshot's first page open holds its picture for that reader (the one-time address's hash). → held? */
-async function holdBurnRead(db, pasteId, hash, atMs) {
-    const r = await db.prepare('UPDATE pastes SET burn_hold = ?, burn_hold_at = ? WHERE id = ? AND burn_hold IS NULL AND deleted_at IS NULL RETURNING id')
-        .get(hash, atMs, pasteId);
-    return !!r;
+/**
+ * One read of a burn-after-read paste, in one statement: counts it and, when it is the first read and `hash` is given,
+ * holds the picture for that reader. Two reads at once never both see the first count, and the later one always sees
+ * the hold the first one made (it is not read from a row fetched before). → { views, burn_hold, burn_hold_at }, or
+ * null when the paste is already gone.
+ */
+async function readBurn(db, pasteId, hash, atMs) {
+    const r = await db.prepare(`UPDATE pastes SET views = views + 1,
+            burn_hold = CASE WHEN views = 0 AND burn_hold IS NULL THEN ? ELSE burn_hold END,
+            burn_hold_at = CASE WHEN views = 0 AND burn_hold IS NULL THEN ? ELSE burn_hold_at END
+        WHERE id = ? AND deleted_at IS NULL RETURNING views, burn_hold, burn_hold_at`).get(hash || null, hash ? atMs : null, pasteId);
+    return r ? { views: Number(r.views), burn_hold: r.burn_hold || null, burn_hold_at: r.burn_hold_at == null ? null : Number(r.burn_hold_at) } : null;
 }
 
 /** Takes the held picture once: true for exactly one caller, and only while the hold is younger than `sinceMs`. */
@@ -552,7 +559,7 @@ async function mapSet(db, system, type, id, targetType, targetId) {
 module.exports = { ensurePublicId, getByPublicId, canonicalForRef, canonicalSlug, publicIdOfRef,
     generateSlug, slugTaken, retireSlug, sanitizeTitle, detectLanguage,
     getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes,
-    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, holdBurnRead, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,
+    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, readBurn, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,
     setAi, setScreenshot, setVisibility, stats, statSeries, listForks, deleteAllForks,
     getProjections, upsertProjection, subjectsByUsername,
     mapGet, mapSet,

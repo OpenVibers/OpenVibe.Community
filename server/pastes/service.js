@@ -406,6 +406,14 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
         await burn(p);
     }
 
+    /** Counts one read of a burn paste on its current row (p takes its count and hold); a spent read ends in 410. */
+    async function readOnce(p, ticket) {
+        const r = await store.readBurn(db, p.id, ticket ? holdHash(ticket) : null, Date.now());
+        if (!r) fail(410, 'This paste has been burned after reading.');
+        Object.assign(p, r);
+        if (p.views > 1) await spent(p);
+    }
+
     // ── validation helpers ───────────────────────────────────
     function streamRefFor(v, body) {
         if (v.kind === 'service' && v.sourceRef) return JSON.stringify(v.sourceRef);
@@ -574,6 +582,19 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             return { slug: p.slug, public_id: p.public_id, canonical_slug: canonicalSlug(p), title: p.title, content: p.content, owner_subject: p.owner_subject || null };
         },
 
+        /**
+         * Does this paste burn after reading? → its type, or null. Asked for a link preview, a crawler or a HEAD request,
+         * which never read it: it counts nothing, and a paste this viewer may not see (private, deleted) or that has been read
+         * answers 404/410 here exactly as a read would, so the answer says no more than a person is told.
+         */
+        async burnsAfterReading(v, slug) {
+            const p = await visible(v, slug);
+            if (!Number(p.burn_after_read)) return null;
+            // Already read (its picture may still be held for that reader): a person would be told so, and so is this.
+            if (Number(p.views) > 0 && !isOwner(v, p)) fail(410, 'This paste has been burned after reading.');
+            return { type: p.type };
+        },
+
         /** The share state of a paste for the page: its audience and, for the recipient, their pending offer. */
         async shareState(v, p) { return await shareInfo(v, p); },
 
@@ -583,14 +604,12 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             // ?no_view=1 skips view counting, never the burn: any read of a burn paste is the read.
             if ((!ctx.noView || p.burn_after_read) && !isOwner(v, p)) {
                 if (p.burn_after_read) {
-                    p.views = await store.bumpViews(db, p.id);
-                    if (p.views > 1) await spent(p);
                     // The page open is the read; the picture it shows is a second request, so it is held for this
-                    // reader by a one-time address in its screenshot_url, and goes once that address is loaded.
-                    if (p.type === 'screenshot' && p.screenshot_url) {
-                        const ticket = crypto.randomBytes(18).toString('base64url');
-                        if (await store.holdBurnRead(db, p.id, holdHash(ticket), Date.now())) p.read_ticket = ticket;
-                    }
+                    // reader by a one-time address in its screenshot_url, and goes once that address is loaded. The
+                    // count and the hold are one statement, so a read at the same moment sees this hold and leaves it.
+                    const ticket = p.type === 'screenshot' && p.screenshot_url ? crypto.randomBytes(18).toString('base64url') : null;
+                    await readOnce(p, ticket);
+                    if (ticket && p.burn_hold === holdHash(ticket)) p.read_ticket = ticket;
                 } else {
                     await countView(v, p, ctx);
                 }
@@ -651,7 +670,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     };
                 } else {
                     if (p.views > 0) await spent(p);
-                    if (await store.bumpViews(db, p.id) > 1) await spent(p);
+                    await readOnce(p, null);
                 }
             }
             return { url: p.screenshot_url, take };

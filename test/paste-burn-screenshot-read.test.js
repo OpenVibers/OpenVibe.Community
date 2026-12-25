@@ -26,11 +26,12 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         return { status: res.status, headers: res.headers, buf, text: buf.toString('utf8'), json() { return JSON.parse(this.text); } };
     }
     let n = 0;
-    async function burnShot() {
+    async function burnShot(extra = {}) {
         const f = new FormData();
         f.append('keep_both', '1');
         f.append('title', `burning picture ${++n}`);
         f.append('burn_after_read', '1');
+        for (const [k, v] of Object.entries(extra)) f.append(k, v);
         f.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'shot.png');
         const r = await send('/api/pastes/screenshot', { who: alex, method: 'POST', body: f });
         assert.strictEqual(r.status, 201, r.text);
@@ -149,6 +150,81 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         assert.strictEqual(dl.status, 302);
         assert.strictEqual((await send(dl.headers.get('location'), { who: sam })).status, 200, 'the download goes to the held picture');
         assert.ok(isBurned(await send(viaDownload, { who: kim })));
+    });
+
+    await check('two page opens at once: the later one, which read the paste before the first one held it, leaves the hold', async () => {
+        const at = await burnShot();
+        const title = `burning picture ${n}`;
+        // The first open's count waits until the second open has read the paste; the second's count waits until the
+        // first open has its page (and its hold). On PostgreSQL two requests interleave like this by themselves.
+        const realPrepare = t.db.prepare.bind(t.db);
+        let secondCalled, firstPage;
+        const second = new Promise((r) => { secondCalled = r; });
+        const pageDone = new Promise((r) => { firstPage = r; });
+        let counts = 0;
+        t.db.prepare = (sql) => {
+            const st = realPrepare(sql);
+            if (!/views = views \+ 1/.test(sql)) return st;
+            const get = st.get.bind(st);
+            return { ...st, get: async (...a) => {
+                const k = ++counts;
+                if (k === 1) await second;
+                if (k === 2) { secondCalled(); await pageDone; }
+                return await get(...a);
+            } };
+        };
+        let first, later;
+        try {
+            const a = send(at, { who: sam });
+            const b = send(at, { who: kim });
+            first = await a;
+            firstPage();
+            later = await b;
+        } finally { t.db.prepare = realPrepare; }
+        assert.strictEqual(counts, 2);
+        assert.strictEqual(first.status, 200, first.text.slice(0, 200));
+        assert.ok(isBurned(later), `the later open: already read (${later.status})`);
+        const pic = await send(picOf(first.text), { who: sam });
+        assert.strictEqual(pic.status, 200, `the first reader still gets the picture: ${pic.status} ${pic.text.slice(0, 80)}`);
+        assert.ok(pic.buf.equals(PNG));
+        assert.ok((await t.db.prepare('SELECT deleted_at FROM pastes WHERE title = ?').get(title)).deleted_at, 'and then it is gone');
+    });
+
+    await check('a link preview or a HEAD request learns no more than a person: a private or burned paste is not found', async () => {
+        const missing = await send('/p/no-such-paste-1', { headers: { 'user-agent': 'Slackbot 1.0' } });
+        assert.strictEqual(missing.status, 404);
+        const priv = await burnShot({ visibility: 'private' });
+        assert.strictEqual((await send(priv, {})).status, 404, 'a person signed out: not found');
+        for (const ask of [{ headers: { 'user-agent': 'Slackbot-LinkExpanding 1.0' } }, { method: 'HEAD' }, { who: kim, headers: { 'user-agent': 'Discordbot/2.0' } }]) {
+            const r = await send(priv, ask);
+            assert.strictEqual(r.status, 404, `${JSON.stringify(ask.headers || ask.method)}: ${r.status}`);
+            assert.ok(!r.text.includes('burns after reading'));
+        }
+        assert.strictEqual((await send(priv, { who: alex, headers: { 'user-agent': 'Slackbot 1.0' } })).status, 200, 'its owner\'s preview still gets the short page');
+        const burned = await burnShot();
+        assert.strictEqual((await send(`${burned}/screenshot`, { who: sam })).status, 200, 'read once');
+        const late = await send(burned, { headers: { 'user-agent': 'Slackbot 1.0' } });
+        assert.strictEqual(late.status, 410, `a preview of a burned paste: ${late.status}`);
+        assert.ok(!late.text.includes('Open the link in your browser to read it'));
+    });
+
+    await check('the download link: a HEAD request or a link preview never spends the read', async () => {
+        const at = await burnShot();
+        for (const ask of [{ method: 'HEAD' }, { headers: { 'user-agent': 'Slackbot 1.0' } }]) {
+            const r = await send(`${at}/download`, ask);
+            assert.strictEqual(r.status, 404, `${JSON.stringify(ask)}: ${r.status} ${r.headers.get('location') || ''}`);
+        }
+        const page = await send(at, { who: sam });
+        assert.strictEqual(page.status, 200, 'the person it is for is still the first reader');
+        assert.strictEqual((await send(picOf(page.text), { who: sam })).status, 200);
+
+        const make = await send('/api/pastes', { who: alex, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'burning text', content: 'BURN-TEXT-1', burn_after_read: true }) });
+        assert.strictEqual(make.status, 201, make.text);
+        const text = `/p/${encodeURIComponent(make.json().paste.canonical_slug)}`;
+        assert.strictEqual((await send(`${text}/download`, { method: 'HEAD' })).status, 404, 'a HEAD of a burning text paste\'s download');
+        const dl = await send(`${text}/download`, { who: sam });
+        assert.strictEqual(dl.status, 200);
+        assert.strictEqual(dl.text, 'BURN-TEXT-1', 'its one read is still there');
     });
 
     await t.close();
