@@ -22,13 +22,21 @@ let SECRET, db, sent, failNext, accountSend, app, DANA, OLD, OTTO, evt;
     db = await testDb();
     {
         const missing = await uncovered(db, {
-            taskKeyed: ['spaces', 'comment_threads'],
+            // created_by is the only person column of both; erase() in ../server/identity/account-data.js sets it to NULL
+            // (the space or thread stays without them), so the service's own erase covers them. A bare name in taskKeyed
+            // is refused since openvibe-sdk 0.249.0: neither is a task child.
+            // subject_id is a person column since openvibe-sdk 0.249.0: each of these is exported and/or erased by subject_id in
+            // ../server/identity/account-data.js (votes, likes and reactions deleted with the counts recomputed; the rest deleted).
+            tables: ['spaces', 'comment_threads',
+                ...['paste_likes', 'comment_votes', 'thread_votes', 'post_reactions', 'thread_section_reactions', 'game_progress',
+                    'space_moderators', 'forum_follows', 'subject_projection', 'profile_module_pushes'].map((table) => ({ table, subject: 'subject_id' }))],
             exempt: {
                 account_data_events: 'the ledger of requests itself: which export and deletion Community applied',
                 pulse_quest_people: 'when the Quest badge scan last checked a person: exported as quest_checks.json and erased with them',
                 pulse_profile_revision: 'Network profile event ordering: exported as profile_feed_revision.json and erased with the person',
                 share_members: 'shares are erased by ../identity/account-data.js erase() (subject is jsonb)',
                 share_access_requests: 'shares are erased by ../identity/account-data.js erase() (subject is jsonb)',
+                token_revocations: 'Network\'s sign-in cutoff per person (openvibe-sdk/auth createPgRevocationStore): kept after deletion so tokens issued before it stay refused',
             },
         });
         assert.deepStrictEqual(missing, [], `a table with a person column is neither covered nor exempted: ${missing.join(', ')}`);
@@ -44,7 +52,7 @@ let SECRET, db, sent, failNext, accountSend, app, DANA, OLD, OTTO, evt;
     await db.prepare("INSERT INTO pastes (id, slug, owner_subject, title, content, likes) OVERRIDING SYSTEM VALUE VALUES (1, 'p1', ?, 'mine, answered', 'secret words', 1), (2, 'p2', ?, 'mine, alone', 'more', 0), (3, 'p3', ?, 'otto''s', 'x', 1), (4, 'p4', ?, 'old account', 'y', 0)").run(DANA, DANA, OTTO, OLD);
     await db.prepare("INSERT INTO paste_comments (id, paste_id, author_subject, message, parent_id) OVERRIDING SYSTEM VALUE VALUES (1, 1, ?, 'nice', NULL), (2, 3, ?, 'hi otto', NULL), (3, 3, ?, 'hi dana', 2), (4, 3, ?, 'bye', NULL)").run(OTTO, DANA, OTTO, DANA);
     await db.prepare('INSERT INTO paste_likes (paste_id, subject_id) VALUES (3, ?)').run(DANA);
-    await db.prepare("INSERT INTO comment_threads (id, ref_service, ref_type, ref_id) OVERRIDING SYSTEM VALUE VALUES (1, 'live', 'vod', '9')").run();
+    await db.prepare("INSERT INTO comment_threads (id, ref_service, ref_type, ref_id, created_by) OVERRIDING SYSTEM VALUE VALUES (1, 'live', 'vod', '9', ?)").run(DANA);
     await db.prepare("INSERT INTO comments (id, thread_id, parent_id, author_subject, message, score, upvotes, downvotes, reply_count) OVERRIDING SYSTEM VALUE VALUES (1, 1, NULL, ?, 'answered', 0, 0, 0, 1), (2, 1, 1, ?, 'reply', 1, 1, 0, 0), (3, 1, NULL, ?, 'alone', 0, 0, 0, 0)").run(DANA, OTTO, DANA);
     await db.prepare(`INSERT INTO comment_attachments (media_id, ref_service, ref_type, ref_id, comment_id, owner_subject, filename, mime, size_bytes)
         VALUES ('med_01JAB2C3D4E5F6G7H8J9K0MNP6', 'live', 'vod', '9', 1, ?, 'reply.png', 'image/png', 17)`).run(DANA);
@@ -117,6 +125,7 @@ let SECRET, db, sent, failNext, accountSend, app, DANA, OLD, OTTO, evt;
         assert.deepStrictEqual(await all('SELECT subject_id AS s FROM game_progress'), [{ s: OTTO }]);
         assert.strictEqual((await all('SELECT * FROM network_blocks')).length, 0, 'blocks both ways');
         assert.strictEqual((await db.prepare('SELECT created_by FROM spaces WHERE id = 901').get()).created_by, null, 'the space stays without her');
+        assert.strictEqual((await db.prepare('SELECT created_by FROM comment_threads WHERE id = 1').get()).created_by, null, 'the comment thread stays without her');
         assert.deepStrictEqual(await all('SELECT resource_id AS r FROM shares ORDER BY resource_id'), [{ r: 'p3' }], 'her own paste\'s share row went; someone else\'s stays');
         assert.strictEqual((await all('SELECT * FROM share_members')).length, 0, 'her membership is gone');
         assert.strictEqual((await all("SELECT * FROM share_access_requests WHERE state = 'pending'")).length, 0, 'her pending ask is closed');
