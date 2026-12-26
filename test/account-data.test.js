@@ -23,11 +23,11 @@ let SECRET, db, sent, failNext, accountSend, app, DANA, OLD, OTTO, evt;
     {
         const missing = await uncovered(db, {
             // created_by is the only person column of both; erase() in ../server/identity/account-data.js sets it to NULL
-            // (the space or thread stays without them), so the service's own erase covers them. A bare name in taskKeyed
-            // is refused since openvibe-sdk 0.249.0: neither is a task child.
+            // (the space or thread stays without them), so the service's own erase covers them: handles names that column,
+            // as a bare name in tables is refused since openvibe-sdk 0.252.0 (and in taskKeyed since 0.249.0: neither is a task child).
             // subject_id is a person column since openvibe-sdk 0.249.0: each of these is exported and/or erased by subject_id in
             // ../server/identity/account-data.js (votes, likes and reactions deleted with the counts recomputed; the rest deleted).
-            tables: ['spaces', 'comment_threads',
+            tables: [...['spaces', 'comment_threads'].map((table) => ({ table, handles: ['created_by'] })),
                 ...['paste_likes', 'comment_votes', 'thread_votes', 'post_reactions', 'thread_section_reactions', 'game_progress',
                     'space_moderators', 'forum_follows', 'subject_projection', 'profile_module_pushes'].map((table) => ({ table, subject: 'subject_id' }))],
             exempt: {
