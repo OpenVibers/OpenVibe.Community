@@ -42,6 +42,7 @@ const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
 const { createLinker: createTermsLinker } = require('openvibe-shared/ov-terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
+const { pasteCounted } = require('./render/view-attrs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
 const { getDb } = require('./db');
@@ -635,10 +636,14 @@ async function createApp(opts = {}) {
     // The public pages the agent layer twins, built once here and used by both the HTML routes and
     // server/agent-pages.js. A twin passes the anonymous viewer and noView: it must never carry a
     // signed-in person's view, count a page view or consume a burn-after-read paste.
+    const ownCopies = (rows) => (Array.isArray(rows) ? rows.map((p) => (p && typeof p === 'object' ? { ...p } : p)) : rows);
     async function homeView(user, extra = {}) {
         // People's pastes lead; OpenVibe.AI's moment pastes from streams have their own rail. The most viewed are a quick
         // filter there (/pastes?sort=views), not a shelf of their own.
-        const [latest, fromStreams, languages, extras] = await Promise.all([catalog.latest(12, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(12, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        // The catalog's rows are shared by every request in its cache window: views (and an owner's real numbers) go
+        // on this request's own copies, never on the rows another reader is given.
+        const latest = ownCopies(cachedLatest), fromStreams = ownCopies(cachedStreams);
         const viewerSubject = user && user.subject_id ? user.subject_id : null;
         const [a, b] = await Promise.all([
             mediaViews.decorate(latest, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
@@ -651,6 +656,7 @@ async function createApp(opts = {}) {
     async function browseView(query, user = null, extra = {}) {
         const [result, languages] = await Promise.all([catalog.browse(query), catalog.languages()]);
         if (result && Array.isArray(result.pastes)) {
+            result.pastes = ownCopies(result.pastes);   // the catalog's cached rows are everyone's (homeView)
             const d = await mediaViews.decorate(result.pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
             if (d.hasReal) extra.hasReal = true;
         }
@@ -714,7 +720,12 @@ async function createApp(opts = {}) {
         if (!q) return html(res, searchPage({ q, type }));
         try {
             const out = await searchQuery.search({ q, type, cursor: String(req.query.cursor || '') });
-            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor }));
+            // A paste hit's id is its slug, the key of a paste that is not public. Search hears of a change of audience a
+            // moment later, so the hit is checked against the paste as it is now before its slug goes into the page.
+            const hits = (out.results || []).filter((r) => r && r.type === 'paste').map((r) => r.id);
+            // Not answered: no hit is known public, so none carries its slug (the hits themselves are still listed).
+            const publicSlugs = hits.length ? await require('./pastes/store').publicNow(db, hits).catch(() => new Set()) : new Set();
+            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor, publicSlugs }));
         } catch (err) {
             if (!err || !err.unavailable) throw err;
             console.warn('[Search] /search:', err.message);
@@ -787,8 +798,13 @@ async function createApp(opts = {}) {
             throw err;
         }
         const share = await app.locals.pastes.shareState(viewer, paste);
-        const related = await catalog.related(paste, 6);
-        const pasteViews = await mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
+        // "More like this" comes from the catalog's cached rows, which are everyone's: its cards get Media's public numbers
+        // on this request's own copies (homeView), and only the public ones, never anyone's real numbers.
+        const related = ownCopies(await catalog.related(paste, 6));
+        const [pasteViews] = await Promise.all([
+            mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null }),
+            mediaViews.decorate(related, { refOf: (p) => (pasteCounted(p) ? viewPasteRef(p) : null) }),
+        ]);
         // Its comments are the paste's typed thread (community/paste/<slug>), the one /c/:accessId and the
         // comments API show, sorted (?sort=old|new) and paged (?after=<last comment id>) as there; null while
         // nobody has commented. The comment service applies the paste's visibility again.

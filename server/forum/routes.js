@@ -1,5 +1,6 @@
 'use strict';
-const { threadRef, postRef, openRefFor } = require('../views/refs');
+const { threadRef, postRef, pasteRef, openRefFor } = require('../views/refs');
+const { threadCounted, pasteCounted } = require('../render/view-attrs');
 
 /**
  * Server-rendered forum routes (the pages are in render/forum.js, the rules in service.js):
@@ -295,6 +296,12 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         const follow = await forum.followState(req.viewer, req.params.space).catch(() => null);
         const threadViews = await decorateViews([out.thread], threadRef, req);
         const postViews = await decorateViews(out.posts || [], postRef, req);
+        // A public paste a post attaches or links shows Media's public number, as its card elsewhere does (the cards are
+        // this request's own, built by getThread). Only in a thread that is counted, and never anyone's real numbers.
+        if (mediaViews && threadCounted(out.thread, out.space)) {
+            const cards = (out.posts || []).flatMap((p) => (p && Array.isArray(p.pastes) ? p.pastes : [])).filter((x) => pasteCounted(x));
+            if (cards.length) await mediaViews.decorate(cards, { refOf: pasteRef });
+        }
         if (threadViews.hasReal || postViews.hasReal) res.set('Cache-Control', 'private, no-store');
         // Terms (plan-link-graph-1218, piece 5, Shared's ov-terms-linker): only an indexable public thread page links,
         // after all access checks; the linker returns any other page as written and never waits on the registry. All
@@ -326,7 +333,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             }
             if (linked.mentions.length) mentionsLd = terms.jsonLd(linked.mentions);
         }
-        const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
+        // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
+        const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
         // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
         // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
         const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));

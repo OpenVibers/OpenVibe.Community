@@ -85,6 +85,13 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(-
 .badge-nsfw { border-color: var(--danger); color: var(--danger-text, var(--danger)); }
 .badge-burn { border-color: var(--warning); color: var(--warning-text, var(--warning)); }
 .stat { display: inline-flex; align-items: center; gap: 4px; }
+/* Views (openvibe-shared ov-views.js fills the place with the eye and the number, in the line's own size and colour):
+   a place with no number yet, and the dot before it, take no room. */
+.cm-views { display: contents; }
+.cm-view-count:empty, .cm-views:has(> .cm-view-count:empty) { display: none; }
+/* A number the server already knew is drawn in the page, as ov-views.js draws it, for a reader with JavaScript off. */
+.cm-view-count.ov-view-count { display: inline-flex; align-items: center; gap: .35em; }
+.cm-view-count .ov-view-eye { flex: none; opacity: .85; }
 
 /* Browse */
 .page-head { padding: 2px 0 6px; }
@@ -442,6 +449,7 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
   .board-table td { border-top: 0; padding: 2px 12px; }
   .board-table td.num { display: inline-block; width: auto; text-align: left; }
   .board-table td.num::before { content: attr(data-label) ': '; color: var(--text-secondary); font-size: .8rem; }
+  .board-table td.num:empty, .board-table td.num:has(> .cm-view-count:empty) { display: none; }
   .board-table td.topic-icon { display: none; }
   .board-last, .board-last a, .board-last .small { width: auto; max-width: 100%; }
   .mod-actions form, .post-mod { width: 100%; }
