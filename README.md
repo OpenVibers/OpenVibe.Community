@@ -887,5 +887,5 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 <!-- versions:start -->
 - openvibe-contracts: v0.510.0
 - openvibe-sdk: v0.256.0
-- openvibe-shared: v4.532.0
+- openvibe-shared: v4.533.0
 <!-- versions:end -->
