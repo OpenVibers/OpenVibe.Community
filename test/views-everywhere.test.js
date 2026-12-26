@@ -110,13 +110,13 @@ function saysNothing(html, id, what) {
     await check('a paste page: public opens its view and shows the number; private and unlisted open nothing and say nothing', async () => {
         const r = await t.get(`/p/${await canon('pub-note-11')}`);
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes('name="ov-open-view"'), 'the page opens its view');
+        assert.ok(r.text.includes(`<main id="main" class="page" data-ov-view-open="community:paste:pub-note-11" data-ov-view-site="community"`), 'the page says on <main> which paste it shows');
         cardsCarryCount(r.text, 'community:paste:pub-note-11', 'paste page');
         assert.match(r.text, /<p class="paste-meta">[\s\S]*?<time [\s\S]*?<span class="cm-views"><span class="sep">·<\/span><span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg class="ov-view-eye"[^>]*>[\s\S]*?<\/svg><span class="ov-view-num">87<\/span><\/span><\/span>/, 'after the time, in the meta line, with Media\'s 87 in the page');
         for (const [slug, opts] of [['just-me-44', asAlex], ['link-only-33', {}], ['link-only-33', asAlex]]) {
             const p = await t.get(`/p/${await canon(slug)}`, opts);
             assert.strictEqual(p.status, 200, slug);
-            assert.ok(!p.text.includes('ov-open-view'), `${slug}: no view opened`);
+            assert.ok(!p.text.includes('data-ov-view-open') && !p.text.includes('ov-open-view'), `${slug}: no view opened`);
             const own = elementWith(p.text, 'class="paste" itemscope');
             assert.ok(own && own.includes('class="paste-meta"'), `${slug}: the paste itself`);
             assert.ok(!own.includes('data-ov-view'), `${slug}: no ref and no count place on the paste (its related public pastes have their own)`);
@@ -144,14 +144,14 @@ function saysNothing(html, id, what) {
     await check('a thread page in both styles: opened, its number by the time, each post a card with its count', async () => {
         const b = await t.get(`/forum/general/${board.slug}`);
         assert.strictEqual(b.status, 200);
-        assert.ok(b.text.includes('name="ov-open-view"'));
+        assert.ok(b.text.includes(`<main id="main" class="page" data-ov-view-open="community:thread:${board.id}" data-ov-view-site="community"`), 'board style: <main> names the thread');
         assert.ok(b.text.includes(`data-ov-view-count="community:thread:${board.id}" data-ov-views="12" aria-label="12 views"><svg class="ov-view-eye"`), 'the page head names its thread and Media\'s number');
         assert.match(elementWith(b.text, `data-ov-view-count="community:thread:${board.id}"`), /<span class="ov-view-num">12<\/span><\/span>$/, 'and draws the 12 itself');
         assert.match(elementWith(b.text, `data-ov-view="community:post:${boardPost}"`), /<span class="ov-view-num">3<\/span>/, 'a post\'s known number is in the page');
         cardsCarryCount(b.text, `community:post:${boardPost}`, 'board post');
         assert.ok(b.text.includes(`data-ov-view="community:post:${boardPost}" data-ov-views="3"`));
         const f = await t.get(`/forum/feedback/${feed.slug}`);
-        assert.ok(f.text.includes('name="ov-open-view"'));
+        assert.ok(f.text.includes(`<main id="main" class="page" data-ov-view-open="community:thread:${feed.id}" data-ov-view-site="community"`), 'feed style: <main> names the thread');
         assert.match(f.text, new RegExp(`<p class="paste-meta">[\\s\\S]*?<time [^>]*>[^<]*</time> <span class="cm-views"><span class="sep">·</span><span class="cm-view-count" data-ov-view-count="community:thread:${feed.id}"></span></span>`), 'with the author and the time');
         const feedPost = await firstPost(feed);
         cardsCarryCount(f.text, `community:post:${feedPost}`, 'feed post');
@@ -162,7 +162,7 @@ function saysNothing(html, id, what) {
             const r = await t.get(path, asAlex);
             assert.strictEqual(r.status, 200, `${path}: ${r.text.slice(0, 120)}`);
             assert.ok(r.text.includes(th.title), path);
-            assert.ok(!r.text.includes('ov-open-view'), `${path}: no view opened`);
+            assert.ok(!r.text.includes('data-ov-view-open') && !r.text.includes('ov-open-view'), `${path}: no view opened`);
             assert.ok(!r.text.includes('data-ov-view'), `${path}: no ref and no count place`);
             saysNothing(r.text, post, path);
         }

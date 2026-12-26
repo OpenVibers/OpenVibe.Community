@@ -109,6 +109,19 @@ function footerInit(opts) {
 }
 
 /**
+ * The item a page shows, on its <main> (openvibe-shared 4.532.0 ov-views.js): data-ov-view-open="service:kind:id" with
+ * its site and creator. Shared opens it once, again only for another item, also after a Boost swap (which copies
+ * <main>'s attributes), and stops it when the page is left. No ref, no attribute: a page that is not public opens nothing.
+ */
+function viewOpenAttrs(ref) {
+    if (!ref || !ref.service || !ref.kind || ref.id == null || ref.id === '') return '';
+    let out = ` data-ov-view-open="${escapeHtml(`${ref.service}:${ref.kind}:${ref.id}`)}"`;
+    if (ref.site) out += ` data-ov-view-site="${escapeHtml(ref.site)}"`;
+    if (ref.creator) out += ` data-ov-view-creator="${escapeHtml(ref.creator)}"`;
+    return out;
+}
+
+/**
  * @param {object} o
  *   title, description, canonicalPath, robots ('index,follow'), ogType ('website'|'article'),
  *   ogImage, imageAlt, jsonLd (array), alternates ([{ hreflang, href }]), body (main HTML), active ('home'|'pastes'|'spaces'|'pulse'|'new'|'my'),
@@ -117,7 +130,8 @@ function footerInit(opts) {
  *   styles (Shared stylesheets by name, linked before community.css so this site's rules win: ['showcase.css']),
  *   pageCss (this site's own stylesheets for one page, linked after community.css: ['modlog.css']),
  *   scripts (Shared scripts by name, loaded before community.js so it can use them: ['ov-upload.js']),
- *   published/modified (ISO, for article:*), noFrame (error pages during outages)
+ *   published/modified (ISO, for article:*), noFrame (error pages during outages),
+ *   openView (the one public item the page shows, { service, kind, id, site, creator }: data-ov-view-open on <main>)
  */
 function renderPage(o) {
     const description = fitDescription((o.description || DEFAULT_DESCRIPTION).replace(/\s+/g, ' ').trim().slice(0, 300));
@@ -158,7 +172,6 @@ function renderPage(o) {
             `<link rel="stylesheet" href="${asset('css/community.css')}">`,
             ...(o.pageCss || []).map((name) => `<link rel="stylesheet" href="${asset(`css/${name}`)}">`),
             ...(() => { const list = [...(o.scripts || [])]; if (o.openView && !list.includes('ov-views.js')) list.unshift('ov-views.js'); return list; })().map((name) => `<script src="${ovServe.url(name)}" defer></script>`),
-            o.openView ? `<meta name="ov-open-view" content="${escapeHtml(JSON.stringify(o.openView))}">` : '',
             `<script src="${asset('js/community.js')}" defer></script>
             <script src="${asset('js/composer.js')}" defer></script>`,
             // openvibe-shared items.js + items.css: community.js loads them only on a page that shows someone.
@@ -172,7 +185,7 @@ function renderPage(o) {
         bodyClass: o.bodyClass,
         bodyAttributes: { 'data-page': o.active || 'page' },
         body: `<div id="navbar-mount"></div>
-<main id="main" class="page">
+<main id="main" class="page"${viewOpenAttrs(o.openView)}>
 ${o.body || ''}
 </main>
 <script>

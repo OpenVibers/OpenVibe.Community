@@ -1,6 +1,6 @@
 'use strict';
 // Task 21 (12-16): Community cards and lists carry data-ov-view="community:<kind>:<id>" (and the view number), paste
-// and thread pages carry <meta name="ov-open-view"> with the shared ov-views.js script so the page opens once.
+// and thread pages say what they show with data-ov-view-open on <main> (openvibe-shared 4.532.0), which opens it once.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -37,17 +37,27 @@ const html = layout.renderPage({
     title: 'A paste', body: '<p>x</p>',
     openView: openRefFor(pasteRef({ slug: 'abc' }), SUBJ),
 });
-assert.ok(html.includes('name="ov-open-view"'), 'the page names its open ref');
-const meta = /<meta name="ov-open-view" content="([^"]+)">/.exec(html);
-assert.ok(meta, 'the open ref meta exists');
-const ref = JSON.parse(meta[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
-assert.deepStrictEqual(ref, { service: 'community', kind: 'paste', id: 'abc', site: 'community', creator: SUBJ });
+const main = /<main id="main" class="page"([^>]*)>/.exec(html);
+assert.ok(main, 'the page has its <main>');
+assert.strictEqual(main[1], ` data-ov-view-open="community:paste:abc" data-ov-view-site="community" data-ov-view-creator="${SUBJ}"`, '<main> names the item it shows, its site and creator');
+assert.ok(!html.includes('ov-open-view'), 'no meta of its own for the open any more');
 assert.ok(/\/shared\/ov-views\.js\?v=[0-9a-f]+/.test(html), 'the page loads the shared ov-views client');
 assert.strictEqual((html.match(/ov-views\.js/g) || []).length, 1, 'loaded once');
+const plain = layout.renderPage({ title: 'A list', body: '<p>x</p>' });
+assert.ok(plain.includes('<main id="main" class="page">') && !plain.includes('data-ov-view-open'), 'a page that shows no one public item opens nothing');
+const odd = layout.renderPage({ title: 'x', body: '', openView: { service: 'community', kind: 'paste', id: 'a"b<c', site: 'community' } });
+assert.ok(odd.includes('data-ov-view-open="community:paste:a&quot;b&lt;c"'), 'the ref is attribute-escaped');
 
+// Shared opens the page's item by itself, also after a Boost swap: no script of this site calls OpenVibeViews.open.
 const communityJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'community.js'), 'utf8');
-assert.ok(communityJs.includes("meta[name=\"ov-open-view\"]") && communityJs.includes('window.OpenVibeViews.open(ref)'), 'community.js calls OpenVibeViews.open for the page ref');
-assert.ok(communityJs.includes('window.OpenVibeViews') && communityJs.includes('tries++ < 40'), 'the open call is guarded and waits for the script');
+assert.ok(!communityJs.includes('OpenVibeViews.open') && !communityJs.includes('ov-open-view'), 'community.js does not open views itself');
+for (const f of fs.readdirSync(path.join(__dirname, '..', 'public', 'js'))) {
+    if (!f.endsWith('.js')) continue;
+    assert.ok(!fs.readFileSync(path.join(__dirname, '..', 'public', 'js', f), 'utf8').includes('OpenVibeViews.open'), `${f}: no OpenVibeViews.open of its own`);
+}
+const sharedPkg = require('openvibe-shared/package.json');
+const [maj, min] = sharedPkg.version.split('.').map(Number);
+assert.ok(maj > 4 || (maj === 4 && min >= 532), `openvibe-shared ${sharedPkg.version} reads data-ov-view-open (4.532.0 or newer)`);
 
 // The templates put the refs on cards, lists and posts.
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'render', 'pages.js'), 'utf8');
