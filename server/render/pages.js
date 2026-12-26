@@ -10,7 +10,7 @@ const ovServe = require('openvibe-shared/serve');
 const ld = require('./jsonld');
 const { renderPage, asset, SITE_NAME, DEFAULT_OG_IMAGE } = require('./layout');
 const frame = require('openvibe-shared/frame');
-const { viewAttrs } = require('./view-attrs');
+const { viewAttrs, viewCount, pasteCounted } = require('./view-attrs');
 const { pasteRef, openRefFor } = require('../views/refs');
 const showcase = require('openvibe-shared/showcase');
 const kit = require('openvibe-shared/kit');
@@ -185,14 +185,15 @@ function pasteCard(p, { eager = false } = {}) {
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
             : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 220))}${String(p.content || '').length > 220 ? '…' : ''}</pre>`;
     const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
-    return `<article class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p)}>
+    const counted = pasteCounted(p);
+    return `<article class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
   <a class="card-link" href="/p/${esc(pastePathSlug(p))}">
     ${preview}
     <h3 class="card-title">${flags}${esc(p.title || (locked ? 'A locked paste' : 'Untitled'))}</h3>
   </a>
   <div class="card-meta">
     ${authorHtml(p)}
-    <span class="card-right">${langBadge(p)}<span class="stat" title="Views"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> ${num(p.views)}</span>${timeTag(p.created_at)}</span>
+    <span class="card-right">${langBadge(p)}${viewCount('paste', p.slug, p, counted)}${timeTag(p.created_at)}</span>
   </div>
 </article>`;
 }
@@ -261,12 +262,15 @@ function pasteKitCard(p, { eager = false } = {}) {
         corner: isShot ? '' : languageLabel(p.language || 'text'),
         preview: !isShot && !p.is_nsfw ? `${String(p.content || '')}${p.more_like_it ? `\n and ${p.more_like_it} more like it` : ''}` : '',
         who: authorName(p), whoHtml: wearName(p, authorName(p)), avatar: avatarUrl(p, 68) || '',
-        count: [Number(p.views) || 0, Number(p.views) === 1 ? 'view' : 'views'], when: p.created_at || null,
+        when: p.created_at || null,
     });
     // kit.card's own picture is one plain <img> before the avatar; give it both card widths, the
     // shape the card draws and the LCP hint. Its markup is pinned with the shared version.
-    const attrs = viewAttrs('paste', p.slug, p);
-    const tagged = attrs ? card.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`) : card;
+    // The views stand between who and when in its meta line (ov-views.js fills the place); none for a paste that is not public.
+    const counted = pasteCounted(p);
+    const attrs = viewAttrs('paste', p.slug, p, counted);
+    const place = viewCount('paste', p.slug, p, counted);
+    const tagged = attrs ? card.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`).replace(/(<p class="ovk-card-meta">(?:(?!<\/p>).)*?)(<time\b|<\/p>)/, `$1${place}$2`) : card;
     return image ? tagged.replace(/<img\b[^>]*>/, screenshotImg(p, { eager, sizes: '(max-width: 620px) 80vw, 300px' })) : tagged;
 }
 
@@ -636,10 +640,12 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>`;
 
+    // Counted (the page's open, its impression) and its number shown only when everyone may see it.
+    const counted = pasteCounted(p, share);
     const offer = share && share.transfer ? `<div id="paste-offer" data-transfer="${esc(share.transfer.id)}" data-username="${esc(p.username || '')}" data-display-name="${esc(p.display_name || '')}" data-expires="${esc(share.transfer.expires_at || '')}" data-keep-access="${share.transfer.keep_access ? '1' : '0'}"></div>` : '';
     const body = `
 ${offer}
-<article class="paste" itemscope itemtype="https://schema.org/${isShot ? 'ImageObject' : 'Article'}"${viewAttrs('paste', p.slug, p)}>
+<article class="paste" itemscope itemtype="https://schema.org/${isShot ? 'ImageObject' : 'Article'}"${viewAttrs('paste', p.slug, p, counted)}>
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <a href="/pastes">Pastes</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <span aria-current="page">${esc(ld.clean(title, 60))}</span></nav>
   <header class="paste-head">
     <h1 itemprop="headline">${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}${esc(title)}</h1>
@@ -647,7 +653,7 @@ ${offer}
       ${authorHtml(p)}
       ${locked ? '' : `<span class="sep">·</span>${langBadge(p)}`}
       <span class="sep">·</span><time datetime="${esc(ld.isoDate(p.created_at) || '')}" itemprop="datePublished">${esc(fmtDate(p.created_at))}</time>
-      <span class="sep">·</span><span class="stat" title="Views"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> ${num(p.views)} views</span>
+      ${viewCount('paste', p.slug, p, counted, { before: '<span class="sep">·</span>' })}
       ${!isShot && !locked && hl ? `<span class="sep">·</span><span class="stat">${num(hl.lines)} ${hl.lines === 1 ? 'line' : 'lines'}</span>` : ''}
       ${locked ? `<span class="sep">·</span><span class="badge badge-lock"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> locked</span>` : ''}
       ${share && share.audience && share.audience !== 'public' ? `<span class="sep">·</span><span class="badge badge-vis"><i class="ovg-fill" data-ov-icon="${share.audience === 'private' ? 'lock' : share.audience === 'people' ? 'members' : 'eye-off'}" aria-hidden="true"></i> ${esc(share.audience === 'link' ? 'anyone with the link' : share.audience === 'people' ? 'specific people' : 'only me')}</span>` : ''}
@@ -725,7 +731,7 @@ window.addEventListener('DOMContentLoaded', function () {
         title: metaTitle,
         description: metaDescription,
         canonicalPath: `/p/${pageSlug}`,
-        openView: openRefFor(pasteRef(p), p.owner_subject),
+        openView: counted ? openRefFor(pasteRef(p), p.owner_subject) : null,
         agentLayer: true,   // the public page has a Markdown twin (server/agent-pages.js)
         // 12-15: a public paste a person wrote is found in search, as the FAQ promises (server/pastes/indexable.js);
         // unlisted, people-only, private, locked, 18+, burn-after-read, profile pictures and the AI's moment pastes are

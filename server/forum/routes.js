@@ -1,5 +1,6 @@
 'use strict';
 const { threadRef, postRef, openRefFor } = require('../views/refs');
+const { threadCounted } = require('../render/view-attrs');
 
 /**
  * Server-rendered forum routes (the pages are in render/forum.js, the rules in service.js):
@@ -326,7 +327,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             }
             if (linked.mentions.length) mentionsLd = terms.jsonLd(linked.mentions);
         }
-        const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
+        // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
+        const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
         // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
         // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
         const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));

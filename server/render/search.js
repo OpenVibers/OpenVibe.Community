@@ -7,6 +7,7 @@
 const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const kit = require('openvibe-shared/kit');
+const { viewAttrs, viewCount } = require('./view-attrs');
 
 // Search escapes the text and adds only <mark>; keep exactly that, whatever arrives.
 const snippet = (html) => esc(String(html || '')).replace(/&lt;(\/?)mark&gt;/g, '<$1mark>');
@@ -18,9 +19,14 @@ function resultItem(r) {
         ? `<span class="badge"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Thread${f.space ? ` in ${esc(f.space)}` : ''}</span>`
         : `<span class="badge"><i class="ovg-fill" data-ov-icon="${f.kind === 'screenshot' ? 'image' : 'code'}" aria-hidden="true"></i> ${f.kind === 'screenshot' ? 'Screenshot' : 'Paste'}${f.syntax && f.syntax !== 'text' ? ` · ${esc(f.syntax)}` : ''}</span>`;
     const when = r.updated_at || r.published_at;
-    return `<li class="search-hit">
+    // A paste hit is public by construction (Search answers this anonymous query with public, indexable documents only:
+    // never private, unlisted, people-only, locked, burn-after-read or 18+), and its document id is its slug unless the
+    // slug could not be one (paste_<n>), when its ref is not known here. Threads: Search does not say a thread is for adults.
+    const pasteSlug = r.type === 'paste' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(String(r.id || '')) && !/^paste_\d+$/.test(String(r.id)) ? String(r.id) : null;
+    const counted = !!pasteSlug;
+    return `<li class="search-hit"${viewAttrs('paste', pasteSlug, null, counted)}>
   <a class="search-title" href="${esc(pathOf(r.canonical_url))}">${esc(r.title || 'Untitled')}</a>
-  <div class="search-meta">${kind}${r.authorship === 'ai_generated' ? ' <span class="badge">AI</span>' : ''}${when ? ` <time datetime="${esc(when)}">${esc(String(when).slice(0, 10))}</time>` : ''}</div>
+  <div class="search-meta">${kind}${r.authorship === 'ai_generated' ? ' <span class="badge">AI</span>' : ''}${viewCount('paste', pasteSlug, null, counted)}${when ? ` <time datetime="${esc(when)}">${esc(String(when).slice(0, 10))}</time>` : ''}</div>
   <p class="search-snippet">${r.snippet_html ? snippet(r.snippet_html) : esc(r.summary || '')}</p>
 </li>`;
 }

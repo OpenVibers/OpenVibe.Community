@@ -13,7 +13,7 @@ const { markdownToText } = require('./markdown');
 const labelsUi = require('./labels');
 const { timeTag, fmtDate, num, authorHtml, wearName, nameAttr } = require('./pages');
 const { RULES: MODERATION_RULES } = require('../forum/moderation');
-const { viewAttrs } = require('./view-attrs');
+const { viewAttrs, viewCount, threadCounted } = require('./view-attrs');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
 
@@ -108,12 +108,13 @@ ${list}`;
 function threadRow(t, space) {
     const flags = `${t.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${t.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}`;
     const labels = labelsUi.inForce(t);
-    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}${viewAttrs('thread', t.id, t)}>
+    const counted = threadCounted(t, space);
+    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}${viewAttrs('thread', t.id, t, counted)}>
     ${space.votes === false ? '' : `<span class="thread-score" title="Score">${num(t.score)}</span>`}
     <div class="thread-main">
       <a class="thread-title" href="/forum/${esc(space.slug)}/${esc(t.slug)}">${flags}${esc(t.title)}</a>${statusBadge(t)}${categoryBadge(t, space)}${vipBadge(t)}
       ${labelsUi.chips(labels)}
-      <p class="thread-meta">${who(t.author)} <span class="sep">·</span> ${timeTag(t.created_at)} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(t.reply_count)} ${t.reply_count === 1 ? 'reply' : 'replies'}</span>${t.reply_count ? ` <span class="sep">·</span> active ${timeTag(t.last_activity_at)}` : ''}</p>
+      <p class="thread-meta">${who(t.author)} <span class="sep">·</span> ${timeTag(t.created_at)} ${viewCount('thread', t.id, t, counted, { before: '<span class="sep">·</span>' })} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(t.reply_count)} ${t.reply_count === 1 ? 'reply' : 'replies'}</span>${t.reply_count ? ` <span class="sep">·</span> active ${timeTag(t.last_activity_at)}` : ''}</p>
     </div>
   </li>`;
 }
@@ -231,10 +232,10 @@ function modActions({ base, space, thread, viewer, categories = [] }) {
 }
 
 // ── /forum/:space/:slug ────────────────────────────────────────
-function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = false } = {}) {
+function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = false, counted = false } = {}) {
     if (p.deleted) return `<article class="post post-deleted" id="post-${p.id}"><p class="muted small">#${n} · This post was deleted.</p></article>`;
-    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p)}>
-    <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
+    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p, counted)}>
+    <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${viewCount('post', p.id, p, counted, { before: ' <span class="sep">·</span> ', cls: 'muted small' })}${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
     <div class="md" data-ov-emotes>${p.body_html}</div>
     ${postImages(p)}
     ${pasteCards(p)}
@@ -366,6 +367,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
     const modBlock = modActions({ base, space, thread, viewer, categories });
     const labels = labelsUi.inForce(thread);
     const labelBox = labelsBox(base, thread, viewer);
+    const counted = threadCounted(thread, space);
 
     const body = `
 <article class="thread">
@@ -376,14 +378,14 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
       <h1>${thread.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${thread.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}${esc(thread.title)}${vipBadge(thread)}</h1>
       ${thread.status || thread.category ? `<p class="thread-tags">${statusBadge(thread)}${categoryBadge(thread, space)}</p>` : ''}
       ${labelsUi.chips(labels)}
-      <p class="paste-meta">${who(thread.author)} <span class="sep">·</span> <time datetime="${esc(thread.created_at || '')}" data-ov-time="day">${esc(fmtDate(thread.created_at))}</time> <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(thread.reply_count)} ${thread.reply_count === 1 ? 'reply' : 'replies'}</span></p>
+      <p class="paste-meta">${who(thread.author)} <span class="sep">·</span> <time datetime="${esc(thread.created_at || '')}" data-ov-time="day">${esc(fmtDate(thread.created_at))}</time> ${viewCount('thread', thread.id, thread, counted, { standalone: true, before: '<span class="sep">·</span>' })} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(thread.reply_count)} ${thread.reply_count === 1 ? 'reply' : 'replies'}</span></p>
       <div class="thread-tools">${followForm(space, follow, base)}<a class="tool-btn" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i><span class="tool-word">RSS</span></a>${moreMenu(crosspost, base)}${modBlock}<span class="tool-ask">${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</span></div>
     </div>
   </header>
   ${crosspostNotes(crosspost)}
   ${labelBox}
 ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
-  <div class="posts"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postHtml(p, first + i + 1, { base, page, catalogue: reactions, canModerate: viewer.can_moderate })).join('\n')}</div>
+  <div class="posts"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postHtml(p, first + i + 1, { base, page, catalogue: reactions, canModerate: viewer.can_moderate, counted })).join('\n')}</div>
   ${pager((n) => `${base}${n > 1 ? `?page=${n}` : ''}`, page, pages, ['Earlier', 'Later'])}
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}
 </article>`;

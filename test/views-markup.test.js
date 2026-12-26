@@ -9,12 +9,14 @@ const { pasteRef, threadRef, postRef, openRefFor } = require('../server/views/re
 const layout = require('../server/render/layout');
 
 const SUBJ = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W';
-const a = viewAttrs('paste', 'abc', { views: 42, views_real: { people: 3, watched: 2, by_site: [] } });
+const a = viewAttrs('paste', 'abc', { views: 42, media_views: 42, views_real: { people: 3, watched: 2, by_site: [] } }, true);
 assert.match(a, /^ data-ov-view="community:paste:abc" data-ov-views="42" data-ov-views-real="/);
 assert.ok(a.includes('&quot;people&quot;:3'), 'real numbers are attribute-escaped JSON');
-assert.strictEqual(viewAttrs('thread', 7, { views: 5 }), ' data-ov-view="community:thread:7" data-ov-views="5"');
-assert.strictEqual(viewAttrs('post', 9, null), ' data-ov-view="community:post:9"');
-assert.strictEqual(viewAttrs('nope', 1, null), '');
+assert.strictEqual(viewAttrs('thread', 7, { views: 5, media_views: 5 }, true), ' data-ov-view="community:thread:7" data-ov-views="5"');
+assert.strictEqual(viewAttrs('thread', 7, { views: 5 }, true), ' data-ov-view="community:thread:7"', 'Community\'s own counter is not Media\'s number');
+assert.strictEqual(viewAttrs('post', 9, null, true), ' data-ov-view="community:post:9"');
+assert.strictEqual(viewAttrs('post', 9, null), '', 'not counted unless the caller says the item is public');
+assert.strictEqual(viewAttrs('nope', 1, null, true), '');
 
 const html = layout.renderPage({
     title: 'A paste', body: '<p>x</p>',
@@ -36,13 +38,13 @@ assert.ok(communityJs.includes('window.OpenVibeViews') && communityJs.includes('
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'render', 'pages.js'), 'utf8');
 const forum = fs.readFileSync(path.join(__dirname, '..', 'server', 'render', 'forum.js'), 'utf8');
 const board = fs.readFileSync(path.join(__dirname, '..', 'server', 'render', 'board.js'), 'utf8');
-assert.ok(pages.includes("viewAttrs('paste', p.slug, p)"), 'paste cards and the paste page carry the paste ref');
-assert.ok(forum.includes("viewAttrs('thread', t.id, t)") && board.includes("viewAttrs('thread', t.id, t)"), 'thread rows carry the thread ref');
-assert.ok(forum.includes("viewAttrs('post', p.id, p)") && board.includes("viewAttrs('post', p.id, p)"), 'post cards carry the post ref');
-assert.ok(pages.includes('openView: openRefFor(pasteRef(p), p.owner_subject)'), 'the paste page opens its view');
+assert.ok(pages.includes("viewAttrs('paste', p.slug, p, counted)"), 'paste cards and the paste page carry the paste ref');
+assert.ok(forum.includes("viewAttrs('thread', t.id, t, counted)") && board.includes("viewAttrs('thread', t.id, t, counted)"), 'thread rows carry the thread ref');
+assert.ok(forum.includes("viewAttrs('post', p.id, p, counted)") && board.includes("viewAttrs('post', p.id, p, counted)"), 'post cards carry the post ref');
+assert.ok(pages.includes('openView: counted ? openRefFor(pasteRef(p), p.owner_subject) : null'), 'the paste page opens its view when it is public');
 assert.ok(forum.includes('...(openView ? { openView } : {})') && board.includes('...(openView ? { openView } : {})'), 'both thread page styles open the thread view');
 const routes = fs.readFileSync(path.join(__dirname, '..', 'server', 'forum', 'routes.js'), 'utf8');
-assert.ok(routes.includes('openRefFor(threadRef(out.thread), viewOwnerOf(out.thread))'), 'the thread route passes the open ref');
+assert.ok(routes.includes('threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null'), 'the thread route passes the open ref for a public thread');
 
 // ref helpers
 assert.strictEqual(pasteRef({ slug: 'p' }).kind, 'paste');

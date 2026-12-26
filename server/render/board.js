@@ -13,7 +13,7 @@ const { renderPage } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { markdownToText } = require('./markdown');
 const { timeTag, fmtDate, num, avatarUrl, mediaW, authorHtml, wearName, nameAttr } = require('./pages');
-const { viewAttrs } = require('./view-attrs');
+const { viewAttrs, viewCount, threadCounted } = require('./view-attrs');
 const f = require('./forum');
 const labelsUi = require('./labels');
 const kit = require('openvibe-shared/kit');
@@ -100,13 +100,14 @@ function topicRow(t, space) {
     const label = t.locked ? 'Locked' : t.pinned ? 'Sticky' : t.reply_count >= 15 ? 'Hot topic' : 'Topic';
     const who = (a) => (a ? wearName(a, a.display_name || a.username || 'someone') : 'someone');
     const labels = labelsUi.inForce(t);
-    return `<tr class="${t.pinned ? 'sticky' : ''}"${viewAttrs('thread', t.id, t)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
+    const counted = threadCounted(t, space);
+    return `<tr class="${t.pinned ? 'sticky' : ''}"${viewAttrs('thread', t.id, t, counted)}${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}>
       <td class="topic-icon" aria-hidden="true"><i class="ovg-fill" data-ov-icon="${esc(icon)}" title="${label}"></i></td>
       <td class="topic-main"${labels.length ? ' data-ov-labels-media' : ''}>${t.pinned ? '<span class="badge badge-sticky">Sticky</span> ' : ''}<a class="topic-title" href="${esc(base)}">${esc(t.title)}</a>${f.statusBadge(t)}${f.categoryBadge(t, space)}${f.vipBadge(t)}
         ${labelsUi.chips(labels)}
         <span class="small muted topic-by">Started by ${who(t.author)} · ${timeTag(t.created_at)}${topicPages(base, t.pages || 1)}</span></td>
       <td class="num" data-label="Replies">${num(t.reply_count)}</td>
-      <td class="num" data-label="Views">${num(t.views)}</td>
+      <td class="num" data-label="Views">${viewCount('thread', t.id, t, counted)}</td>
       <td class="board-last" data-label="Last post">${timeTag(t.last_activity_at)}<span class="small muted">by ${who(t.last_post ? t.last_post.author : t.author)}${t.last_post ? ` <a href="${esc(base)}${t.pages > 1 ? `?page=${t.pages}` : ''}#post-${Number(t.last_post.id)}" aria-label="Go to the last post"><i data-ov-icon="chevrons-right" aria-hidden="true"></i></a>` : ''}</span></td>
     </tr>`;
 }
@@ -215,13 +216,13 @@ function authorPanel(p) {
     </aside>`;
 }
 
-function postbit(p, n, { base, page, catalogue, canReply, canModerate }) {
+function postbit(p, n, { base, page, catalogue, canReply, canModerate, counted = false }) {
     if (p.deleted) return `<article class="postbit post-deleted" id="post-${p.id}"><div class="postbit-main"><p class="muted small">#${n} · This post was deleted.</p></div></article>`;
     const quote = canReply ? ` <a class="small" href="${esc(base)}?quote=${Number(p.id)}#reply"><i class="ovg-fill" data-ov-icon="quote" aria-hidden="true"></i> Quote</a>` : '';
-    return `<article class="postbit${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p)}>
+    return `<article class="postbit${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p, counted)}>
     ${authorPanel(p)}
     <div class="postbit-main">
-      <header class="postbit-head small muted"><a href="#post-${p.id}">${p.is_opening ? 'Topic' : `Reply #${n - 1}`}</a> · ${esc(fmtDate(p.created_at))}${p.revision > 1 ? ` · <span title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}${quote}</header>
+      <header class="postbit-head small muted"><a href="#post-${p.id}">${p.is_opening ? 'Topic' : `Reply #${n - 1}`}</a> · ${esc(fmtDate(p.created_at))}${viewCount('post', p.id, p, counted, { before: ' · ' })}${p.revision > 1 ? ` · <span title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}${quote}</header>
       <div class="md" data-ov-emotes>${p.body_html}</div>
       ${f.postImages(p)}
       ${f.pasteCards(p)}
@@ -252,6 +253,7 @@ function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewe
     const pagerHtml = f.pager((n) => `${base}${n > 1 ? `?page=${n}` : ''}`, page, pages, ['Previous', 'Next']);
     const labels = labelsUi.inForce(thread);
     const labelBox = f.labelsBox(base, thread, viewer);
+    const counted = threadCounted(thread, space);
     const body = `
 <article class="thread forum-topic">
   ${crumbs([...trail(space), [space.name, `/forum/${space.slug}`], [ld.clean(thread.title, 60), base]])}
@@ -261,7 +263,7 @@ function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewe
       <h1>${thread.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${thread.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}${esc(thread.title)}${f.vipBadge(thread)}</h1>
       ${thread.status || thread.category ? `<p class="thread-tags">${f.statusBadge(thread)}${f.categoryBadge(thread, space)}</p>` : ''}
       ${labelsUi.chips(labels)}
-      <p class="small muted">${plural(thread.reply_count, 'reply', 'replies')} · ${plural(thread.views, 'view', 'views')} · <a class="rss-link" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i> RSS</a> ${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</p>
+      <p class="small muted">${plural(thread.reply_count, 'reply', 'replies')}${viewCount('thread', thread.id, thread, counted, { standalone: true, before: ' · ' })} · <a class="rss-link" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i> RSS</a> ${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</p>
     </div>
   </header>
   ${f.crosspostBlock(crosspost, base)}
@@ -269,7 +271,7 @@ function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewe
   ${labelBox}
   ${pagerHtml}
 ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
-  <div class="postbits"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postbit(p, first + i + 1, { base, page, catalogue: reactions, canReply: viewer.can_reply, canModerate: viewer.can_moderate })).join('\n')}</div>
+  <div class="postbits"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postbit(p, first + i + 1, { base, page, catalogue: reactions, canReply: viewer.can_reply, canModerate: viewer.can_moderate, counted })).join('\n')}</div>
   ${pagerHtml}
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}
 </article>`;
