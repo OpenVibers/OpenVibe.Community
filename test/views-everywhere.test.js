@@ -48,6 +48,8 @@ function saysNothing(html, id, what) {
             searchQuery: { async search() { return { results: [
                 { owner: 'community', type: 'paste', id: 'pub-note-11', title: 'Public note', canonical_url: 'https://openvibe.community/p/pub-note-11', facets: { kind: 'paste' } },
                 { owner: 'community', type: 'paste', id: 'paste_9', title: 'Odd slug', canonical_url: 'https://openvibe.community/p/odd', facets: { kind: 'paste' } },
+                // Indexed while public; its owner made it unlisted since, and Search has not removed it yet (sharing.js).
+                { owner: 'community', type: 'paste', id: 'link-only-33', title: 'Was public', canonical_url: 'https://openvibe.community/p/was-public-Ab3dEf7h', facets: { kind: 'paste' } },
             ], next_cursor: null }; } },
         },
     });
@@ -82,7 +84,9 @@ function saysNothing(html, id, what) {
         cardsCarryCount(r.text, 'community:paste:pub-note-11', 'home');
         assert.ok(r.text.includes('data-ov-view="community:paste:pub-note-11" data-ov-views="87"'), 'Media\'s number, not Community\'s 5');
         const card = elementWith(r.text, 'data-ov-view="community:paste:pub-note-11"');
-        assert.match(card, /<p class="ovk-card-meta"><span class="ovk-card-who">[\s\S]*?<\/span><span class="cm-view-count" data-ov-view-count><\/span><time /, 'who, views, when');
+        assert.match(card, /<p class="ovk-card-meta"><span class="ovk-card-who">[\s\S]*?<\/span><span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg class="ov-view-eye"[^>]*>[\s\S]*?<\/svg><span class="ov-view-num">87<\/span><\/span><time /, 'who, views (Media\'s 87, drawn in the page for a reader with JavaScript off), when');
+        const unknown = elementWith(r.text, 'data-ov-view="community:paste:pub-new-12"');
+        assert.ok(unknown.includes('<span class="cm-view-count" data-ov-view-count></span>'), 'no number known: the place stays empty for the client, never a 0');
         assert.ok(!/ovk-card-meta">(?:(?!<\/p>).)*\b5 views/.test(card), 'Community\'s own counter is not drawn');
         assert.ok(r.text.includes('data-ov-view="community:paste:pub-new-12"') && !r.text.includes('data-ov-view="community:paste:pub-new-12" data-ov-views'), 'no number known: none written (the client asks Media), never Community\'s 4');
         for (const s of ['link-only-33', 'just-me-44', 'adult-55', 'burns-66']) saysNothing(r.text, s, 'home');
@@ -91,6 +95,7 @@ function saysNothing(html, id, what) {
     await check('the paste browser and My pastes: public cards counted, private, unlisted, 18+ and burn cards say nothing', async () => {
         const r = await t.get('/pastes');
         cardsCarryCount(r.text, 'community:paste:pub-note-11', '/pastes');
+        assert.match(elementWith(r.text, 'data-ov-view="community:paste:pub-note-11"'), /<span class="card-right">[\s\S]*?<span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg [\s\S]*?<span class="ov-view-num">87<\/span><\/span><time /, '/pastes card: the number is in the page');
         assert.ok(!r.text.includes('title="Views"'), 'the old counter of its own is gone');
         const my = await t.get('/my', asAlex);
         assert.strictEqual(my.status, 200, my.text.slice(0, 200));
@@ -107,7 +112,7 @@ function saysNothing(html, id, what) {
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('name="ov-open-view"'), 'the page opens its view');
         cardsCarryCount(r.text, 'community:paste:pub-note-11', 'paste page');
-        assert.match(r.text, /<p class="paste-meta">[\s\S]*?<time [\s\S]*?<span class="cm-views"><span class="sep">·<\/span><span class="cm-view-count" data-ov-view-count><\/span><\/span>/, 'after the time, in the meta line');
+        assert.match(r.text, /<p class="paste-meta">[\s\S]*?<time [\s\S]*?<span class="cm-views"><span class="sep">·<\/span><span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg class="ov-view-eye"[^>]*>[\s\S]*?<\/svg><span class="ov-view-num">87<\/span><\/span><\/span>/, 'after the time, in the meta line, with Media\'s 87 in the page');
         for (const [slug, opts] of [['just-me-44', asAlex], ['link-only-33', {}], ['link-only-33', asAlex]]) {
             const p = await t.get(`/p/${await canon(slug)}`, opts);
             assert.strictEqual(p.status, 200, slug);
@@ -140,7 +145,9 @@ function saysNothing(html, id, what) {
         const b = await t.get(`/forum/general/${board.slug}`);
         assert.strictEqual(b.status, 200);
         assert.ok(b.text.includes('name="ov-open-view"'));
-        assert.ok(b.text.includes(`data-ov-view-count="community:thread:${board.id}" data-ov-views="12"`), 'the page head names its thread and Media\'s number');
+        assert.ok(b.text.includes(`data-ov-view-count="community:thread:${board.id}" data-ov-views="12" aria-label="12 views"><svg class="ov-view-eye"`), 'the page head names its thread and Media\'s number');
+        assert.match(elementWith(b.text, `data-ov-view-count="community:thread:${board.id}"`), /<span class="ov-view-num">12<\/span><\/span>$/, 'and draws the 12 itself');
+        assert.match(elementWith(b.text, `data-ov-view="community:post:${boardPost}"`), /<span class="ov-view-num">3<\/span>/, 'a post\'s known number is in the page');
         cardsCarryCount(b.text, `community:post:${boardPost}`, 'board post');
         assert.ok(b.text.includes(`data-ov-view="community:post:${boardPost}" data-ov-views="3"`));
         const f = await t.get(`/forum/feedback/${feed.slug}`);
@@ -168,6 +175,29 @@ function saysNothing(html, id, what) {
         const odd = elementWith(r.text, 'Odd slug');
         assert.ok(!r.text.includes('paste_9"'), 'no ref for paste_9');
         assert.ok(odd !== null);
+        assert.ok(r.text.includes('Was public'), 'the late hit is still listed by Search');
+        assert.ok(!r.text.includes('link-only-33'), 'a hit for a paste that is no longer public never puts its slug (its key) in the page');
+        await t.db.prepare("UPDATE pastes SET visibility = 'unlisted' WHERE slug = ?").run('pub-note-11');
+        const late = await t.get('/search?q=note');
+        assert.ok(late.text.includes('Public note'), 'Search still lists it');
+        saysNothing(late.text, 'pub-note-11', 'checked as the paste is now: just made unlisted, no ref');
+        assert.ok(!late.text.includes('data-ov-view-count'), 'and no count place');
+        await t.db.prepare("UPDATE pastes SET visibility = 'public' WHERE slug = ?").run('pub-note-11');
+    });
+
+    await check('an owner\'s real numbers on a cached catalog row never reach the next anonymous reader', async () => {
+        t.media.setViews({}, { 'community:paste:pub-note-11': { people: 61, watched: 40, by_site: [] } });
+        for (const path of ['/pastes?sort=views', '/']) {
+            const own = await t.get(path, asAlex);
+            assert.strictEqual(own.status, 200, path);
+            assert.ok(own.text.includes('data-ov-views-real='), `${path}: the owner sees their real numbers`);
+            const anon = await t.get(path);
+            assert.strictEqual(anon.status, 200, path);
+            assert.ok(anon.text.includes('data-ov-view="community:paste:pub-note-11"'), `${path}: the same card`);
+            assert.ok(!anon.text.includes('data-ov-views-real') && !anon.text.includes('&quot;people&quot;:61'), `${path}: no real numbers for an anonymous reader`);
+        }
+        const related = await t.get(`/p/${await canon('pub-new-12')}`);
+        assert.ok(!related.text.includes('data-ov-views-real'), 'nor on a related card that came from the same rows');
     });
 
     await t.close();

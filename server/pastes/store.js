@@ -168,6 +168,22 @@ async function canonicalForRef(db, ref) {
     return canonicalSlug(row);
 }
 
+/**
+ * Of these slugs, the ones whose paste everyone may see right now: live, public, not burn-after-read, not 18+, not
+ * locked, not held by the unsafe-image review. Read from the rows themselves, never from a copy elsewhere: Search
+ * learns of a change of audience a moment later (sharing.js), and until then a hit still names a paste that is no
+ * longer public, whose slug is then its key (canonicalForRef).
+ */
+async function publicNow(db, slugs) {
+    const list = [...new Set((slugs || []).map((x) => String(x == null ? '' : x)).filter(Boolean))].slice(0, 100);
+    if (!list.length) return new Set();
+    const rows = await db.prepare(`SELECT slug, visibility, burn_after_read, is_nsfw, locked, review_status, review_category FROM pastes
+            WHERE slug IN (${list.map(() => '?').join(',')}) AND deleted_at IS NULL`).all(...list);
+    const { reviewHidden } = require('./review');
+    return new Set((rows || []).filter((r) => r.visibility === 'public' && !Number(r.burn_after_read) && !Number(r.is_nsfw)
+        && !Number(r.locked) && !reviewHidden(r)).map((r) => String(r.slug)));
+}
+
 const INSERT_COLUMNS = ['slug', 'public_id', 'owner_subject', 'origin', 'type', 'title', 'content', 'language', 'visibility',
     'screenshot_url', 'media_ref', 'stream_ref', 'metadata', 'content_hash', 'source_hash', 'burn_after_read', 'forked_from', 'pinned', 'is_nsfw',
     'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id'];
@@ -567,7 +583,7 @@ async function mapSet(db, system, type, id, targetType, targetId) {
         .run(String(system), String(type), String(id), String(targetType), String(targetId));
 }
 
-module.exports = { ensurePublicId, getByPublicId, canonicalForRef, canonicalSlug, publicIdOfRef,
+module.exports = { ensurePublicId, getByPublicId, canonicalForRef, publicNow, canonicalSlug, publicIdOfRef,
     generateSlug, slugTaken, retireSlug, sanitizeTitle, detectLanguage,
     getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes,
     countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, readBurn, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,

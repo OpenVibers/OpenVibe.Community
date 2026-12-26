@@ -89,6 +89,9 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(-
    a place with no number yet, and the dot before it, take no room. */
 .cm-views { display: contents; }
 .cm-view-count:empty, .cm-views:has(> .cm-view-count:empty) { display: none; }
+/* A number the server already knew is drawn in the page, as ov-views.js draws it, for a reader with JavaScript off. */
+.cm-view-count.ov-view-count { display: inline-flex; align-items: center; gap: .35em; }
+.cm-view-count .ov-view-eye { flex: none; opacity: .85; }
 
 /* Browse */
 .page-head { padding: 2px 0 6px; }

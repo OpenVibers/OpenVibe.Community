@@ -123,6 +123,16 @@ function createMediaViews({ config: cfg = config, fetchImpl = globalThis.fetch, 
     async function decorate(items, { refOf, ownerOf = () => null, viewerSubject = null } = {}) {
         const list = (Array.isArray(items) ? items : []).filter(Boolean);
         if (!list.length) return { hasReal: false };
+        // The real numbers are their owner's alone, and an item may be a row another request decorated before
+        // (a cached catalog row): whatever real numbers it carries go first, and only this viewer's own come back.
+        for (const item of list) {
+            delete item.views_real;
+            if (item.counts && typeof item.counts === 'object' && 'real' in item.counts) {
+                const counts = { ...item.counts };
+                delete counts.real;
+                item.counts = counts;
+            }
+        }
         const unique = new Map();
         const itemRefs = new Map();
         for (const item of list) {

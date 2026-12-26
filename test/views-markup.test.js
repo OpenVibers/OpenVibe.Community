@@ -4,7 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { viewAttrs } = require('../server/render/view-attrs');
+const { viewAttrs, viewCount, fmtCount } = require('../server/render/view-attrs');
 const { pasteRef, threadRef, postRef, openRefFor } = require('../server/views/refs');
 const layout = require('../server/render/layout');
 
@@ -17,6 +17,21 @@ assert.strictEqual(viewAttrs('thread', 7, { views: 5 }, true), ' data-ov-view="c
 assert.strictEqual(viewAttrs('post', 9, null, true), ' data-ov-view="community:post:9"');
 assert.strictEqual(viewAttrs('post', 9, null), '', 'not counted unless the caller says the item is public');
 assert.strictEqual(viewAttrs('nope', 1, null, true), '');
+
+// The count place: Media's number, when the server knows it, is drawn in the page as ov-views.js draws it (a reader
+// with JavaScript off sees it); unknown, the place is empty for the client to ask, never a 0 or Community's own counter.
+const known = viewCount('paste', 'abc', { views: 87, media_views: 87 }, true);
+assert.match(known, /^<span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg class="ov-view-eye" [^>]*aria-hidden="true"[^>]*>[\s\S]*<\/svg><span class="ov-view-num">87<\/span><\/span>$/);
+assert.strictEqual(viewCount('paste', 'abc', { views: 5 }, true), '<span class="cm-view-count" data-ov-view-count></span>', 'Community\'s own 5 is not drawn');
+assert.strictEqual(viewCount('paste', 'abc', null, true), '<span class="cm-view-count" data-ov-view-count></span>');
+assert.strictEqual(viewCount('paste', 'abc', { media_views: 87 }), '', 'not counted: nothing');
+const head = viewCount('thread', 7, { media_views: 1234 }, true, { standalone: true, before: '<span class="sep">·</span>' });
+assert.match(head, /^<span class="cm-views"><span class="sep">·<\/span><span class="cm-view-count ov-view-count" data-ov-view-count="community:thread:7" data-ov-views="1234" aria-label="1.2k views">[\s\S]*<span class="ov-view-num">1.2k<\/span><\/span><\/span>$/);
+assert.match(viewCount('post', 9, { media_views: 0 }, true), /<span class="ov-view-num">0<\/span>/, 'Media\'s 0 is a known number');
+for (const bad of [-1, 'x', '', ' ', '12abc', true, [], null]) {
+    assert.strictEqual(viewCount('post', 9, { media_views: bad }, true), '<span class="cm-view-count" data-ov-view-count></span>', `${JSON.stringify(bad)} is not a number`);
+}
+assert.deepStrictEqual([0, 87, 999, 1000, 1250, 999999, 2.5e6, 3e9].map(fmtCount), ['0', '87', '999', '1k', '1.3k', '1000k', '2.5m', '3b'], 'ov-views.js\'s compact form');
 
 const html = layout.renderPage({
     title: 'A paste', body: '<p>x</p>',
