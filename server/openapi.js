@@ -430,6 +430,22 @@ route('get', '/api/v1/activity', {
     parameters: [query('since', str({ format: 'date-time' })), query('limit', { type: 'integer', minimum: 1, maximum: 1000, default: 500 })],
     responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object' }), count: { type: 'integer' } } }), ...errors([429]) },
 });
+// ── /api/v1/feed/public — the same public rows as a feed source (server/activity/feed-source.js) ──
+route('get', '/api/v1/feed/public', {
+    operationId: 'publicFeedSource', summary: 'Community\'s newest public things for the one feed', tags: ['feed'], security: ANONYMOUS,
+    description: 'openvibe-shared/feed-source: the public activity list mapped to feed items, newest first. Only public rows leave. CORS *, cached 60 s, an ETag (304 on If-None-Match).',
+    parameters: [query('limit', { type: 'integer', minimum: 1, maximum: 100, default: 50 })],
+    responses: {
+        200: json('The site and its newest public items', { type: 'object', required: ['site', 'site_name', 'items', 'generated_at'], properties: {
+            site: str(), site_name: str(), generated_at: str({ format: 'date-time' }),
+            items: arrayOf({ type: 'object', required: ['id', 'type', 'kind', 'title', 'url', 'at'], properties: {
+                id: str(), type: str(), kind: str(), title: str({ maxLength: 300 }), text: str({ maxLength: 500 }), url: str(), at: str({ format: 'date-time' }),
+                picture: str(), actor: { type: 'object', properties: { subject: str(), name: str() } }, counts: { type: 'object' } } }) } }),
+        304: nothing('Not modified (If-None-Match matched the ETag)'),
+        503: json('The list is not available right now (not cached)', { type: 'object', properties: { error: str(), code: str({ enum: ['feed.unavailable'] }) } }),
+        ...errors([429]),
+    },
+});
 route('post', '/api/v1/me/status', {
     operationId: 'postStatus', summary: 'Post a public status to your profile and Pulse', tags: ['pulse'], security: PERSON,
     requestBody: body({ type: 'object', required: ['text'], properties: { text: str({ minLength: 1, maxLength: 500 }), link: str({ format: 'uri' }) } }),

@@ -383,6 +383,12 @@ async function createApp(opts = {}) {
     // GET /openapi.json: the API document, generated from the table the /api routers mount (server/openapi.js).
     // Mounted before them, because each router ends with a 404 for anything it does not serve.
     require('./openapi').mount(app);
+    // ── The one feed (openvibe-shared/feed-source): Community's newest public things at
+    // GET /api/v1/feed/public, before the /api/ limiter and the /api/v1/feed proxy below (exact route first).
+    {
+        const { createCommunityFeed, FEED_PATH } = require('./activity/feed-source');
+        app.get(FEED_PATH, createCommunityFeed({ activity, config }));
+    }
     // Per address for people and bots; a neighbour service's direct call is not counted (server/http/internal-caller.js).
     app.use('/api/', rateLimit({ windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false, skip: (req) => isInternalCaller(req) }));
     app.use('/api/pastes', require('./pastes/api').createPastesApi({ service: app.locals.pastes, viewers, anonWriteLimiter, limits }));
