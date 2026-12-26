@@ -42,6 +42,7 @@ const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
 const { createLinker: createTermsLinker } = require('openvibe-shared/ov-terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
+const { pasteCounted } = require('./render/view-attrs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
 const { getDb } = require('./db');
@@ -797,8 +798,13 @@ async function createApp(opts = {}) {
             throw err;
         }
         const share = await app.locals.pastes.shareState(viewer, paste);
-        const related = await catalog.related(paste, 6);
-        const pasteViews = await mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
+        // "More like this" comes from the catalog's cached rows, which are everyone's: its cards get Media's public numbers
+        // on this request's own copies (homeView), and only the public ones, never anyone's real numbers.
+        const related = ownCopies(await catalog.related(paste, 6));
+        const [pasteViews] = await Promise.all([
+            mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null }),
+            mediaViews.decorate(related, { refOf: (p) => (pasteCounted(p) ? viewPasteRef(p) : null) }),
+        ]);
         // Its comments are the paste's typed thread (community/paste/<slug>), the one /c/:accessId and the
         // comments API show, sorted (?sort=old|new) and paged (?after=<last comment id>) as there; null while
         // nobody has commented. The comment service applies the paste's visibility again.

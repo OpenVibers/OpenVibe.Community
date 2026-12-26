@@ -13,7 +13,7 @@ const { markdownToText } = require('./markdown');
 const labelsUi = require('./labels');
 const { timeTag, fmtDate, num, authorHtml, wearName, nameAttr } = require('./pages');
 const { RULES: MODERATION_RULES } = require('../forum/moderation');
-const { viewAttrs, viewCount, threadCounted } = require('./view-attrs');
+const { viewAttrs, viewCount, threadCounted, pasteCounted } = require('./view-attrs');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
 
@@ -238,20 +238,24 @@ function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = fal
     <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${viewCount('post', p.id, p, counted, { before: ' <span class="sep">·</span> ', cls: 'muted small' })}${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
     <div class="md" data-ov-emotes>${p.body_html}</div>
     ${postImages(p)}
-    ${pasteCards(p)}
+    ${pasteCards(p, counted)}
     ${reactionBar(p, base, page, catalogue)}
   </article>`;
 }
-/** Pastes attached to a post: a card with the first lines (highlighted), or the screenshot. */
-function pasteCards(p) {
+/**
+ * Pastes attached to a post: a card with the first lines (highlighted), or the screenshot. `inCounted`: the post's
+ * thread may be counted (render/view-attrs.js threadCounted); only then does a public paste's card (pasteCounted: not
+ * unlisted, not 18+) carry its ref and the place for its views, so nothing in a members-only or adults' thread is counted.
+ */
+function pasteCards(p, inCounted = false) {
     const list = p.pastes || [];
     if (!list.length) return '';
     const { highlight, languageLabel } = require('./highlight');
-    return `<div class="paste-embeds">${list.map((x) => `<figure class="paste-embed">
+    return `<div class="paste-embeds">${list.map((x) => { const counted = inCounted === true && pasteCounted(x); return `<figure class="paste-embed"${viewAttrs('paste', x.slug, x, counted)}>
       <figcaption><a href="${esc(x.url)}"><i class="ovg-fill" data-ov-icon="${x.type === 'screenshot' ? 'image' : 'code'}" aria-hidden="true"></i> ${esc(x.title || 'Untitled')}</a>
-        <span class="muted small">${x.type === 'screenshot' ? 'screenshot' : `${esc(languageLabel ? languageLabel(x.language) : x.language)} · ${num(x.lines)} ${x.lines === 1 ? 'line' : 'lines'}`}${x.visibility === 'unlisted' ? ' · unlisted' : ''}</span></figcaption>
+        <span class="muted small">${x.type === 'screenshot' ? 'screenshot' : `${esc(languageLabel ? languageLabel(x.language) : x.language)} · ${num(x.lines)} ${x.lines === 1 ? 'line' : 'lines'}`}${x.visibility === 'unlisted' ? ' · unlisted' : ''}${viewCount('paste', x.slug, x, counted, { before: ' · ' })}</span></figcaption>
       ${x.type === 'screenshot' && x.screenshot_url ? `<a href="${esc(x.url)}"><img src="${esc(x.screenshot_url)}" alt="${esc(x.title || 'Screenshot')}" loading="lazy"></a>` : `<pre class="paste-embed-code"><code class="hljs">${highlight(x.excerpt || '', x.language).html}</code></pre>${x.lines > 12 ? `<a class="small" href="${esc(x.url)}">See all ${num(x.lines)} lines</a>` : ''}`}
-    </figure>`).join('')}</div>`;
+    </figure>`; }).join('')}</div>`;
 }
 
 /** Where a thread came from and where else it lives (the notes under its title). */

@@ -185,6 +185,43 @@ function saysNothing(html, id, what) {
         await t.db.prepare("UPDATE pastes SET visibility = 'public' WHERE slug = ?").run('pub-note-11');
     });
 
+    await check('"More like this": a public related card shows Media\'s number with JavaScript off, set on copies of the cached rows', async () => {
+        const r = await t.get(`/p/${await canon('pub-new-12')}`);
+        assert.strictEqual(r.status, 200);
+        const section = elementWith(r.text, 'id="related"');
+        assert.ok(section, 'the page lists related pastes');
+        const card = elementWith(section, 'data-ov-view="community:paste:pub-note-11"');
+        assert.ok(card, 'the public related paste is a counted card');
+        assert.ok(card.includes('data-ov-view="community:paste:pub-note-11" data-ov-views="87"'), 'Media\'s number on the card');
+        assert.match(card, /<span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg class="ov-view-eye"[^>]*>[\s\S]*?<\/svg><span class="ov-view-num">87<\/span><\/span>/, 'and drawn in the page, not an empty place');
+        for (const s of ['link-only-33', 'just-me-44', 'adult-55', 'burns-66']) saysNothing(section, s, 'related');
+        const cached = await require('../server/pastes/catalog').related({ slug: 'pub-new-12', type: 'paste', language: 'text' }, 6);
+        assert.ok(cached.some((p) => p.slug === 'pub-note-11'), 'the same cached rows');
+        assert.ok(cached.every((p) => p.media_views === undefined && p.views_real === undefined), 'the cached rows themselves are not decorated');
+    });
+
+    await check('a public paste attached to or linked from a public post: its card has its ref and Media\'s number in both layouts', async () => {
+        const attached = (await forum.createThread(who, 'general', { title: 'Board pastes', body: 'see these', pastes: ['pub-note-11', 'link-only-33', 'adult-55'] })).thread;
+        const linked = (await forum.createThread(who, 'feedback', { title: 'Feed paste', body: 'see [the note](/p/pub-note-11)' })).thread;
+        const hidden = (await forum.createThread(who, 'general', { title: 'Members pastes', body: 'for members', pastes: ['pub-note-11'] })).thread;
+        await t.db.prepare('UPDATE threads SET members_only_owner = ? WHERE id = ?').run(alex.subject_id, hidden.id);
+        for (const [path, layout] of [[`/forum/general/${attached.slug}`, 'board'], [`/forum/feedback/${linked.slug}`, 'feed']]) {
+            const r = await t.get(path);
+            assert.strictEqual(r.status, 200, path);
+            const fig = elementWith(r.text, 'class="paste-embed" data-ov-view="community:paste:pub-note-11"');
+            assert.ok(fig, `${layout}: the paste card carries its ref`);
+            assert.ok(fig.includes('data-ov-views="87"'), `${layout}: Media's number on the card`);
+            assert.match(fig, /<figcaption>[\s\S]*?<span class="cm-views"> · <span class="cm-view-count ov-view-count" data-ov-view-count aria-label="87 views"><svg [\s\S]*?<span class="ov-view-num">87<\/span><\/span><\/span><\/span><\/figcaption>/, `${layout}: the number is in the caption, without JavaScript`);
+        }
+        const b = await t.get(`/forum/general/${attached.slug}`);
+        assert.strictEqual((b.text.match(/<figure class="paste-embed"/g) || []).length, 3, 'all three attached pastes are shown');
+        for (const s of ['link-only-33', 'adult-55']) saysNothing(b.text, s, 'an unlisted or 18+ attached paste');
+        const m = await t.get(`/forum/general/${hidden.slug}`, asAlex);
+        assert.strictEqual(m.status, 200);
+        assert.ok(m.text.includes('class="paste-embed"'), 'the members-only thread shows its paste');
+        assert.ok(!m.text.includes('data-ov-view'), 'members-only: the public paste in it is not counted either');
+    });
+
     await check('an owner\'s real numbers on a cached catalog row never reach the next anonymous reader', async () => {
         t.media.setViews({}, { 'community:paste:pub-note-11': { people: 61, watched: 40, by_site: [] } });
         for (const path of ['/pastes?sort=views', '/']) {
