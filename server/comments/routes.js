@@ -94,8 +94,8 @@ function createCommentPages({ comments, viewers, config }) {
             if (!ACCESS_ID_RE.test(req.params.accessId)) throw notFound();
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw notFound();
-            const page = await comments.get(req.viewer, req.params.accessId, { sort: 'top', limit: 1 });
-            const out = await comments.remove(req.viewer, id, page.thread.ref);
+            // The thread's ref only: an author deletes their own words even while an achievement is withdrawn.
+            const out = await comments.remove(req.viewer, id, await comments.pageRef(req.viewer, req.params.accessId));
             return res.redirect(303, out && out.undo ? `/c/${req.params.accessId}?deleted=${id}#comments` : `/c/${req.params.accessId}#comments`);
         } catch (err) { return failPage(req, res, err, next); }
     }));

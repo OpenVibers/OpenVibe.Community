@@ -240,10 +240,27 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
     const announce = async (t) => ({ itemPublic: await forumLinks.achievementPublicNow(t, fetchImpl) });
     const visibleThread = async (v, id) => await visible(v, await threadById(v, id));
 
-    async function visibleComment(v, id) {
+    /**
+     * A comment and its visible thread, or 404. `ownWords`: an author's edit or delete of their own comment in an
+     * achievement's thread does not wait on Network (withdrawn or unavailable alike, as the forum's twin and the Undo):
+     * the thread must still not be hidden from them, and they are shown nothing but their own comment.
+     */
+    async function visibleComment(v, id, { ownWords = false } = {}) {
         const c = /^\d{1,15}$/.test(String(id)) ? await store.getComment(db, Number(id)) : null;
         if (!c || c.deleted_at) fail(404, 'comment.not_found', 'Comment not found');
-        return { comment: c, thread: await visible(v, await store.getThread(db, c.thread_id)) };
+        const t = await store.getThread(db, c.thread_id);
+        if (ownWords && t && isAchievementRef(t) && v && v.subject && c.author_subject === v.subject) {
+            if (t.visibility === 'hidden' && !moderator(v)) fail(404, 'thread.not_found', 'Comment thread not found');
+            return { comment: c, thread: t };
+        }
+        return { comment: c, thread: await visible(v, t) };
+    }
+    /**
+     * A read's last word on an achievement's thread, asked after everything was shaped: an item withdrawn (404) or one
+     * Network could not answer for (503) meanwhile discards what was read.
+     */
+    async function stillVisible(t) {
+        if (isAchievementRef(t)) await publicAchievement(t);
     }
 
     /**
@@ -396,6 +413,16 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         },
 
         /**
+         * The ref of the thread a page addresses, or 404 (missing, or hidden from this viewer): what the page's delete
+         * form matches the comment against. It reads nothing else; remove() itself decides who may delete what.
+         */
+        async pageRef(v, id) {
+            const t = await threadById(v, id);
+            if (!t || (t.visibility === 'hidden' && !moderator(v))) fail(404, 'thread.not_found', 'Comment thread not found');
+            return refOf(t);
+        },
+
+        /**
          * The achievement card over a thread's page, from the page's last lookup: the page asks this after everything
          * else, and an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
          */
@@ -426,8 +453,10 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                 ({ rows, hasMore } = await store.listTopLevel(db, t.id, { after, sort, limit, replyLimit: REPLY_PAGE }));
             }
             const comments = await shapeComments(rows, v, t, { freshen: true });
+            const thread = await shapeThread(t, v);
+            await stillVisible(t);
             return {
-                thread: await shapeThread(t, v),
+                thread,
                 comments,
                 next_cursor: hasMore && rows.length ? (sort === 'top' && q.parent == null
                     ? `${rows[rows.length - 1].score}:${rows[rows.length - 1].id}` : String(rows[rows.length - 1].id)) : null,
@@ -574,13 +603,15 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         async getComment(v, commentId) {
             if (!v || v.kind !== 'service') fail(404, 'comment.not_found', 'Comment not found');
             const { comment: c, thread: t } = await visibleComment(v, commentId);
-            return { comment: (await shapeComments([c], v, t))[0], thread: await shapeThread(t, v) };
+            const out = { comment: (await shapeComments([c], v, t))[0], thread: await shapeThread(t, v) };
+            await stillVisible(t);
+            return out;
         },
 
         /** PATCH /:commentId { message } — the author only. */
         async edit(v, commentId, body = {}) {
             if (!(v && v.subject)) fail(401, 'auth.required', 'Sign in to edit a comment');
-            const { comment: c, thread: t } = await visibleComment(v, commentId);
+            const { comment: c, thread: t } = await visibleComment(v, commentId, { ownWords: true });
             if (!(c.author_subject && c.author_subject === v.subject)) fail(403, 'comment.not_yours', 'Only the author can edit a comment');
             if (t.visibility === 'locked' && !moderator(v)) fail(403, 'thread.locked', 'This comment thread is locked');
             const message = cleanMessage(body.message);
@@ -613,7 +644,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
 
         /** DELETE /comments/:id — the author or a moderator. Its author's delete can be undone for two minutes. */
         async remove(v, commentId, expectedRef = null) {
-            const { comment: c, thread: t } = await visibleComment(v, commentId);
+            const { comment: c, thread: t } = await visibleComment(v, commentId, { ownWords: true });
             if (expectedRef && (t.ref_service !== expectedRef.service || t.ref_type !== expectedRef.type || t.ref_id !== String(expectedRef.id)))
                 fail(404, 'comment.not_found', 'Comment not found');
             if (!(v && v.subject) && !moderator(v)) fail(401, 'auth.required', 'Sign in to delete a comment');

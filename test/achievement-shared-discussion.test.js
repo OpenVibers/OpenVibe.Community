@@ -202,6 +202,69 @@ const { boot, check, done } = require('./helpers/app');
             assert.strictEqual(loud.status, 200, loud.text);
             assert.strictEqual(await changed() - before, 1, 'a forum edit of a public achievement refreshes it');
         });
+        await check('author-edit-delete-while-withheld', async () => {
+            // The author fixes or deletes their own words while the achievement is withdrawn or Network cannot answer,
+            // through the API and the /c form alike; nobody else learns the comment is there, and nothing is announced.
+            const other = t.network.addUser({ network_user_id: 72, username: 'stranger', display_name: 'Stranger' });
+            const otherToken = t.network.sign({ id: 72, subject_id: other.subject_id, username: 'stranger', display_name: 'Stranger', role: 'user' });
+            const asOther = (path, body, method) => t.get(path, { method, headers: { authorization: `Bearer ${otherToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            const form = (path, body) => t.get(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString(), cookies: [`ov_token=${token}`] });
+            const row = (id) => t.db.prepare('SELECT message, deleted_at FROM comments WHERE id = ?').get(id);
+            for (const mode of ['refused', 'unavailable']) try {
+                const r = await call(`/api/v1/comments/threads/${thread.id}/comments`, { message: `Typo while ${mode}` });
+                assert.strictEqual(r.status, 201, r.text);
+                const id = r.json().comment.id;
+                state.set(questKey, mode);
+                const before = await changed();
+                const stranger = await asOther(`/api/v1/comments/${id}`, { message: 'Not mine' }, 'PATCH');
+                assert.strictEqual(stranger.status, mode === 'refused' ? 404 : 503, `${mode}: someone else's edit learns nothing: ${stranger.text}`);
+                const strangerDel = await asOther(`/api/v1/comments/${id}`, {}, 'DELETE');
+                assert.strictEqual(strangerDel.status, mode === 'refused' ? 404 : 503, `${mode}: someone else's delete learns nothing`);
+                const fixed = await call(`/api/v1/comments/${id}`, { message: `Fixed while ${mode}` }, 'PATCH');
+                assert.strictEqual(fixed.status, 200, `${mode}: the author's edit still happens: ${fixed.text}`);
+                assert.strictEqual(fixed.json().comment.message, `Fixed while ${mode}`);
+                assert.strictEqual((await row(id)).message, `Fixed while ${mode}`);
+                const del = await call(`/api/v1/comments/${id}`, null, 'DELETE');
+                assert.strictEqual(del.status, 200, `${mode}: the author's delete still happens: ${del.text}`);
+                assert.ok((await row(id)).deleted_at, `${mode}: the comment is deleted`);
+                const back = await call(`/api/v1/comments/${id}/restore`, {});
+                assert.strictEqual(back.status, 200, back.text);
+                const gone = await form(`/c/${thread.access_id}/delete`, { comment_id: String(id) });
+                assert.strictEqual(gone.status, 303, `${mode}: the /c delete form works for its author: ${gone.text.slice(0, 200)}`);
+                assert.ok((await row(id)).deleted_at, `${mode}: the form deleted it`);
+                assert.strictEqual(await changed() - before, 0, `${mode}: nothing announced`);
+            } finally { state.delete(questKey); }
+        });
+        await check('late-flip-discards-json-reads', async () => {
+            // Network withdraws the item (or stops answering) right after a read's first lookup, while the read is still
+            // shaping what it found: the read must not return it. A control read first, with nothing turned.
+            const turnedLast = async (read, mode) => {
+                lookups = 0; finalAt = null;
+                const base = await read();
+                assert.ok(lookups >= 1, 'the control read asked Network');
+                lookups = 0; finalAt = { at: 2, mode };
+                try { return { base, turned: await read() }; } catch (err) { return { base, error: err }; } finally { finalAt = null; }
+            };
+            state.delete(questKey);
+            const words = 'Reply from the forum';
+            const commentService = t.app.locals.comments;
+            const svc = { kind: 'service', service: 'svc:quest', claims: {} };
+            for (const mode of ['refused', 'unavailable']) {
+                const status = mode === 'refused' ? 404 : 503;
+                for (const path of [`/api/v1/comments/threads/${thread.id}`, `/api/v1/spaces/around/threads/${forumSlug}`]) {
+                    const { base, turned } = await turnedLast(() => call(path), mode);
+                    assert.strictEqual(base.status, 200, base.text);
+                    assert.ok(base.text.includes(words), `${path}: the control read shows the replies`);
+                    assert.strictEqual(turned.status, status, `${path}: a ${mode} answer after the first lookup discards the read: ${turned.text.slice(0, 200)}`);
+                    assert.ok(!turned.text.includes(words), `${path}: no saved replies after a late ${mode}`);
+                }
+                const one = await t.db.prepare("SELECT c.id FROM comments c JOIN comment_threads ct ON ct.id = c.thread_id WHERE ct.access_id = ? AND c.message = ? AND c.deleted_at IS NULL").get(thread.id, words);
+                const { base, turned, error } = await turnedLast(() => commentService.getComment(svc, one.id), mode);
+                assert.strictEqual(base.comment.message, words, 'the control getComment shows the reply');
+                assert.ok(!turned, `getComment: a ${mode} answer after the first lookup returned ${JSON.stringify(turned && turned.comment)}`);
+                assert.strictEqual(error.status, status, `getComment: a late ${mode} is ${status}`);
+            }
+        });
     } finally { events._reset(); await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

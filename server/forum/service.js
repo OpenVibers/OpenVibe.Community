@@ -1164,7 +1164,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const received = space.reactions !== 0 ? await reactions.receivedBy(db, authorSubjects) : new Map();
             const raterProjections = await authors.projectionsFor([...rated.values()].flatMap((l) => l.flatMap((e) => e.raters)));
             const mod = await moderates(v, space);
-            return {
+            const out = {
                 space: { ...await shapeSpace(space, await membersOnly(space.members_only_owner, projections)), ...await placeOf(space) },
                 thread: await shapeThread(thread, space, v, projections, votes),
                 posts: rows.map((p) => {
@@ -1191,6 +1191,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                     can_label: mod || (person(v) && thread.author_subject === v.subject),
                 },
             };
+            // The read's last word: an achievement withdrawn (404) or unanswerable (503) meanwhile discards what was read.
+            const achievementRef = achievementOf(space.slug, thread.external_key);
+            if (achievementRef) await publicAchievement(achievementRef);
+            return out;
         },
 
         /**
