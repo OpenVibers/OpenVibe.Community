@@ -279,12 +279,13 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             try {
                 const { space } = await forum.space(req.viewer, req.params.space);
                 const { categories } = await forum.categories(req.viewer, req.params.space);
-                html(res, forumPages.newThreadPage({ space, user: req.user, values, error: err.message, categories, attachments: forum.attachmentsEnabled() }), err.status);
+                const kept = await forum.keptUploads(req.viewer, attachmentIds(req.body));
+                html(res, forumPages.newThreadPage({ space, user: req.user, values, error: err.message, categories, attachments: forum.attachmentsEnabled(), kept }), err.status);
             } catch (e) { failPage(req, res, e, next); }
         }
     }));
 
-    async function renderThread(req, res, { status = 200, error = null, draft = '' } = {}) {
+    async function renderThread(req, res, { status = 200, error = null, draft = '', kept = [] } = {}) {
         const out = await forum.getThread(req.viewer, req.params.space, req.params.slug, { page: req.query.page });
         if (out.page > out.pages) throw new ApiError(404, 'page.not_found', 'There is no page with that number.');
         if (status === 200 && await forum.recordView(out.thread.id, req.user && req.user.subject_id ? `s:${req.user.subject_id}` : `ip:${req.ip}`)) out.thread.views += 1;
@@ -339,7 +340,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
         const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
         out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow, openView, mentionsLd, ...signal };
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }
 
@@ -360,7 +361,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
                 // The reply form lives on the thread's last page; show it there with the error and the draft.
                 const probe = await forum.getThread(req.viewer, req.params.space, req.params.slug, {});
                 req.query.page = String(probe.pages);
-                await renderThread(req, res, { status: err.status, error: err.message, draft });
+                const kept = await forum.keptUploads(req.viewer, attachmentIds(req.body));
+                await renderThread(req, res, { status: err.status, error: err.message, draft, kept });
             } catch (e) { failPage(req, res, e, next); }
         }
     }));
