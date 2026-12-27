@@ -63,6 +63,7 @@ const BROWSER_REF_TYPES = {
     blog: ['post'],
     reviews: ['entity'],
     pics: ['picture'],
+    network: ['avatar'],
     quest: ['achievement'],
     games: ['level', 'achievement'],
     inventory: ['item'],
@@ -252,13 +253,16 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             return picture.id === id && picture.state === 'active' && typeof picture.slug === 'string';
         } catch { return false; }
     }
+    const activeAvatar = async (id) => !!await forumLinks.publicFeedItem({ service: 'network', type: 'avatar', id }, fetchImpl);
     const entityVisible = async (v, t) => isAchievementRef(t) ? !!await forumLinks.publicFeedItem(t, fetchImpl)
+        : t.ref_service === 'network' && t.ref_type === 'avatar' ? activeAvatar(t.ref_id)
         : t.ref_service === 'pics' && t.ref_type === 'picture' ? activePicture(t.ref_id)
         : !(t.ref_service === 'community' && t.ref_type === 'paste') || await pasteVisibleTo(v, t.ref_id);
 
     /** Community's own entities must exist (and be visible to the viewer) before anyone opens a thread on them. */
     async function checkCommunityRef(ref, v) {
         if (isAchievementRef(ref) && !await forumLinks.publicFeedItem(ref, fetchImpl)) fail(404, 'ref.not_found', 'No such public achievement');
+        if (ref.service === 'network' && ref.type === 'avatar' && !await activeAvatar(ref.id)) fail(404, 'ref.not_found', 'No such public profile picture');
         if (ref.service === 'pics' && ref.type === 'picture' && !await activePicture(ref.id)) fail(404, 'ref.not_found', 'No such active picture');
         if (ref.service !== 'community') return;
         if (ref.type === 'paste') {
@@ -332,7 +336,8 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             const owner = ref && ((ref.service === 'live' && ['vod', 'clip'].includes(ref.type) && v.service === 'svc:live')
                 || (ref.service === 'pics' && ref.type === 'picture' && v.service === 'svc:media-hub')
                 || (ref.service === 'media-hub' && ref.type === 'video' && v.service === 'svc:media-hub'));
-            const picture = ref && ref.service === 'pics' && ref.type === 'picture' && v.kind === 'user';
+            const picture = ref && v.kind === 'user' && ((ref.service === 'pics' && ref.type === 'picture')
+                || (ref.service === 'network' && ref.type === 'avatar'));
             if (!paste && !picture && !(owner && v.kind === 'service' && checkCapability(v.claims, 'community.comment.write').allowed))
                 fail(403, 'attachment.owner_service', 'Upload this attachment through the service that owns the item');
             if (paste || picture) await checkCommunityRef(ref, v);
