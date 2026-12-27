@@ -135,9 +135,13 @@ async function commentCreated(comment, cthread, { itemPublic = false } = {}) {
     }, { isPublic, actor: actorOf(comment.author_subject) });
 }
 
-/** Public group invalidation; the event contains no discussion text or participant identity. */
-async function achievementChanged(thread) {
-    if (!isAchievementRef(thread) || thread.visibility === 'hidden') return null;
+/**
+ * Public group invalidation; the event contains no discussion text or participant identity. Queued only when the
+ * caller has just asked Network and it still lists the achievement as public (`itemPublic`, forum-links.js
+ * achievementPublicNow): a withdrawn item, or one Network could not answer for, is never announced; nor a hidden thread.
+ */
+async function achievementChanged(thread, { itemPublic = false } = {}) {
+    if (!thread || !isAchievementRef(thread) || thread.visibility === 'hidden' || itemPublic !== true) return null;
     return record('community.achievement.changed', { type: 'achievement', id: thread.ref_id }, {
         ref: { service: thread.ref_service, type: thread.ref_type, id: thread.ref_id },
     }, { isPublic: true });

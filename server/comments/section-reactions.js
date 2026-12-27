@@ -12,7 +12,7 @@
  */
 
 /** A person's reaction to a section (1, -1 or 0 to take it back). → { section_id, value, upvotes, downvotes } */
-async function setSectionReaction(db, threadId, sectionId, subject, value) {
+async function setSectionReaction(db, threadId, sectionId, subject, value, { itemPublic = false } = {}) {
     if (![1, -1, 0].includes(value)) throw new Error('value must be 1, -1 or 0');
     return await db.tx(async () => {
         const thread = await db.prepare('SELECT * FROM comment_threads WHERE id = ? FOR UPDATE').get(threadId);
@@ -28,7 +28,7 @@ async function setSectionReaction(db, threadId, sectionId, subject, value) {
                                        COUNT(*) FILTER (WHERE value = -1) AS downvotes
                                 FROM thread_section_reactions WHERE thread_id = ? AND section_id = ?`)
             .get(threadId, sectionId);
-        await require('../events').achievementChanged(thread);
+        await require('../events').achievementChanged(thread, { itemPublic });
         return {
             section_id: sectionId,
             value,

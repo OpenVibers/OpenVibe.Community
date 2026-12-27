@@ -45,7 +45,6 @@ function createCommentPages({ comments, viewers, config }) {
         const after = /^(?:-?\d{1,12}:)?\d{1,15}$/.test(String(req.query.after || '')) ? String(req.query.after) : null;
         const sort = req.query.sort === 'new' ? 'new' : 'top';
         const page = await comments.get(req.viewer, req.params.accessId, { sort, after, limit: 30 });
-        page.achievement = await comments.achievement(req.viewer, req.params.accessId);
         const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
         let expandedReplies = null;
         if (expandedId && page.comments.some((c) => String(c.id) === expandedId)) {
@@ -58,6 +57,8 @@ function createCommentPages({ comments, viewers, config }) {
             } while (cursor);
         }
         const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await comments.canRestore(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
+        // Asked last: an achievement Network withdrew (404) or could not answer for (503) meanwhile withholds the page.
+        page.achievement = await comments.achievement(req.viewer, req.params.accessId);
         html(res, threadPage({ accessId: req.params.accessId, page, user: req.user, after, sort, replyId: req.query.reply, expandedId, expandedReplies, error, draft, undoId }), status);
     }
 

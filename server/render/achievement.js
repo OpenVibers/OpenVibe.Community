@@ -1,9 +1,12 @@
 'use strict';
 const { isAchievementRef } = require('../comments/achievement-refs');
 const { escapeHtml: esc } = require('./highlight');
+/** The card for `ref`, only from Network's card for that same item (its id is f:<service>:<type>:<id>); never relabelled. */
 function cardOf(ref, item) {
     if (!item || !isAchievementRef(ref) || !item.achievements?.length) return null;
-    return { id: `f:${ref.service}:${ref.type}:${ref.id}`, kind: ref.service === 'quest' ? 'quest' : item.kind || 'update', site: ref.service, site_name: item.site_name || ref.service,
+    const id = `f:${ref.service}:${ref.type}:${ref.id}`;
+    if (item.card_id !== id) return null;
+    return { id, kind: ref.service === 'quest' ? 'quest' : item.kind || 'update', site: ref.service, site_name: item.site_name || ref.service,
         subject: item.subject, actor: { name: item.maker || 'A member' }, at: item.at,
         title: item.title, text: '', url: item.url, media: null, counts: {}, achievements: item.achievements };
 }

@@ -169,19 +169,23 @@ async function insertComment(db, { thread_id, parent_id = null, reply_to_id = nu
         await forumLinks.syncComment(db, comment, forum_item);
         const cthread = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(thread_id);
         if (cthread) await require('../events').commentCreated(comment, cthread, { itemPublic: await refIsPublic(db, cthread) });   // community.comment.created
-        if (forum_item) await require('../events').achievementChanged(cthread);
+        // forum_item is Network's answer just now (comments/service.js add): announced only while the item is public.
+        if (cthread) await require('../events').achievementChanged(cthread, { itemPublic: !!forum_item });
         return comment;
     });
 }
 
-/** The author's new text; edited_at records that it changed. → the row */
-async function editComment(db, id, message) {
+/**
+ * The author's new text; edited_at records that it changed. → the row. `itemPublic` (here and in the deletes and the
+ * Undo) is the caller's fresh answer that an achievement is still public; without it no public refresh is queued.
+ */
+async function editComment(db, id, message, { itemPublic = false } = {}) {
     return db.tx(async () => {
         await db.prepare('UPDATE comments SET message = ?, edited_at = ov_now(), updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(message, id);
         const comment = await getComment(db, id);
         if (comment) {
             await forumLinks.updatePost(db, comment);
-            await require('../events').achievementChanged(await getThread(db, comment.thread_id));
+            await require('../events').achievementChanged(await getThread(db, comment.thread_id), { itemPublic });
         }
         return comment;
     });
@@ -198,14 +202,14 @@ async function recount(db, c) {
  * words, author or pictures for a deleted comment), the words and attachments kept until the sweep clears them.
  * → changes
  */
-async function hideCommentForUndo(db, id, deletedBy, purgeAfter) {
+async function hideCommentForUndo(db, id, deletedBy, purgeAfter, { itemPublic = false } = {}) {
     return await db.tx(async () => {
         const c = await getComment(db, id);
         if (!c || c.deleted_at) return 0;
         await db.prepare('UPDATE comments SET deleted_at = ov_now(), deleted_by = ?, purge_after = ?, updated_at = ov_now() WHERE id = ?').run(deletedBy, purgeAfter, id);
         await forumLinks.updatePost(db, await getComment(db, id));
         await recount(db, c);
-        await require('../events').achievementChanged(await getThread(db, c.thread_id));
+        await require('../events').achievementChanged(await getThread(db, c.thread_id), { itemPublic });
         return 1;
     });
 }
@@ -217,20 +221,20 @@ async function getUndoableComment(db, id, nowStamp) {
 }
 
 /** Bring a hidden comment back (its undo). → the row, or null when the window closed meanwhile */
-async function unhideComment(db, id) {
+async function unhideComment(db, id, { itemPublic = false } = {}) {
     return await db.tx(async () => {
         const n = (await db.prepare('UPDATE comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL').run(id)).changes;
         if (!n) return null;
         const c = await getComment(db, id);
         await forumLinks.updatePost(db, c);
         await recount(db, c);
-        await require('../events').achievementChanged(await getThread(db, c.thread_id));
+        await require('../events').achievementChanged(await getThread(db, c.thread_id), { itemPublic });
         return c;
     });
 }
 
 /** Soft delete; counters recomputed from the rows. → changes */
-async function softDeleteComment(db, id, deletedBy = null) {
+async function softDeleteComment(db, id, deletedBy = null, { itemPublic = false } = {}) {
     return await db.tx(async () => {
         const c = await getComment(db, id);
         if (!c || c.deleted_at) return 0;
@@ -240,7 +244,7 @@ async function softDeleteComment(db, id, deletedBy = null) {
         if (c.forum_post_id) await db.prepare('DELETE FROM attachments WHERE post_id = ?').run(c.forum_post_id);
         await db.prepare('UPDATE comment_threads SET comment_count = (SELECT COUNT(*) FROM comments WHERE thread_id = ? AND deleted_at IS NULL), updated_at = ov_now() WHERE id = ?').run(c.thread_id, c.thread_id);
         if (c.parent_id) await db.prepare('UPDATE comments SET reply_count = (SELECT COUNT(*) FROM comments WHERE parent_id = ? AND deleted_at IS NULL) WHERE id = ?').run(c.parent_id, c.parent_id);
-        await require('../events').achievementChanged(await getThread(db, c.thread_id));
+        await require('../events').achievementChanged(await getThread(db, c.thread_id), { itemPublic });
         return 1;
     });
 }
