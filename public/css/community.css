@@ -58,8 +58,7 @@ img { max-width: 100%; height: auto; }
 .section-head h2 { margin: 0; }
 .more { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; font-weight: 600; white-space: nowrap; }
 .more > span { text-box: trim-both cap alphabetic; translate: 0 calc((1ex - 1cap) / 4); }
-.more > [data-ov-icon] { display: grid; place-items: center; flex: none; width: 18px; height: 18px; }
-.more svg { display: block; width: 18px; height: 18px; }
+.more > i { flex: none; width: 18px; height: 18px; }
 
 /* Cards */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
@@ -385,8 +384,8 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 .board-icon { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: rgba(var(--accent-rgb), .12); color: var(--accent-light); }
 .board-title, .topic-title { font-weight: 700; }
 /* A finger's target (12-09, UI note #392, Codex's 360 px walk: General, Help and Feedback measured 59 x 21, 34 x 21 and
-   71 x 21 px by hit test; UI note #433, the recheck: Help and Clips still only 34 and 36 px wide). */
-@media (pointer: coarse) { .board-title { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; } }
+   71 x 21 px by hit test; UI note #433, the recheck: Help and Clips still only 34 and 36 px wide). A paste's Browse too. */
+@media (pointer: coarse) { .board-title, .more { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; } }
 @media (pointer: coarse) {
   /* UI note #749 (12-13): the Pastes pickers (From, Show, Sort, Language) were 36 px high on a phone; raise the
      picker triggers to 44 px, including those that wrap to the second row. */
@@ -412,9 +411,8 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 .board-last .small a { display: inline; }
 .badge-style { font-size: .75rem; vertical-align: middle; }
 .board-children { margin-top: 4px; }
-.topic-table .topic-icon { text-align: center; color: var(--text-secondary); }
-.topic-table td.topic-icon { padding: 10px 4px; vertical-align: middle; }
-.topic-table .topic-icon > i { display: block; width: 20px; height: 20px; margin-inline: auto; }
+.topic-table .topic-icon { padding: 10px 4px; text-align: center; vertical-align: middle; color: var(--text-secondary); }
+.topic-icon > i { display: block; width: 20px; height: 20px; margin: auto; }
 .topic-table tr.sticky td { background: rgba(var(--accent-rgb), .06); }
 .topic-by { display: block; margin-top: 3px; }
 .topic-pages a { margin-left: 3px; }

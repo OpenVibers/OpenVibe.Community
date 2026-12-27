@@ -18,8 +18,13 @@ const { start } = require('./helpers/more-link-fixture');
                 await page.evaluate('document.fonts.ready.then(()=>true)');
                 const links = await page.evaluate(`Array.from(document.querySelectorAll('.ovk-rail-more,.section-head .more'), link => {
                     const label = link.querySelector('span'), glyph = link.querySelector('svg');
+                    link.scrollIntoView({ block: 'center' });
                     const r = link.getBoundingClientRect(), g = glyph && glyph.getBoundingClientRect();
-                    return { label: label && label.textContent, glyph: !!glyph, width: g && g.width, height: g && g.height,
+                    // The hit the finger gets: the box elementFromPoint still answers with this link (browse-touch-target).
+                    const inside = (x, y) => link.contains(document.elementFromPoint(x, y));
+                    const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+                    let up = 0, down = 0; while (inside(cx, cy - up - 1)) up++; while (inside(cx, cy + down + 1)) down++;
+                    return { label: label && label.textContent, glyph: !!glyph, width: g && g.width, height: g && g.height, hit: up + down + 1,
                         dy: g && g.y + g.height/2 - r.y - r.height/2, raw: [...link.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) };
                 })`);
                 assert(links.length >= (route ? 1 : 3), 'home shelves and related-paste link render');
@@ -29,6 +34,8 @@ const { start } = require('./helpers/more-link-fixture');
                     if (route) {
                         assert.equal(link.width, 18); assert.equal(link.height, 18);
                         assert(Math.abs(link.dy) <= 1, 'the related-paste glyph cell is centred');
+                        // Touch at a phone's width (the harness emulates touch below 700 px, so pointer: coarse).
+                        if (width < 700) assert(link.hit >= 44, `${scheme}: Browse is a 44 px touch target, got ${link.hit}`);
                     }
                 }
                 assert(await page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'links fit at both widths');
