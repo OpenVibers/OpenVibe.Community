@@ -51,7 +51,8 @@ async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
     if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return null;
     const key = `${service}:${type}:${id}`;
     const seen = feedSeen.get(key);
-    if (seen && Date.now() - seen.at < 60000) return seen.item;
+    const livePicture = service === 'network' && type === 'avatar';
+    if (!livePicture && seen && Date.now() - seen.at < 60000) return seen.item;
     let item = null;
     try {
         const q = new URLSearchParams({ service, type, id });
@@ -67,7 +68,7 @@ async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
             }
         }
     } catch { item = null; }
-    feedSeen.set(key, { at: Date.now(), item });
+    if (!livePicture) feedSeen.set(key, { at: Date.now(), item });
     if (feedSeen.size > 2000) feedSeen.delete(feedSeen.keys().next().value);
     return item;
 }
