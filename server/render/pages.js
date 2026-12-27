@@ -276,7 +276,7 @@ function pasteKitCard(p, { eager = false } = {}) {
 
 /** A section's head in the rails' look (room.css): its heading and the one link to the whole list. */
 function shelfHead(id, title, more) {
-    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}">${esc(more.label)}${kit.icon('chevron')}</a></div>`;
+    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}"><span>${esc(more.label)}</span>${kit.icon('chevron')}</a></div>`;
 }
 
 /** The kinds of paste as quick filters under the newest: the most viewed, then the languages people use most. Each is
@@ -674,7 +674,7 @@ ${p.burn_after_read ? '' : `<section class="section">
   ${require('./comments').commentPanel({ page: comments, user, base: `/p/${pageSlug}`, action: `/p/${pageSlug}/comments`, sort: commentSort, replyId, expandedId, expandedReplies, undoId })}
 </section>`}
 ${!locked && related && related.length ? `<section class="section" id="related">
-  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}">Browse <i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
+  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}"><span>Browse</span><i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
   ${cardGrid(related, { title: 'No related pastes yet', text: 'Related pastes appear here when this one is linked with others.' })}
 </section>` : ''}
 ${!locked && p.visibility === 'public' && p.title ? `<section class="section cm-related" data-ov-related data-q="${esc(p.title)}" data-site="openvibe.community" data-limit="6"></section>` : ''}
