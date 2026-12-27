@@ -4,11 +4,61 @@
  * private paste named in it) is shown again with its words, and now with its uploaded images too, ticked, so sending
  * it again posts them. Only the person's own uploads that are on no post come back; another person's upload or an
  * id that was never uploaded is left out. Both reply forms (the board topic and the feed thread) and the new-topic
- * form are checked.
+ * form are checked. In the browser the kept images and the newly uploaded ones together are at most 4: over that the
+ * post waits for the person to untick or remove one (community.js, driven on the refused page), none is dropped.
  */
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { parseHTML } = require('linkedom');
 const { ids } = require('openvibe-contracts');
 const { boot, check, done } = require('./helpers/app');
+
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'community.js'), 'utf8');
+
+/**
+ * Runs community.js on a page with the image picker stubbed as openvibe-shared's queue is seen by it: `add(state)`
+ * puts a new image in the queue (a 'done' one has its med_ id), `submit()` reports whether the form went and what
+ * its attachments fields would send.
+ */
+function openForm(html, formSelector) {
+    const { window, document } = parseHTML(html);
+    const form = document.querySelector(formSelector);
+    assert.ok(form && form.querySelector('[data-attachment-upload]'), 'the form with the image picker');
+    const queue = { items: [] };
+    let opts = null;
+    const win = {
+        document, location: { href: 'https://openvibe.community/forum', search: '', pathname: '/forum', hash: '' },
+        history: { replaceState() {}, pushState() {} }, fetch: () => new Promise(() => {}),
+        FormData: class { append() {} }, XMLHttpRequest: class {}, AbortController, URL, URLSearchParams,
+        Event: window.Event, CustomEvent: window.CustomEvent, Map,
+        innerHeight: 800, getComputedStyle: () => ({ lineHeight: '20', paddingTop: '0', paddingBottom: '0' }),
+        addEventListener() {}, setTimeout, clearTimeout, console, Promise, JSON, Object, Array, String, Number, Math, Error, RegExp, Date,
+        OVUpload: { queue: (root, o) => { opts = o; return queue; } },
+    };
+    win.window = win; win.self = win;
+    vm.createContext(win);
+    vm.runInContext(SRC, win, { filename: 'community.js' });
+    assert.ok(opts, 'the picker was set up');
+    let n = 0;
+    const add = (state = 'done') => {
+        const file = { name: `new-${++n}.png` };
+        queue.items.push({ file, state });
+        const id = ids.newId('media');
+        if (state === 'done') opts.onDone(file, { attachment: { media_id: id } });
+        return id;
+    };
+    const kept = () => [...form.querySelectorAll('input[data-attachment-kept]')];
+    const untick = (box) => { box.checked = false; box.removeAttribute('checked'); };
+    const status = () => form.querySelector('[data-attachment-status]').textContent;
+    const submit = () => {
+        const went = form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        const sent = [...form.querySelectorAll('input[name="attachments"]')].filter((i) => i.type === 'hidden' || i.hasAttribute('checked')).map((i) => i.value);
+        return { went, sent };
+    };
+    return { queue, add, kept, untick, status, submit };
+}
 
 (async () => {
     // Media is configured (the image field is drawn); the uploads are rows already stored, as the kit leaves them.
@@ -70,6 +120,52 @@ const { boot, check, done } = require('./helpers/app');
             assert.deepStrictEqual(await attachedTo(post.id), [pic]);
         });
     }
+
+    await check('kept-plus-ready-over-limit: kept and new images over 4 wait for a choice; 4 or fewer go, all of them', async () => {
+        const four = [];
+        for (let i = 0; i < 4; i++) four.push(await uploaded(alex, `k${i}.png`));
+        const refused = await send('/forum/general/new', [['title', 'ab'], ['body', 'Four kept'], ...four.map((id) => ['attachments', id])]);
+        assert.strictEqual(refused.status, 400, said(refused));
+        assert.deepStrictEqual(ticked(refused.text), four);
+        const formSel = 'form[action="/forum/general/new"]';
+
+        // 4 kept + 1 new: nothing is sent, the choices stay as they were and the person is told.
+        const over = openForm(refused.text, formSel);
+        const extra = over.add();
+        const blocked = over.submit();
+        assert.strictEqual(blocked.went, false, 'the form did not go with 5 images');
+        assert.match(over.status(), /Up to 4 images.*has 5.*Untick a kept image or remove a new one/);
+        assert.strictEqual(over.queue.items.length, 1, 'the new image is still in the queue');
+        assert.ok(over.kept().every((b) => b.hasAttribute('checked')), 'the kept images are still ticked');
+        // Unticking a kept one makes room: the 3 kept and the new one all go.
+        over.untick(over.kept()[0]);
+        const chosen = over.submit();
+        assert.strictEqual(chosen.went, true);
+        assert.deepStrictEqual(chosen.sent, [...four.slice(1), extra]);
+
+        // 3 kept + 1 new is 4: it goes with all four.
+        const three = await send('/forum/general/new', [['title', 'ab'], ['body', 'Three kept'], ...four.slice(0, 3).map((id) => ['attachments', id])]);
+        const fits = openForm(three.text, formSel);
+        const fourth = fits.add();
+        const ok = fits.submit();
+        assert.strictEqual(ok.went, true);
+        assert.deepStrictEqual(ok.sent, [...four.slice(0, 3), fourth]);
+
+        // No kept images: 4 new go; a fifth waits too.
+        const fresh = await t.get('/forum/general/new', { cookies: asAlex });
+        const none = openForm(fresh.text, formSel);
+        const news = [none.add(), none.add(), none.add(), none.add()];
+        assert.deepStrictEqual(none.submit(), { went: true, sent: news });
+        none.add();
+        assert.strictEqual(none.submit().went, false, 'a fifth new image waits for a choice');
+
+        // An image still uploading or failed holds the post, as before.
+        for (const state of ['sending', 'failed']) {
+            const held = openForm(fresh.text, formSel);
+            held.add(); held.add(state);
+            assert.strictEqual(held.submit().went, false, `a ${state} image holds the post`);
+        }
+    });
 
     await done(t);
 })();

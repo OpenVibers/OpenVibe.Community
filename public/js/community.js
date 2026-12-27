@@ -155,15 +155,19 @@
         var failed = queue.items.some(function (i) { return i.state === 'failed'; });
         if (busy || failed) { e.preventDefault(); say(busy ? 'Wait for the images to finish uploading.' : 'Retry or remove the image that failed.'); return; }
         form.querySelectorAll('input[data-attachment-id]').forEach(function (n) { n.remove(); });
-        // Images a refused post kept (ticked boxes the server drew) count toward the 4.
-        var room = Math.max(0, 4 - form.querySelectorAll('input[data-attachment-kept]:checked').length);
-        queue.items.slice(0, room).forEach(function (i) {
-          var id = done.get(i.file);
-          if (i.state !== 'done' || !id) return;
+        // Images a refused post kept (ticked boxes the server drew) count toward the 4 with the new ones. Over 4, the
+        // post waits for the person to choose (untick a kept one or remove a new one); none is dropped unseen.
+        var kept = form.querySelectorAll('input[data-attachment-kept]:checked').length;
+        var ready = queue.items.filter(function (i) { return i.state === 'done' && done.get(i.file); });
+        if (kept + ready.length > 4) {
+          e.preventDefault();
+          say('Up to 4 images go with a post; this one has ' + (kept + ready.length) + '. ' + (kept ? 'Untick a kept image or remove a new one.' : 'Remove one.'));
+          return;
+        }
+        ready.forEach(function (i) {
           var input = document.createElement('input'); input.type = 'hidden'; input.name = 'attachments';
-          input.value = id; input.setAttribute('data-attachment-id', ''); form.appendChild(input);
+          input.value = done.get(i.file); input.setAttribute('data-attachment-id', ''); form.appendChild(input);
         });
-        if (queue.items.length > room) say('The first 4 images go with this post.');
       }, { signal: signal, capture: true });
       say('Up to 4 images. Each is uploaded before you post.');
     });
