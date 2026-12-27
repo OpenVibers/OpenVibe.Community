@@ -146,6 +146,7 @@ function renderPage(o) {
     // shell.page writes the document, the SEO head and ai-summary, the theme-loader, navbar.js/footer.js
     // with the navbar init, the noscript nav and the SSR footer; the rest of the head is this site's own.
     const html = shell.page({
+        firstPaint: true,
         name: SITE_NAME, service: 'community', lang: 'en',
         title: o.title || 'Free Pastebin & Community Forums · OpenVibe.Community',
         titleSuffix: o.title ? ` · ${SITE_NAME}` : undefined,
