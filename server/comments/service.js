@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('./achievement-refs');
 
 /**
  * Typed, reusable comment threads — the comment system every OpenVibe product embeds instead of
@@ -62,6 +63,9 @@ const BROWSER_REF_TYPES = {
     blog: ['post'],
     reviews: ['entity'],
     pics: ['picture'],
+    quest: ['achievement'],
+    games: ['level', 'achievement'],
+    inventory: ['item'],
 };
 /** Threads that take comments from people only — no anonymous comments (Live's rule for VODs and clips). */
 const SIGNED_IN_ONLY = {
@@ -248,11 +252,13 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             return picture.id === id && picture.state === 'active' && typeof picture.slug === 'string';
         } catch { return false; }
     }
-    const entityVisible = async (v, t) => t.ref_service === 'pics' && t.ref_type === 'picture' ? activePicture(t.ref_id)
+    const entityVisible = async (v, t) => isAchievementRef(t) ? !!await forumLinks.publicFeedItem(t, fetchImpl)
+        : t.ref_service === 'pics' && t.ref_type === 'picture' ? activePicture(t.ref_id)
         : !(t.ref_service === 'community' && t.ref_type === 'paste') || await pasteVisibleTo(v, t.ref_id);
 
     /** Community's own entities must exist (and be visible to the viewer) before anyone opens a thread on them. */
     async function checkCommunityRef(ref, v) {
+        if (isAchievementRef(ref) && !await forumLinks.publicFeedItem(ref, fetchImpl)) fail(404, 'ref.not_found', 'No such public achievement');
         if (ref.service === 'pics' && ref.type === 'picture' && !await activePicture(ref.id)) fail(404, 'ref.not_found', 'No such active picture');
         if (ref.service !== 'community') return;
         if (ref.type === 'paste') {
@@ -268,6 +274,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
 
     /** Who owns a thread's Community entity (a paste's owner, a forum post's author), or null. */
     async function entityOwner(t) {
+        if (isAchievementRef(t)) return (await forumLinks.publicFeedItem(t, fetchImpl))?.subject || null;
         if (t.ref_service !== 'community') return null;
         if (t.ref_type === 'paste') { const p = await pasteStore.getBySlug(db, t.ref_id); return p ? p.owner_subject || null : null; }
         if (t.ref_type === 'post' && /^\d{1,15}$/.test(String(t.ref_id))) { const r = await db.prepare('SELECT author_subject FROM posts WHERE id = ?').get(Number(t.ref_id)); return r ? r.author_subject || null : null; }
@@ -370,6 +377,12 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
          * REPLY_PAGE each). ?after=<cursor>&sort=old|new|top&limit=; ?parent=<id> pages one
          * comment's replies instead.
          */
+        async achievement(v, id) {
+            const t = await visibleThread(v, id);
+            return isAchievementRef(t)
+                ? require('../render/achievement').cardOf(refOf(t), await forumLinks.publicFeedItem(t, fetchImpl)) : null;
+        },
+
         async get(v, id, q = {}) {
             const t = await visibleThread(v, id);
             const limit = Math.min(Math.max(parseInt(q.limit, 10) || PAGE, 1), 100);

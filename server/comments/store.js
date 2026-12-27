@@ -169,16 +169,22 @@ async function insertComment(db, { thread_id, parent_id = null, reply_to_id = nu
         await forumLinks.syncComment(db, comment, forum_item);
         const cthread = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(thread_id);
         if (cthread) await require('../events').commentCreated(comment, cthread, { itemPublic: await refIsPublic(db, cthread) });   // community.comment.created
+        if (forum_item) await require('../events').achievementChanged(cthread);
         return comment;
     });
 }
 
 /** The author's new text; edited_at records that it changed. → the row */
 async function editComment(db, id, message) {
-    await db.prepare('UPDATE comments SET message = ?, edited_at = ov_now(), updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(message, id);
-    const comment = await getComment(db, id);
-    if (comment) await forumLinks.updatePost(db, comment);
-    return comment;
+    return db.tx(async () => {
+        await db.prepare('UPDATE comments SET message = ?, edited_at = ov_now(), updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(message, id);
+        const comment = await getComment(db, id);
+        if (comment) {
+            await forumLinks.updatePost(db, comment);
+            await require('../events').achievementChanged(await getThread(db, comment.thread_id));
+        }
+        return comment;
+    });
 }
 
 /** The thread's and the parent's counts, from the rows (after a delete or a restore). */
@@ -199,6 +205,7 @@ async function hideCommentForUndo(db, id, deletedBy, purgeAfter) {
         await db.prepare('UPDATE comments SET deleted_at = ov_now(), deleted_by = ?, purge_after = ?, updated_at = ov_now() WHERE id = ?').run(deletedBy, purgeAfter, id);
         await forumLinks.updatePost(db, await getComment(db, id));
         await recount(db, c);
+        await require('../events').achievementChanged(await getThread(db, c.thread_id));
         return 1;
     });
 }
@@ -217,6 +224,7 @@ async function unhideComment(db, id) {
         const c = await getComment(db, id);
         await forumLinks.updatePost(db, c);
         await recount(db, c);
+        await require('../events').achievementChanged(await getThread(db, c.thread_id));
         return c;
     });
 }
@@ -232,6 +240,7 @@ async function softDeleteComment(db, id, deletedBy = null) {
         if (c.forum_post_id) await db.prepare('DELETE FROM attachments WHERE post_id = ?').run(c.forum_post_id);
         await db.prepare('UPDATE comment_threads SET comment_count = (SELECT COUNT(*) FROM comments WHERE thread_id = ? AND deleted_at IS NULL), updated_at = ov_now() WHERE id = ?').run(c.thread_id, c.thread_id);
         if (c.parent_id) await db.prepare('UPDATE comments SET reply_count = (SELECT COUNT(*) FROM comments WHERE parent_id = ? AND deleted_at IS NULL) WHERE id = ?').run(c.parent_id, c.parent_id);
+        await require('../events').achievementChanged(await getThread(db, c.thread_id));
         return 1;
     });
 }

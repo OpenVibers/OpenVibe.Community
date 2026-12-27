@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('./achievement-refs');
 
 // A forum post is a view of a comment. The comment remains the source of its text,
 // author, order and deletion state; the mapped post gives the forum its usual URLs.
@@ -51,7 +52,7 @@ async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
     if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return null;
     const key = `${service}:${type}:${id}`;
     const seen = feedSeen.get(key);
-    if (seen && Date.now() - seen.at < 60000) return seen.item;
+    if (!isAchievementRef(ref) && seen && Date.now() - seen.at < 60000) return seen.item;
     let item = null;
     try {
         const q = new URLSearchParams({ service, type, id });
@@ -63,7 +64,8 @@ async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
                 const site = String(it.site_name || it.site || '').replace(/[\[\]]/g, '').slice(0, 40);
                 const title = String(it.title).replace(/\s+/g, ' ').trim().slice(0, 180);
                 item = { board: 'around', id, title: site ? `[${site}] ${title}` : title, maker: String(it.by || '').slice(0, 80),
-                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url) };
+                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url),
+                    subject: it.subject || null, at: it.at || null, kind: it.kind || null, site_name: it.site_name || null, achievements: Array.isArray(it.achievements) ? it.achievements : [] };
             }
         }
     } catch { item = null; }

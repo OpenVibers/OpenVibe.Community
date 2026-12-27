@@ -15,7 +15,7 @@
 async function setSectionReaction(db, threadId, sectionId, subject, value) {
     if (![1, -1, 0].includes(value)) throw new Error('value must be 1, -1 or 0');
     return await db.tx(async () => {
-        await db.prepare('SELECT id FROM comment_threads WHERE id = ? FOR UPDATE').get(threadId);
+        const thread = await db.prepare('SELECT * FROM comment_threads WHERE id = ? FOR UPDATE').get(threadId);
         if (value === 0) {
             await db.prepare('DELETE FROM thread_section_reactions WHERE thread_id = ? AND section_id = ? AND subject_id = ?')
                 .run(threadId, sectionId, subject);
@@ -28,6 +28,7 @@ async function setSectionReaction(db, threadId, sectionId, subject, value) {
                                        COUNT(*) FILTER (WHERE value = -1) AS downvotes
                                 FROM thread_section_reactions WHERE thread_id = ? AND section_id = ?`)
             .get(threadId, sectionId);
+        await require('../events').achievementChanged(thread);
         return {
             section_id: sectionId,
             value,

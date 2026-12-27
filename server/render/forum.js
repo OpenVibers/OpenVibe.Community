@@ -352,7 +352,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
+function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -386,6 +386,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
       <div class="thread-tools">${followForm(space, follow, base)}<a class="tool-btn" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i><span class="tool-word">RSS</span></a>${moreMenu(crosspost, base)}${modBlock}<span class="tool-ask">${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</span></div>
     </div>
   </header>
+  ${require('./achievement').render(achievement)}
   ${crosspostNotes(crosspost)}
   ${labelBox}
 ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
@@ -411,7 +412,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         historyTitle: thread.title,
         footerVariant: 'compact',
         styles: ['kit.css', ...(attachmentsEnabled ? ['ov-upload.css'] : [])],
-        scripts: ['ov-composer.js', ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
+        scripts: ['ov-composer.js', ...(achievement ? ['ov-home.js'] : []), ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
         ...(labelBox ? { pageCss: ['labels.css'] } : {}),
         feeds: [
             ...(space.visibility === 'public' && !space.members_only ? [{ title: `OpenVibe.Community — ${space.name}`, href: `/forum/${space.slug}/feed.xml` }] : []),

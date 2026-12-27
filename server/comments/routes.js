@@ -45,6 +45,7 @@ function createCommentPages({ comments, viewers, config }) {
         const after = /^(?:-?\d{1,12}:)?\d{1,15}$/.test(String(req.query.after || '')) ? String(req.query.after) : null;
         const sort = req.query.sort === 'new' ? 'new' : 'top';
         const page = await comments.get(req.viewer, req.params.accessId, { sort, after, limit: 30 });
+        page.achievement = await comments.achievement(req.viewer, req.params.accessId);
         const expandedId = /^\d{1,15}$/.test(String(req.query.replies || '')) ? String(req.query.replies) : null;
         let expandedReplies = null;
         if (expandedId && page.comments.some((c) => String(c.id) === expandedId)) {

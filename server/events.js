@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('./comments/achievement-refs');
 /**
  * Community → OpenVibe.Events (contracts community.*@1, openvibe-contracts 0.35.0).
  *
@@ -134,6 +135,14 @@ async function commentCreated(comment, cthread, { itemPublic = false } = {}) {
     }, { isPublic, actor: actorOf(comment.author_subject) });
 }
 
+/** Public group invalidation; the event contains no discussion text or participant identity. */
+async function achievementChanged(thread) {
+    if (!isAchievementRef(thread) || thread.visibility === 'hidden') return null;
+    return record('community.achievement.changed', { type: 'achievement', id: thread.ref_id }, {
+        ref: { service: thread.ref_service, type: thread.ref_type, id: thread.ref_id },
+    }, { isPublic: true });
+}
+
 /**
  * A staff action on someone else's content: community.moderation.action, for the network's
  * moderation audit log (ADR-022). Call inside the same transaction as the change. Never the content.
@@ -167,4 +176,4 @@ function stop() {
 }
 function _reset() { if (outbox) outbox.stop(); outbox = null; outboxDb = null; stats.queued = 0; stats.lastError = null; }
 
-module.exports = { init, record, publish, moderationAction, pasteCreated, pasteUpdated, pasteDeleted, threadCreated, postCreated, commentCreated, status, backlog, stop, _reset };
+module.exports = { achievementChanged, init, record, publish, moderationAction, pasteCreated, pasteUpdated, pasteDeleted, threadCreated, postCreated, commentCreated, status, backlog, stop, _reset };

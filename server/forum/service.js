@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('../comments/achievement-refs');
 
 /**
  * Forum rules — spaces, threads and posts on top of store.js. Used by the JSON API (api.js) and
@@ -1111,6 +1112,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         },
 
         /** A thread with a page of its posts. ?page= */
+        async achievement(v, spaceSlug, threadSlug) {
+            const { thread } = await threadFor(v, spaceSlug, threadSlug);
+            const linked = await db.prepare("SELECT ref_service, ref_type, ref_id FROM comment_threads WHERE forum_thread_id = ?").get(thread.id);
+            return isAchievementRef(linked) ? require('../render/achievement').cardOf({ service: linked.ref_service, type: linked.ref_type, id: linked.ref_id }, await forumLinks.publicFeedItem(linked, fetchImpl)) : null;
+        },
+
         async getThread(v, spaceSlug, threadSlug, q = {}) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
             await requireMembership(v, space, thread);
