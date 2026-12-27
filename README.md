@@ -885,7 +885,7 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 - Games: https://openvibe.games (OpenVibers/OpenVibe.Games)
 
 <!-- versions:start -->
-- openvibe-contracts: v0.512.0
+- openvibe-contracts: v0.513.0
 - openvibe-sdk: v0.260.0
 - openvibe-shared: v4.547.0
 <!-- versions:end -->
