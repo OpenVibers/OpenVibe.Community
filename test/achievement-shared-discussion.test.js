@@ -235,6 +235,70 @@ const { boot, check, done } = require('./helpers/app');
                 assert.strictEqual(await changed() - before, 0, `${mode}: nothing announced`);
             } finally { state.delete(questKey); }
         });
+        await check('withheld-maintenance-is-own-only', async () => {
+            // A bystander's comment, and the author's reply to it. While the achievement is public the author's edit and
+            // Undo answer with the usual shape (whom it replied to, by name); withdrawn, unanswered, or withdrawn right
+            // after the write, the same edit and Undo still happen and announce nothing, and answer with the author's
+            // own comment only: not the bystander's name, username or subject.
+            const bystander = t.network.addUser({ network_user_id: 73, username: 'bystander', display_name: 'Bystander Person' });
+            const byToken = t.network.sign({ id: 73, subject_id: bystander.subject_id, username: 'bystander', display_name: 'Bystander Person', role: 'user' });
+            state.delete(questKey);
+            const theirs = await t.get(`/api/v1/comments/threads/${thread.id}/comments`, { method: 'POST', headers: { authorization: `Bearer ${byToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Bystander words' }) });
+            assert.strictEqual(theirs.status, 201, theirs.text);
+            const theirId = theirs.json().comment.id;
+            const unrelated = [bystander.subject_id, 'bystander', 'Bystander Person'];
+            const leaks = (text) => unrelated.filter((x) => text.includes(x));
+            const row = (id) => t.db.prepare('SELECT message, deleted_at FROM comments WHERE id = ?').get(id);
+            const mine = await call(`/api/v1/comments/threads/${thread.id}/comments`, { message: 'My reply', parent_id: theirId });
+            assert.strictEqual(mine.status, 201, mine.text);
+            const id = mine.json().comment.id;
+            assert.strictEqual(mine.json().comment.reply_to_id, theirId);
+            const edit = (message) => call(`/api/v1/comments/${id}`, { message }, 'PATCH');
+            const undo = async () => {
+                const del = await call(`/api/v1/comments/${id}`, null, 'DELETE');
+                assert.strictEqual(del.status, 200, del.text);
+                return await call(`/api/v1/comments/${id}/restore`, {});
+            };
+            const ownOnly = (r, label, message) => {
+                assert.strictEqual(r.status, 200, `${label}: the author's own write still happens: ${r.text}`);
+                assert.deepStrictEqual(leaks(r.text), [], `${label}: nothing about the bystander in ${r.text}`);
+                const c = r.json().comment;
+                assert.strictEqual(c.id, id);
+                assert.strictEqual(c.message, message);
+                assert.strictEqual(c.author.subject, person.subject_id, `${label}: the author's own comment`);
+                assert.deepStrictEqual(c.reply_to, { id: theirId }, `${label}: whom it replied to, by id only`);
+            };
+            // Public control: the normal projection, the bystander named, and a refresh announced.
+            lookups = 0;
+            let before = await changed();
+            const open = await edit('Public edit');
+            assert.strictEqual(open.status, 200, open.text);
+            assert.deepStrictEqual(leaks(open.text).sort(), unrelated.slice().sort(), 'a public item keeps the normal projection');
+            assert.strictEqual(open.json().comment.reply_to.display_name, 'Bystander Person');
+            assert.strictEqual(await changed() - before, 1, 'a public edit is announced');
+            const editLookups = lookups;
+            lookups = 0;
+            const openBack = await undo();
+            assert.strictEqual(openBack.status, 200, openBack.text);
+            assert.strictEqual(openBack.json().comment.reply_to.username, 'bystander', 'a public Undo keeps the normal projection');
+            const undoLookups = lookups;
+            for (const mode of ['refused', 'unavailable']) try {
+                state.set(questKey, mode);
+                before = await changed();
+                ownOnly(await edit(`Edited while ${mode}`), `${mode} edit`, `Edited while ${mode}`);
+                assert.strictEqual((await row(id)).message, `Edited while ${mode}`, `${mode}: the edit is saved`);
+                ownOnly(await edit(`Edited while ${mode}`), `${mode} unchanged edit`, `Edited while ${mode}`);
+                ownOnly(await undo(), `${mode} Undo`, `Edited while ${mode}`);
+                assert.strictEqual((await row(id)).deleted_at, null, `${mode}: the Undo brought it back`);
+                assert.strictEqual(await changed() - before, 0, `${mode}: nothing announced`);
+            } finally { state.delete(questKey); }
+            // Withdrawn after the write was announced, before the answer: the answer is still the author's own only.
+            for (const [label, run, at] of [['late edit', () => edit('Edited, then withdrawn'), editLookups], ['late Undo', undo, undoLookups]]) try {
+                lookups = 0; finalAt = { at, mode: 'refused' };
+                ownOnly(await run(), label, 'Edited, then withdrawn');
+                assert.strictEqual(lookups, at, `${label}: as many lookups as the public control`);
+            } finally { finalAt = null; }
+        });
         await check('late-flip-discards-json-reads', async () => {
             // Network withdraws the item (or stops answering) right after a read's first lookup, while the read is still
             // shaping what it found: the read must not return it. A control read first, with nothing turned.

@@ -262,6 +262,18 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
     async function stillVisible(t) {
         if (isAchievementRef(t)) await publicAchievement(t);
     }
+    /**
+     * What an author's own edit or Undo answers with. In an achievement's thread the comment's usual shape names whom it
+     * replied to (their name and ids), so it is given only while Network, asked after the write and the shaping, still
+     * lists the item as public and the thread is not hidden; withdrawn, unanswered or hidden, the author gets back their
+     * own comment and nothing about anyone else.
+     */
+    async function ownMaintenance(row, v, t) {
+        const shaped = (await shapeComments([row], v, t))[0];
+        if (!isAchievementRef(t) || await forumLinks.achievementPublicNow(t, fetchImpl)) return shaped;
+        const { reply_to: target, replies, ...own } = shaped;
+        return { ...own, reply_to: target ? { id: target.id } : null };
+    }
 
     /**
      * The paste service's one check (shares.canView): a paste that is gone (deleted, burned) is
@@ -616,7 +628,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             if (t.visibility === 'locked' && !moderator(v)) fail(403, 'thread.locked', 'This comment thread is locked');
             const message = cleanMessage(body.message);
             const row = message === c.message ? c : await store.editComment(db, c.id, message, await announce(t));
-            return { comment: (await shapeComments([row], v, t))[0] };
+            return { comment: await ownMaintenance(row, v, t) };
         },
 
         /**
@@ -632,7 +644,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             const back = await store.unhideComment(db, row.id, await announce(await store.getThread(db, row.thread_id)));
             if (!back) fail(410, 'comment.gone', 'This comment can no longer be brought back');
             const t = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(back.thread_id);
-            return { comment: (await shapeComments([back], v, t))[0] };
+            return { comment: await ownMaintenance(back, v, t) };
         },
 
         /** True while `commentId` is its viewer's own deleted comment, inside the undo window (the pages' Undo bar). */
