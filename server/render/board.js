@@ -233,7 +233,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate, counted =
 }
 
 // ── /forum/:space/:slug (forum style) ──────────────────────────
-function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
+function forumTopicPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -266,6 +266,7 @@ function forumTopicPage({ space, thread, posts, page, pages, perPage = 50, viewe
       <p class="small muted">${plural(thread.reply_count, 'reply', 'replies')}${viewCount('thread', thread.id, thread, counted, { standalone: true, before: ' · ' })} · <a class="rss-link" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i> RSS</a> ${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</p>
     </div>
   </header>
+  ${require('./achievement').render(achievement)}
   ${f.crosspostBlock(crosspost, base)}
   <div class="thread-tools">${f.followForm(space, follow, base)}${f.modActions({ base, space, thread, viewer, categories })}</div>
   ${labelBox}
@@ -293,7 +294,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         historyTitle: thread.title,
         footerVariant: 'compact',
         styles: ['kit.css', ...(attachmentsEnabled ? ['ov-upload.css'] : [])],
-        scripts: ['ov-composer.js', ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
+        scripts: ['ov-composer.js', ...(achievement ? ['ov-home.js'] : []), ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
         ...(labelBox ? { pageCss: ['labels.css'] } : {}),
         feeds: [
             ...(space.visibility === 'public' && !space.members_only ? [{ title: `OpenVibe.Community — ${space.name}`, href: `/forum/${space.slug}/feed.xml` }] : []),

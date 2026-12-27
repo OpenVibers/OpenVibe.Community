@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('../comments/achievement-refs');
 
 /**
  * Forum rules — spaces, threads and posts on top of store.js. Used by the JSON API (api.js) and
@@ -219,9 +220,32 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const thread = await store.getThreadBySlug(db, space.id, threadSlug);
         if (!thread) fail(404, 'thread.not_found', 'No such thread');
         if (!await mappedItemPublic(thread)) fail(404, 'thread.not_found', 'No such thread');
+        // An achievement's thread follows Network's answer as it is now: refused is 404, not asked (an error) is 503.
+        const achievementRef = achievementOf(space.slug, thread.external_key);
+        if (achievementRef) await publicAchievement(achievementRef);
         // Around OpenVibe: the item must still be public in the feed (Network's word, kept a minute).
-        if (!await aroundPublic(thread, space.slug)) fail(404, 'thread.not_found', 'No such thread');
+        else if (!await aroundPublic(thread, space.slug)) fail(404, 'thread.not_found', 'No such thread');
         return { space, thread };
+    }
+
+    /** The achievement ref an Around OpenVibe thread is about (its external key), or null. */
+    function achievementOf(spaceSlug, externalKey) {
+        if (spaceSlug !== 'around' || !externalKey) return null;
+        const [service, type, ...rest] = String(externalKey).split(':');
+        const ref = { service, type, id: rest.join(':') };
+        return isAchievementRef(ref) && ref.id ? ref : null;
+    }
+    /** The achievement's item while Network lists it as public now; else 404 (refused) or 503 (could not be asked). */
+    async function publicAchievement(ref) {
+        const { state, item } = await forumLinks.feedItemState(ref, fetchImpl);
+        if (state === 'unavailable') fail(503, 'achievement.unavailable', 'This achievement cannot be checked right now. Try again in a moment.');
+        if (state !== 'public') fail(404, 'thread.not_found', 'No such thread');
+        return item;
+    }
+    /** May a change to this comment be announced publicly (community.achievement.changed)? Asked right before the write. */
+    async function announceComment(commentId) {
+        const c = await commentStore.getComment(db, commentId);
+        return { itemPublic: !!c && await forumLinks.achievementPublicNow(await commentStore.getThread(db, c.thread_id), fetchImpl) };
     }
 
     /** An Around OpenVibe thread is shown only while its feed item is public (forum-links.js aroundThreadPublic). */
@@ -1110,6 +1134,18 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             return { thread: await shapeThread(next, space, v, projections, null) };
         },
 
+        /**
+         * The achievement card over a thread's page, from the page's last lookup (the route asks it after everything
+         * else): an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
+         */
+        async achievement(v, spaceSlug, threadSlug) {
+            const { thread } = await threadFor(v, spaceSlug, threadSlug);
+            const linked = await db.prepare("SELECT ref_service, ref_type, ref_id FROM comment_threads WHERE forum_thread_id = ?").get(thread.id);
+            if (!isAchievementRef(linked)) return null;
+            const ref = { service: linked.ref_service, type: linked.ref_type, id: linked.ref_id };
+            return require('../render/achievement').cardOf(ref, await publicAchievement(ref));
+        },
+
         /** A thread with a page of its posts. ?page= */
         async getThread(v, spaceSlug, threadSlug, q = {}) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
@@ -1128,7 +1164,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const received = space.reactions !== 0 ? await reactions.receivedBy(db, authorSubjects) : new Map();
             const raterProjections = await authors.projectionsFor([...rated.values()].flatMap((l) => l.flatMap((e) => e.raters)));
             const mod = await moderates(v, space);
-            return {
+            const out = {
                 space: { ...await shapeSpace(space, await membersOnly(space.members_only_owner, projections)), ...await placeOf(space) },
                 thread: await shapeThread(thread, space, v, projections, votes),
                 posts: rows.map((p) => {
@@ -1155,6 +1191,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                     can_label: mod || (person(v) && thread.author_subject === v.subject),
                 },
             };
+            // The read's last word: an achievement withdrawn (404) or unanswerable (503) meanwhile discards what was read.
+            const achievementRef = achievementOf(space.slug, thread.external_key);
+            if (achievementRef) await publicAchievement(achievementRef);
+            return out;
         },
 
         /**
@@ -1326,7 +1366,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 if (!mine) fail(403, 'comment.not_yours', 'Only the author can edit a comment');
                 const text = cleanBody(body.body != null ? body.body : body.body_markdown);
                 await store.editPost(db, post.id, text, v.subject || v.service || null);
-                await commentStore.editComment(db, post.comment_id, text);
+                await commentStore.editComment(db, post.comment_id, text, await announceComment(post.comment_id));
                 const next = await store.getPost(db, post.id);
                 const projections = await authors.projectionsFor([next.author_subject]);
                 pingThread(space, thread);
@@ -1356,7 +1396,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (post.is_opening) return await removeThread(v, thread, space, body);
             if (post.comment_id) {
                 const refs = await db.prepare('SELECT media_id FROM comment_attachments WHERE comment_id = ?').all(post.comment_id);
-                await commentStore.softDeleteComment(db, post.comment_id, v.subject || v.service || null);
+                await commentStore.softDeleteComment(db, post.comment_id, v.subject || v.service || null, await announceComment(post.comment_id));
                 if (media && typeof media.deleteObject === 'function') for (const ref of refs) {
                     try { await media.deleteObject(ref.media_id); } catch (err) { console.warn('[Forum] linked attachment cleanup failed:', err.message); }
                 }

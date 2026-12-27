@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('./achievement-refs');
 
 // A forum post is a view of a comment. The comment remains the source of its text,
 // author, order and deletion state; the mapped post gives the forum its usual URLs.
@@ -46,31 +47,59 @@ function boardOf(thread) {
     return BOARDS[`${service}/${type}`] || (service && service !== 'community' ? 'around' : null);
 }
 
-async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
+/**
+ * Network's word on one public feed item: { state: 'public', item } when it answered with this very item, 'refused' when
+ * it answered that there is no such public item (404/410, or a card for another item), 'unavailable' when it could not
+ * be asked (a timeout, an error status, an unreadable answer). An achievement's card must name the ref it was asked
+ * about (Network's card id is f:<service>:<type>:<id>), so a card for another item never stands in for it.
+ */
+async function feedItemState(ref, fetchImpl = globalThis.fetch) {
     const service = String(ref.ref_service || ref.service || ''), type = String(ref.ref_type || ref.type || ''), id = String(ref.ref_id || ref.id || '');
-    if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return null;
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return { state: 'refused', item: null };
     const key = `${service}:${type}:${id}`;
     const seen = feedSeen.get(key);
-    const livePicture = service === 'network' && type === 'avatar';
-    if (!livePicture && seen && Date.now() - seen.at < 60000) return seen.item;
-    let item = null;
+    // A profile picture and an achievement are read fresh each time: either can be withdrawn at any moment.
+    const achievement = isAchievementRef({ service, type });
+    const livePicture = (service === 'network' && type === 'avatar') || achievement;
+    if (!livePicture && seen && Date.now() - seen.at < 60000) return { state: seen.state, item: seen.item };
+    let item = null, state = 'unavailable';
     try {
         const q = new URLSearchParams({ service, type, id });
         const response = await fetchImpl(`${NETWORK()}/api/v1/feed/items/ref?${q}`, { redirect: 'error', signal: AbortSignal.timeout(3000), headers: { Accept: 'application/json' } });
-        if (response.ok) {
+        if (response.status === 404 || response.status === 410) state = 'refused';
+        else if (response.ok) {
             const data = await response.json();
             const it = data && data.item;
-            if (it && it.title && /^https:\/\//.test(String(it.url || ''))) {
+            state = 'refused';
+            if (it && it.title && /^https:\/\//.test(String(it.url || '')) && (!achievement || String(it.id || '') === `f:${key}`)) {
                 const site = String(it.site_name || it.site || '').replace(/[\[\]]/g, '').slice(0, 40);
                 const title = String(it.title).replace(/\s+/g, ' ').trim().slice(0, 180);
                 item = { board: 'around', id, title: site ? `[${site}] ${title}` : title, maker: String(it.by || '').slice(0, 80),
-                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url) };
+                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url),
+                    card_id: it.id ? String(it.id) : null,
+                    subject: it.subject || null, at: it.at || null, kind: it.kind || null, site_name: it.site_name || null, achievements: Array.isArray(it.achievements) ? it.achievements : [] };
+                state = 'public';
             }
         }
-    } catch { item = null; }
-    if (!livePicture) feedSeen.set(key, { at: Date.now(), item });
+    } catch { item = null; state = 'unavailable'; }
+    if (!livePicture) feedSeen.set(key, { at: Date.now(), item, state });
     if (feedSeen.size > 2000) feedSeen.delete(feedSeen.keys().next().value);
-    return item;
+    return { state, item };
+}
+
+/** The item while Network lists it as public, else null (refused and unavailable alike: a failed lookup hides). */
+async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
+    return (await feedItemState(ref, fetchImpl)).item;
+}
+
+/**
+ * Whether a change to an achievement's discussion may be announced publicly now (community.achievement.changed): the
+ * thread is not hidden and Network, asked again right now, still lists the achievement as public. Anything else, a
+ * lookup that failed included, announces nothing; the change itself (an author's Undo, an edit) still happens.
+ */
+async function achievementPublicNow(thread, fetchImpl = globalThis.fetch) {
+    if (!thread || !isAchievementRef(thread) || thread.visibility === 'hidden') return false;
+    return (await feedItemState(thread, fetchImpl)).state === 'public';
 }
 
 /**
@@ -162,4 +191,4 @@ async function followPaste(db, slug) {
         .run(slug, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };

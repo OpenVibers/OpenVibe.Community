@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('./achievement-refs');
 
 /**
  * Typed, reusable comment threads — the comment system every OpenVibe product embeds instead of
@@ -63,6 +64,9 @@ const BROWSER_REF_TYPES = {
     reviews: ['entity'],
     pics: ['picture'],
     network: ['avatar'],
+    quest: ['achievement'],
+    games: ['level', 'achievement'],
+    inventory: ['item'],
 };
 /** Threads that take comments from people only — no anonymous comments (Live's rule for VODs and clips). */
 const SIGNED_IN_ONLY = {
@@ -215,17 +219,60 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         return null;
     }
 
-    /** The thread, or 404 — hidden threads look missing to everyone but moderators. */
+    /**
+     * The thread, or 404 — hidden threads look missing to everyone but moderators. An achievement's thread follows
+     * Network's answer as it is now: refused is 404, a lookup that could not be made is 503; neither shows anything.
+     */
     async function visible(v, t) {
-        if (!t || (t.visibility === 'hidden' && !moderator(v)) || !await entityVisible(v, t)) fail(404, 'thread.not_found', 'Comment thread not found');
+        if (!t || (t.visibility === 'hidden' && !moderator(v))) fail(404, 'thread.not_found', 'Comment thread not found');
+        if (isAchievementRef(t)) { await publicAchievement(t); return t; }
+        if (!await entityVisible(v, t)) fail(404, 'thread.not_found', 'Comment thread not found');
         return t;
     }
+    /** The achievement's item while Network lists it as public now; else 404 (refused) or 503 (could not be asked). */
+    async function publicAchievement(t) {
+        const { state, item } = await forumLinks.feedItemState(t, fetchImpl);
+        if (state === 'unavailable') fail(503, 'achievement.unavailable', 'This achievement cannot be checked right now. Try again in a moment.');
+        if (state !== 'public') fail(404, 'thread.not_found', 'Comment thread not found');
+        return item;
+    }
+    /** Whether a change in this thread may be announced publicly (community.achievement.changed), asked right before the write. */
+    const announce = async (t) => ({ itemPublic: await forumLinks.achievementPublicNow(t, fetchImpl) });
     const visibleThread = async (v, id) => await visible(v, await threadById(v, id));
 
-    async function visibleComment(v, id) {
+    /**
+     * A comment and its visible thread, or 404. `ownWords`: an author's edit or delete of their own comment in an
+     * achievement's thread does not wait on Network (withdrawn or unavailable alike, as the forum's twin and the Undo):
+     * the thread must still not be hidden from them, and they are shown nothing but their own comment.
+     */
+    async function visibleComment(v, id, { ownWords = false } = {}) {
         const c = /^\d{1,15}$/.test(String(id)) ? await store.getComment(db, Number(id)) : null;
         if (!c || c.deleted_at) fail(404, 'comment.not_found', 'Comment not found');
-        return { comment: c, thread: await visible(v, await store.getThread(db, c.thread_id)) };
+        const t = await store.getThread(db, c.thread_id);
+        if (ownWords && t && isAchievementRef(t) && v && v.subject && c.author_subject === v.subject) {
+            if (t.visibility === 'hidden' && !moderator(v)) fail(404, 'thread.not_found', 'Comment thread not found');
+            return { comment: c, thread: t };
+        }
+        return { comment: c, thread: await visible(v, t) };
+    }
+    /**
+     * A read's last word on an achievement's thread, asked after everything was shaped: an item withdrawn (404) or one
+     * Network could not answer for (503) meanwhile discards what was read.
+     */
+    async function stillVisible(t) {
+        if (isAchievementRef(t)) await publicAchievement(t);
+    }
+    /**
+     * What an author's own edit or Undo answers with. In an achievement's thread the comment's usual shape names whom it
+     * replied to (their name and ids), so it is given only while Network, asked after the write and the shaping, still
+     * lists the item as public and the thread is not hidden; withdrawn, unanswered or hidden, the author gets back their
+     * own comment and nothing about anyone else.
+     */
+    async function ownMaintenance(row, v, t) {
+        const shaped = (await shapeComments([row], v, t))[0];
+        if (!isAchievementRef(t) || await forumLinks.achievementPublicNow(t, fetchImpl)) return shaped;
+        const { reply_to: target, replies, ...own } = shaped;
+        return { ...own, reply_to: target ? { id: target.id } : null };
     }
 
     /**
@@ -250,12 +297,18 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         } catch { return false; }
     }
     const activeAvatar = async (id) => !!await forumLinks.publicFeedItem({ service: 'network', type: 'avatar', id }, fetchImpl);
-    const entityVisible = async (v, t) => t.ref_service === 'network' && t.ref_type === 'avatar' ? activeAvatar(t.ref_id)
+    const entityVisible = async (v, t) => isAchievementRef(t) ? !!await forumLinks.publicFeedItem(t, fetchImpl)
+        : t.ref_service === 'network' && t.ref_type === 'avatar' ? activeAvatar(t.ref_id)
         : t.ref_service === 'pics' && t.ref_type === 'picture' ? activePicture(t.ref_id)
         : !(t.ref_service === 'community' && t.ref_type === 'paste') || await pasteVisibleTo(v, t.ref_id);
 
     /** Community's own entities must exist (and be visible to the viewer) before anyone opens a thread on them. */
     async function checkCommunityRef(ref, v) {
+        if (isAchievementRef(ref)) {
+            const { state } = await forumLinks.feedItemState(ref, fetchImpl);
+            if (state === 'unavailable') fail(503, 'achievement.unavailable', 'This achievement cannot be checked right now. Try again in a moment.');
+            if (state !== 'public') fail(404, 'ref.not_found', 'No such public achievement');
+        }
         if (ref.service === 'network' && ref.type === 'avatar' && !await activeAvatar(ref.id)) fail(404, 'ref.not_found', 'No such public profile picture');
         if (ref.service === 'pics' && ref.type === 'picture' && !await activePicture(ref.id)) fail(404, 'ref.not_found', 'No such active picture');
         if (ref.service !== 'community') return;
@@ -272,6 +325,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
 
     /** Who owns a thread's Community entity (a paste's owner, a forum post's author), or null. */
     async function entityOwner(t) {
+        if (isAchievementRef(t)) return (await forumLinks.publicFeedItem(t, fetchImpl))?.subject || null;
         if (t.ref_service !== 'community') return null;
         if (t.ref_type === 'paste') { const p = await pasteStore.getBySlug(db, t.ref_id); return p ? p.owner_subject || null : null; }
         if (t.ref_type === 'post' && /^\d{1,15}$/.test(String(t.ref_id))) { const r = await db.prepare('SELECT author_subject FROM posts WHERE id = ?').get(Number(t.ref_id)); return r ? r.author_subject || null : null; }
@@ -371,6 +425,27 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         },
 
         /**
+         * The ref of the thread a page addresses, or 404 (missing, or hidden from this viewer): what the page's delete
+         * form matches the comment against. It reads nothing else; remove() itself decides who may delete what.
+         */
+        async pageRef(v, id) {
+            const t = await threadById(v, id);
+            if (!t || (t.visibility === 'hidden' && !moderator(v))) fail(404, 'thread.not_found', 'Comment thread not found');
+            return refOf(t);
+        },
+
+        /**
+         * The achievement card over a thread's page, from the page's last lookup: the page asks this after everything
+         * else, and an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
+         */
+        async achievement(v, id) {
+            const t = await threadById(v, id);
+            if (!t || (t.visibility === 'hidden' && !moderator(v))) fail(404, 'thread.not_found', 'Comment thread not found');
+            if (!isAchievementRef(t)) return null;
+            return require('../render/achievement').cardOf(refOf(t), await publicAchievement(t));
+        },
+
+        /**
          * GET /threads/:id — the thread and one page of top-level comments (replies nested, up to
          * REPLY_PAGE each). ?after=<cursor>&sort=old|new|top&limit=; ?parent=<id> pages one
          * comment's replies instead.
@@ -390,8 +465,10 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                 ({ rows, hasMore } = await store.listTopLevel(db, t.id, { after, sort, limit, replyLimit: REPLY_PAGE }));
             }
             const comments = await shapeComments(rows, v, t, { freshen: true });
+            const thread = await shapeThread(t, v);
+            await stillVisible(t);
             return {
-                thread: await shapeThread(t, v),
+                thread,
                 comments,
                 next_cursor: hasMore && rows.length ? (sort === 'top' && q.parent == null
                     ? `${rows[rows.length - 1].score}:${rows[rows.length - 1].id}` : String(rows[rows.length - 1].id)) : null,
@@ -538,18 +615,20 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         async getComment(v, commentId) {
             if (!v || v.kind !== 'service') fail(404, 'comment.not_found', 'Comment not found');
             const { comment: c, thread: t } = await visibleComment(v, commentId);
-            return { comment: (await shapeComments([c], v, t))[0], thread: await shapeThread(t, v) };
+            const out = { comment: (await shapeComments([c], v, t))[0], thread: await shapeThread(t, v) };
+            await stillVisible(t);
+            return out;
         },
 
         /** PATCH /:commentId { message } — the author only. */
         async edit(v, commentId, body = {}) {
             if (!(v && v.subject)) fail(401, 'auth.required', 'Sign in to edit a comment');
-            const { comment: c, thread: t } = await visibleComment(v, commentId);
+            const { comment: c, thread: t } = await visibleComment(v, commentId, { ownWords: true });
             if (!(c.author_subject && c.author_subject === v.subject)) fail(403, 'comment.not_yours', 'Only the author can edit a comment');
             if (t.visibility === 'locked' && !moderator(v)) fail(403, 'thread.locked', 'This comment thread is locked');
             const message = cleanMessage(body.message);
-            const row = message === c.message ? c : await store.editComment(db, c.id, message);
-            return { comment: (await shapeComments([row], v, t))[0] };
+            const row = message === c.message ? c : await store.editComment(db, c.id, message, await announce(t));
+            return { comment: await ownMaintenance(row, v, t) };
         },
 
         /**
@@ -561,10 +640,11 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             const row = await store.getUndoableComment(db, commentId, undo.stamp(Date.now()));
             if (!row) fail(410, 'comment.gone', 'This comment can no longer be brought back');
             if (row.author_subject !== v.subject) fail(403, 'comment.not_yours', 'Only its author brings a comment back');
-            const back = await store.unhideComment(db, row.id);
+            // The Undo itself is the author's own and always allowed; only a public refresh needs the item public now.
+            const back = await store.unhideComment(db, row.id, await announce(await store.getThread(db, row.thread_id)));
             if (!back) fail(410, 'comment.gone', 'This comment can no longer be brought back');
             const t = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(back.thread_id);
-            return { comment: (await shapeComments([back], v, t))[0] };
+            return { comment: await ownMaintenance(back, v, t) };
         },
 
         /** True while `commentId` is its viewer's own deleted comment, inside the undo window (the pages' Undo bar). */
@@ -576,7 +656,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
 
         /** DELETE /comments/:id — the author or a moderator. Its author's delete can be undone for two minutes. */
         async remove(v, commentId, expectedRef = null) {
-            const { comment: c, thread: t } = await visibleComment(v, commentId);
+            const { comment: c, thread: t } = await visibleComment(v, commentId, { ownWords: true });
             if (expectedRef && (t.ref_service !== expectedRef.service || t.ref_type !== expectedRef.type || t.ref_id !== String(expectedRef.id)))
                 fail(404, 'comment.not_found', 'Comment not found');
             if (!(v && v.subject) && !moderator(v)) fail(401, 'auth.required', 'Sign in to delete a comment');
@@ -587,10 +667,10 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             // moderator's or an item owner's delete of someone else's comment clears at once, as before.
             if (isAuthor) {
                 const until = Date.now() + undo.UNDO_MS;
-                await store.hideCommentForUndo(db, c.id, v.subject, undo.stamp(until));
+                await store.hideCommentForUndo(db, c.id, v.subject, undo.stamp(until), await announce(t));
                 return { ok: true, id: c.id, undo: { until: new Date(until).toISOString(), restore: `/api/v1/comments/${c.id}/restore` } };
             }
-            await store.softDeleteComment(db, c.id, v.subject || v.service || null);
+            await store.softDeleteComment(db, c.id, v.subject || v.service || null, await announce(t));
             for (const a of c.attachments || []) {
                 // Only Community's own Media objects are retired here; a composer attachment (att_…) is Media's
                 // and dies with the message it was kept for.
@@ -629,7 +709,7 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
             const t = await visibleThread(v, threadId);
             if (t.visibility !== 'public') fail(403, 'thread.locked', 'This comment thread is locked');
             voteLimiter.check(`s:${v.subject}`);
-            const out = await sectionReactions.setSectionReaction(db, t.id, sectionId, v.subject, value);
+            const out = await sectionReactions.setSectionReaction(db, t.id, sectionId, v.subject, value, await announce(t));
             voteLimiter.record(`s:${v.subject}`);
             return out;
         },
