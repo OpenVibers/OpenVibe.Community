@@ -56,7 +56,10 @@ img { max-width: 100%; height: auto; }
 .section { padding: 28px 0 8px; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .section-head h2 { margin: 0; }
-.more { font-size: .9rem; font-weight: 600; white-space: nowrap; }
+.more { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; font-weight: 600; white-space: nowrap; }
+.more > span { text-box: trim-both cap alphabetic; translate: 0 calc((1ex - 1cap) / 4); }
+.more > [data-ov-icon] { display: grid; place-items: center; flex: none; width: 18px; height: 18px; }
+.more svg { display: block; width: 18px; height: 18px; }
 
 /* Cards */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
