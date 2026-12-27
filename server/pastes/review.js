@@ -95,13 +95,14 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         if (category === 'minor_sexual' && reportId && !/^vor_[0-9A-HJKMNP-TV-Z]{26}$/.test(reportId)) throw new Error('invalid operator report id');
         const same = imageUrl ? ' AND screenshot_url = ?' : '';
         const pic = imageUrl ? [imageUrl] : [];
+        // A hidden paste's updated_at moves, so the next Search scan sends its tombstone (it reads pastes changed since the last one).
         let n;
         if (category === 'fine') {
             n = (await db.prepare(`UPDATE pastes SET review_category = 'fine', review_status = 'clear', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?${same}`).run(paste.id, ...pic)).changes;
         } else if (category === 'sex_acts') {
-            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'sex_acts', review_status = 'hidden', review_report_id = NULL, reviewed_at = ov_now() WHERE id = ?${same}`).run(paste.id, ...pic)).changes;
+            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'sex_acts', review_status = 'hidden', review_report_id = NULL, reviewed_at = ov_now(), updated_at = ov_now() WHERE id = ?${same}`).run(paste.id, ...pic)).changes;
         } else {
-            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'minor_sexual', review_status = 'quarantined', review_report_id = ?, reviewed_at = ov_now() WHERE id = ?${same}`).run(reportId, paste.id, ...pic)).changes;
+            n = (await db.prepare(`UPDATE pastes SET visibility = 'private', is_nsfw = 1, review_category = 'minor_sexual', review_status = 'quarantined', review_report_id = ?, reviewed_at = ov_now(), updated_at = ov_now() WHERE id = ?${same}`).run(reportId, paste.id, ...pic)).changes;
             log.error(`[Pastes] ${paste.slug} quarantined: sexual content involving a minor; operator report ${reportId || '(missing)'}`);
         }
         // The picture was replaced while Vision looked at the old one: the newer picture's review decides, not this answer.
@@ -132,7 +133,7 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
                         CASE visibility WHEN 'public' THEN 'public' WHEN 'unlisted' THEN 'link' ELSE 'private' END) ELSE review_requested_audience END,
                     review_requested_visibility = CASE WHEN ${RECORD_NOW} THEN visibility ELSE review_requested_visibility END,
                     review_requested_nsfw = CASE WHEN ${RECORD_NOW} THEN is_nsfw ELSE review_requested_nsfw END,
-                    visibility = 'private', is_nsfw = 1, review_status = 'pending' WHERE id = ?`).run(paste.id);
+                    visibility = 'private', is_nsfw = 1, review_status = 'pending', updated_at = ov_now() WHERE id = ?`).run(paste.id);
             await closeShares(db, paste).catch(() => {});
             // Not swallowed: a thread left on the board would publish what was said under a private paste.
             await hideThread(db, paste);

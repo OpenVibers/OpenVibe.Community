@@ -138,6 +138,16 @@ async function erase(db, subjects, { now = new Date().toISOString() } = {}) {
                     await db.prepare('DELETE FROM pastes WHERE id = ?').run(p.id);
                     add(erased, 'pastes', 1);
                 }
+                // Its Pastes board thread leaves the board, and its system opening post (no author, so the posts below
+                // keep it) no longer names the paste or shows its picture.
+                if (await hasTable(db, 'threads')) {
+                    const board = await db.prepare("SELECT id FROM threads WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')").get(`community:paste:${p.slug}`);
+                    if (board) {
+                        await require('../comments/forum-links').hidePasteThread(db, p.slug, false);
+                        await db.prepare('UPDATE threads SET title = ? WHERE id = ?').run(TOMBSTONE, board.id);
+                        await db.prepare('UPDATE posts SET body_markdown = ?, updated_at = ? WHERE thread_id = ? AND is_opening = 1 AND author_subject IS NULL').run(TOMBSTONE, now, board.id);
+                    }
+                }
             }
         }
         // Comments on pastes and on threads (VODs, clips, pages): gone, unless someone else answered beneath.
