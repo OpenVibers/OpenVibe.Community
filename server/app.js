@@ -661,14 +661,12 @@ async function createApp(opts = {}) {
     }
 
     async function browseView(query, user = null, extra = {}, { every = false } = {}) {
-        const [result, languages] = await Promise.all([catalog.browse(query), catalog.languages()]);
+        const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        // Pastes alike stand as one card (pastes/alike.js), and each page is still a full page of cards (catalog.browse).
+        const view = { fold: !every, viewerSubject, open: alike.openOf(query) };
+        const [result, languages] = await Promise.all([catalog.browse(query, {}, view), catalog.languages()]);
         if (result && Array.isArray(result.pastes)) {
-            const viewerSubject = user && user.subject_id ? user.subject_id : null;
-            if (result.foldable) {
-                const before = result.pastes.length;
-                result.pastes = alike.fold(result.pastes, { viewerSubject, open: alike.openOf(query), every });
-                result.alike = { every, folded: before > result.pastes.length || result.pastes.some((p) => p.alike_more) };
-            }
+            if (result.foldable) result.alike = { every, folded: !!result.folded || result.pastes.some((p) => p.alike_more) };
             result.pastes = ownCopies(result.pastes);   // the catalog's cached rows are everyone's (homeView)
             const d = await mediaViews.decorate(result.pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
             if (d.hasReal) extra.hasReal = true;

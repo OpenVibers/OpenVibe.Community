@@ -16,6 +16,7 @@
  * text paste at all ("0 pastes in the latest 200" beside 59 on the newest page).
  */
 const source = require('./source');
+const alike = require('./alike');
 const crypto = require('crypto');
 
 const WINDOW = 200;             // page cap for one window query
@@ -132,18 +133,44 @@ const _ofType = (type) => (p) => (type === 'all' ? true : type === 'images' ? p.
  * Newest with no language filter pages straight through the store (its total is exact); the views
  * sort and the language filter are answered from the recent window.
  */
-async function browse(query = {}, ctx = {}) {
+async function browse(query = {}, ctx = {}, view = {}) {
     const { q, sort, lang, page, type, from } = normalizeBrowseQuery(query);
     const origin = FROM[from] ? { origin: FROM[from] } : {};
     const offset = (page - 1) * PER_PAGE;
-    let pastes, total, windowed = false, foldable = false;
+    let pastes, total, windowed = false, foldable = false, hidden = 0;
 
-    if (sort === 'new' && !lang && type === 'pastes') {
+    // The window never throws (an unavailable store yields the stale list or []): an empty one is asked of the store
+    // itself below, so a store that fails answers an error page, as it did before, never "0 pastes".
+    const head = sort === 'new' && !lang && type === 'pastes' && !q && from !== 'streams' && view.fold ? await windowOf({ type: 'paste', from }) : [];
+    if (head.length) {
+        // The newest, folded (./alike.js), a page of cards at a time: a group is formed over the latest WINDOW (its newest
+        // card stands where that paste is, the rest stay behind it on every page), and each page still holds PER_PAGE
+        // cards. Past the window the store's own pages follow, never folded, so no paste shows twice or goes missing.
+        const folded = alike.fold(head, view);
+        const cards = folded.filter((p) => !p.alike_in).length;
+        hidden = head.length - cards;
+        pastes = alike.firstCards(folded, PER_PAGE, offset);
+        total = head.length;
+        const shown = pastes.filter((p) => !p.alike_in).length;
+        if (head.length >= WINDOW) {
+            // The store's pages after the window are read FROM THE WINDOW'S LAST PASTE ON (list order, `before`), never by
+            // a place counted from the top: the window is up to LOCAL_TTL_MS old, and a paste saved since (the API create
+            // does not reset it) would push the live place by one and show the window's last paste again on page 9.
+            const last = head[head.length - 1];
+            const out = await source.listPastes({
+                limit: Math.max(1, PER_PAGE - shown), offset: Math.max(0, offset - cards), type: 'paste', ...origin,
+                before: `${last.pinned ? 1 : 0}:${last.id}:${last.created_at}`,
+            }, ctx);
+            total = head.length + (Number(out && out.total) || 0);
+            if (shown < PER_PAGE) pastes = pastes.concat(_textOnlyPublic(out && out.pastes).map(({ alike: _, ...p }) => p));
+        }
+        foldable = true;
+    } else if (sort === 'new' && !lang && type === 'pastes') {
         const out = await source.listPastes({ limit: PER_PAGE, offset, search: q || undefined, type: 'paste', ...origin }, ctx);
         pastes = _textOnlyPublic(out && out.pastes);
         total = Number(out && out.total) || pastes.length;
-        // The newest, page by page: near-identical pastes of a page stand as one card (./alike.js). Never on a search,
-        // and never in the streams lens: each moment paste from a stream stands as its own card.
+        // Not folded: a search, the streams lens (each moment paste from a stream is its own card), or "Show every paste"
+        // (foldable: the page offers to stack them again).
         foldable = !q && from !== 'streams';
     } else {
         let rows;
@@ -163,8 +190,8 @@ async function browse(query = {}, ctx = {}) {
         pastes = rows.slice(offset, offset + PER_PAGE);
         windowed = true;
     }
-    const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW, foldable };
+    const pages = Math.max(1, Math.ceil((total - hidden) / PER_PAGE));
+    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW, foldable, folded: hidden > 0 };
 }
 
 /** For tests and a hot reload after a write. */

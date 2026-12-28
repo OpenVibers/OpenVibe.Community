@@ -341,6 +341,9 @@ async function softDelete(db, id) {
  *   opts.since            created at or after this 'YYYY-MM-DD HH:MM:SS' (UTC) moment
  *   opts.pinnedFirst      pinned pastes lead the list (default true); feeds that merge this list
  *                         with others by date or score turn it off so the order is the sort alone
+ *   opts.before           { pinned, createdAt, id }: only what comes AFTER that row in the newest-first order (the
+ *                         last paste of a page already read), whatever was added or removed since; with the same
+ *                         pinnedFirst as that read
  * Returns { rows, total }.
  */
 async function listPastes(db, opts = {}) {
@@ -366,6 +369,16 @@ async function listPastes(db, opts = {}) {
     }
     // datetime() on both sides: imported rows may carry ISO text, which must compare by time.
     if (opts.since) { where.push('datetime(created_at) >= datetime(?)'); params.push(opts.since); }
+    // After the row of a page already read, in ORDER BY's own terms (the raw text of created_at, then id): a list read
+    // in pieces never repeats a paste when newer ones arrive between the pieces.
+    if (opts.before) {
+        const b = opts.before;
+        if (opts.pinnedFirst === false) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); params.push(b.createdAt, b.createdAt, b.id); }
+        else {
+            where.push('(pinned < ? OR (pinned = ? AND (created_at < ? OR (created_at = ? AND id < ?))))');
+            params.push(b.pinned ? 1 : 0, b.pinned ? 1 : 0, b.createdAt, b.createdAt, b.id);
+        }
+    }
     const dir = opts.sort === 'oldest' ? 'ASC' : 'DESC';
     const pinned = opts.pinnedFirst === false ? '' : 'pinned DESC, ';
     const order = opts.sort === 'top'

@@ -85,6 +85,12 @@ function metadataFor(raw, full) {
     if (!Object.keys(obj).length) return null;
     return typeof raw === 'string' ? JSON.stringify(obj) : obj;
 }
+/** A list's ?before= ('<pinned 0|1>:<id>:<created_at>' of the last paste read) → { pinned, id, createdAt }, null when absent; false when unreadable. */
+function beforeParam(value) {
+    if (value == null || value === '') return null;
+    const m = /^([01]):(\d{1,18}):([0-9][0-9T :.+Zz-]{9,34})$/.exec(String(value));
+    return m ? { pinned: m[1] === '1', id: m[2], createdAt: m[3] } : false;
+}
 /** A list's ?since= as 'YYYY-MM-DD HH:MM:SS' (UTC), from that form or ISO 8601; null when absent or unreadable. */
 function sinceParam(value) {
     if (value == null || value === '') return null;
@@ -540,8 +546,11 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (needsAi && !hasCap(v, 'community.paste.moderate')) fail(403, 'needs_ai requires community.paste.moderate');
             const limit = intIn(q.limit, 50, 1, 200);
             const offset = Math.max(parseInt(q.offset, 10) || 0, 0);
+            const before = beforeParam(q.before);
+            if (before === false) fail(400, 'before must be <pinned 0|1>:<id>:<created_at>, the last paste of the page before');
+            if (before && (q.sort === 'oldest' || q.sort === 'top')) fail(400, 'before follows the newest-first list');
             const opts = {
-                limit, offset, type: q.type, sort: q.sort, origin: q.origin, needsAi, search: q.search ? String(q.search).slice(0, 200) : null,
+                limit, offset, type: q.type, ...(before ? { before } : {}), sort: q.sort, origin: q.origin, needsAi, search: q.search ? String(q.search).slice(0, 200) : null,
                 since: sinceParam(q.since), pinnedFirst: !['0', 'false'].includes(String(q.pinned_first)),
             };
             // ?username= lists one person's pastes (Live resolved it to its own id; we go through
