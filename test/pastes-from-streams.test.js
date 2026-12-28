@@ -60,5 +60,21 @@ const check = async (name, fn) => { catalog.reset(); await fn(); passed++; conso
         assert.match(pages.browsePage({ ...(await catalog.browse({})), pages: 1 }, []), /pastes by people/);
     });
 
+    await check('an explicit Show: Pastes from streams or with the language "image" stays in the pager and the canonical', async () => {
+        // No type is All from streams and Images for "image" (catalog.defaultType): a link that drops type=pastes there
+        // lists another type than the page it came from.
+        const streams = await catalog.browse({ from: 'streams', type: 'pastes' });
+        assert.strictEqual(streams.type, 'pastes');
+        const page = pages.browsePage({ ...streams, pages: 3 }, []);
+        assert.match(page, /href="\/pastes\?type=pastes&amp;from=streams&amp;page=2"/, 'the pager keeps Pastes from streams');
+        assert.match(page, /<link rel="canonical" href="[^"]*\/pastes\?type=pastes&amp;from=streams"/, 'the canonical keeps it');
+        assert.strictEqual(catalog.normalizeBrowseQuery({ from: 'streams', type: 'pastes', page: '2' }).type, 'pastes');
+        const image = pages.browsePage({ ...(await catalog.browse({ lang: 'image', type: 'pastes' })), pages: 3 }, []);
+        assert.match(image, /href="\/pastes\?lang=image&amp;type=pastes&amp;page=2"/, 'the pager keeps Pastes in the language "image"');
+        // The defaults stay as they were: people's pastes say no type, streams' All and the images still say theirs.
+        assert.match(pages.browsePage({ ...(await catalog.browse({})), pages: 3 }, []), /href="\/pastes\?page=2"/);
+        assert.match(pages.browsePage({ ...(await catalog.browse({ lang: 'image' })), pages: 3 }, []), /href="\/pastes\?type=images&amp;page=2"/);
+    });
+
     console.log(`pastes from streams: ${passed} checks passed`);
 })().catch((e) => { console.error(e); process.exit(1); });

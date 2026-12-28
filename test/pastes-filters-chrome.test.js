@@ -29,9 +29,12 @@ const CODE = Array.from({ length: 40 }, (_, i) => `const line${i} = step(${i});`
 (async () => {
     const t = await boot({ appOpts: { startPasteAlikeBackfill: false } });
     const store = require('../server/pastes/store');
-    const rows = [...OFFERS.map((title) => ({ title, content: `${title}\nmore`, language: 'text' })), ...OTHERS.map((title) => ({ title, content: CODE, language: 'javascript' }))];
+    // And, oldest, a moment from a stream and an image by someone: screenshots, which no type lists from streams (All)
+    // and with the language "image" (Images), but Pastes does not.
+    const rows = [...OFFERS.map((title) => ({ title, content: `${title}\nmore`, language: 'text' })), ...OTHERS.map((title) => ({ title, content: CODE, language: 'javascript' })),
+        { title: 'Stream moment', content: 'A moment', language: 'text', origin: 'ai', type: 'screenshot' }, { title: 'Screen grab', content: 'A picture', language: 'text', type: 'screenshot' }];
     for (const [i, r] of rows.entries()) {
-        const row = await store.insertPaste(t.db, { slug: `filters-${i}`, owner_subject: null, origin: 'user', type: 'paste', title: r.title, content: r.content, language: r.language, visibility: 'public' });
+        const row = await store.insertPaste(t.db, { slug: `filters-${i}`, owner_subject: null, origin: r.origin || 'user', type: r.type || 'paste', title: r.title, content: r.content, language: r.language, visibility: 'public' });
         // The offers newest, then the others: the "12 more like this" card leads the first row.
         await t.db.prepare('UPDATE pastes SET created_at = ? WHERE id = ?').run(new Date(Date.now() - i * 60_000).toISOString().replace('T', ' ').slice(0, 19), row.id);
     }
@@ -143,6 +146,75 @@ const CODE = Array.from({ length: 40 }, (_, i) => `const line${i} = step(${i});`
                 await h.eventually(async () => assert.equal(await address(page), '?type=all'), { timeout: 8000 });
                 await page.close(); await context.dispose();
             }
+        }
+
+        // ── The type the server takes without one (catalog.defaultType): All from streams, Images for "image" ──
+        {
+            const context = await browser.newContext(), page = await h.openPage(browser, context, { width: 1280, height: 900 });
+            const state = () => page.evaluate(`(() => { const v = (n) => document.querySelector('.filters select[name="' + n + '"]').value;
+                return { from: v('from'), type: v('type'), lang: v('lang'), badge: document.querySelector('.filters-open').getAttribute('data-badge'),
+                    loading: document.querySelector('#results').classList.contains('loading'),
+                    titles: [...document.querySelectorAll('#results .card .card-title')].map((el) => el.textContent.trim()) }; })()`);
+            const choose = (name, value) => page.evaluate(`(() => { const s = document.querySelector('.filters select[name="${name}"]'); s.value = '${value}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+            const lists = async (search, want, label) => {
+                await h.eventually(async () => assert.equal(await address(page), search, `${label}: the address`), { timeout: 8000 });
+                await h.eventually(async () => {
+                    const got = await state();
+                    assert.equal(got.loading, false);
+                    const { titles, loading, ...controls } = got;
+                    assert.deepEqual(controls, want.controls, `${label}: the controls`);
+                    for (const title of want.has || []) assert.ok(titles.includes(title), `${label}: lists ${title}, got ${titles}`);
+                    for (const title of want.not || []) assert.ok(!titles.includes(title), `${label}: does not list ${title}, got ${titles}`);
+                }, { timeout: 8000 });
+            };
+            await page.goto(`${t.base}/pastes?from=streams`, { maxMs: 8000 });
+            await ready(page);
+            await lists('?from=streams', { controls: { from: 'streams', type: 'all', lang: '', badge: '2' }, has: ['Stream moment'] }, 'from streams');
+            // Show: Pastes from streams is said in the address, and the server lists only pastes.
+            await choose('type', 'pastes');
+            await lists('?from=streams&type=pastes', { controls: { from: 'streams', type: 'pastes', lang: '', badge: '1' }, not: ['Stream moment'] }, 'Pastes from streams');
+            // Back to ?from=streams: All, as the server read it, and its count.
+            await page.evaluate('history.back()');
+            await lists('?from=streams', { controls: { from: 'streams', type: 'all', lang: '', badge: '2' }, has: ['Stream moment'] }, 'back to from streams');
+            // Show at its default follows From to its default: back to People is Pastes again.
+            await choose('from', 'people');
+            await lists('', { controls: { from: 'people', type: 'pastes', lang: '', badge: '' }, has: ['Build log'], not: ['Stream moment', 'Screen grab'] }, 'people');
+            // The language "image" is Images (the server then lists every language of them).
+            await choose('lang', 'image');
+            await lists('?type=images', { controls: { from: 'people', type: 'images', lang: '', badge: '1' }, has: ['Screen grab'], not: ['Build log'] }, 'the language image');
+            // A Show someone chose stays, and Pastes in the language "image" is said in the address.
+            await choose('type', 'all');
+            await choose('lang', 'image');
+            await lists('?type=all&lang=image', { controls: { from: 'people', type: 'all', lang: 'image', badge: '2' } }, 'All in the language image');
+            await choose('type', 'pastes');
+            await lists('?type=pastes&lang=image', { controls: { from: 'people', type: 'pastes', lang: 'image', badge: '1' }, not: ['Screen grab', 'Build log'] }, 'Pastes in the language image');
+            // Back to ?lang=image, opened as such: Images and every language, as the server reads it.
+            await page.goto(`${t.base}/pastes?lang=image`, { maxMs: 8000 });
+            await ready(page);
+            await lists('?lang=image', { controls: { from: 'people', type: 'images', lang: '', badge: '1' }, has: ['Screen grab'] }, 'opened at lang=image');
+            await choose('sort', 'views');
+            await lists('?type=images&sort=views', { controls: { from: 'people', type: 'images', lang: '', badge: '2' }, has: ['Screen grab'] }, 'images by views');
+            await page.evaluate('history.back()');
+            await lists('?lang=image', { controls: { from: 'people', type: 'images', lang: '', badge: '1' }, has: ['Screen grab'] }, 'back to lang=image');
+
+            // A late answer to an earlier change neither replaces the list nor moves the address: the list for From:
+            // Everyone is held until From: Streams has been shown.
+            await page.goto(`${t.base}/pastes`, { maxMs: 8000 });
+            await ready(page);
+            await page.evaluate(`(() => { const real = window.fetch; window.__held = []; window.fetch = function (url, opts) {
+                const answer = real.call(this, url, opts);
+                if (!String(url).includes('from=all')) return answer;
+                const late = { text: () => answer.then((r) => r.text()).then((html) => { setTimeout(() => { window.__lateDone = true; }, 0); return html; }) };
+                return new Promise((resolve) => window.__held.push(() => resolve(late)));
+            }; })()`);
+            await choose('from', 'all');
+            await h.eventually(async () => assert.equal(await page.evaluate('window.__held.length'), 1), { timeout: 8000 });
+            await choose('from', 'streams');
+            await lists('?from=streams', { controls: { from: 'streams', type: 'all', lang: '', badge: '2' }, has: ['Stream moment'], not: ['Build log'] }, 'from streams, the earlier answer held');
+            await page.evaluate('window.__held.forEach((go) => go())');
+            await h.eventually(async () => assert.equal(await page.evaluate('window.__lateDone === true'), true), { timeout: 8000 });
+            await lists('?from=streams', { controls: { from: 'streams', type: 'all', lang: '', badge: '2' }, has: ['Stream moment'], not: ['Build log'] }, 'the late answer for Everyone');
+            await page.close(); await context.dispose();
         }
 
         // ── Without scripts: the filters in the page, with Apply; no Filters button ──

@@ -18,6 +18,7 @@ const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = r
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
 const { pasteIndexable } = require('../pastes/indexable');
+const { defaultType } = require('../pastes/catalog');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -168,7 +169,9 @@ function pagerHref(state, page) {
     if (state.q) q.set('q', state.q);
     if (state.sort && state.sort !== 'new') q.set('sort', state.sort);
     if (state.lang) q.set('lang', state.lang);
-    if (state.type && state.type !== 'pastes') q.set('type', state.type);
+    // A type is left out only where the server would read it back the same (catalog.defaultType): "Pastes" from streams,
+    // or with the language "image", is said, or the next page would list every type or the images.
+    if (state.type && (state.type !== 'pastes' || defaultType(state.from || 'people', state.lang || '') !== 'pastes')) q.set('type', state.type);
     if (state.from && state.from !== 'people') q.set('from', state.from);
     if (page > 1) q.set('page', String(page));
     const s = q.toString();
@@ -193,7 +196,7 @@ function pasteCard(p, { eager = false, base = '/pastes' } = {}) {
         ? `<div class="card-locked"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> Locked — OpenVibe can’t read what’s inside</div>`
         : isShot
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
-            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 300))}${String(p.content || '').length >= 300 ? '…' : ''}</pre>`;
+            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 300))}${String(p.content || '').length > 300 ? '…' : ''}</pre>`;
     const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
     const counted = pasteCounted(p);
     return `<article${alikeId(p)} class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
