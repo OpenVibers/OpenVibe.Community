@@ -233,7 +233,7 @@ function postbit(p, n, { base, page, catalogue, canReply, canModerate, counted =
 }
 
 // ── /forum/:space/:slug (forum style) ──────────────────────────
-function forumTopicPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
+function forumTopicPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, kept = [], reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -244,7 +244,7 @@ function forumTopicPage({ achievement = null, space, thread, posts, page, pages,
     <h2 class="h3">Reply</h2>
     ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
     <label class="field"><span class="sr-only">Your reply (Markdown)</span><textarea name="body" rows="7" maxlength="40000" required placeholder="Say it, own it.">${esc(draft)}</textarea></label>
-    ${f.imageField(attachmentsEnabled, space)}
+    ${f.imageField(attachmentsEnabled, space, kept)}
     ${f.pasteField()}
     <div class="form-actions"><button class="btn btn-primary" type="submit"><i class="ovg-fill" data-ov-icon="reply" aria-hidden="true"></i> Post reply</button><span class="muted small">**bold**, *italic*, \`code\`, &gt; quotes, [links](https://…)</span></div>
   </form>`

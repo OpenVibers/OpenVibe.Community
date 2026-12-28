@@ -155,13 +155,19 @@
         var failed = queue.items.some(function (i) { return i.state === 'failed'; });
         if (busy || failed) { e.preventDefault(); say(busy ? 'Wait for the images to finish uploading.' : 'Retry or remove the image that failed.'); return; }
         form.querySelectorAll('input[data-attachment-id]').forEach(function (n) { n.remove(); });
-        queue.items.slice(0, 4).forEach(function (i) {
-          var id = done.get(i.file);
-          if (i.state !== 'done' || !id) return;
+        // Images a refused post kept (ticked boxes the server drew) count toward the 4 with the new ones. Over 4, the
+        // post waits for the person to choose (untick a kept one or remove a new one); none is dropped unseen.
+        var kept = form.querySelectorAll('input[data-attachment-kept]:checked').length;
+        var ready = queue.items.filter(function (i) { return i.state === 'done' && done.get(i.file); });
+        if (kept + ready.length > 4) {
+          e.preventDefault();
+          say('Up to 4 images go with a post; this one has ' + (kept + ready.length) + '. ' + (kept ? 'Untick a kept image or remove a new one.' : 'Remove one.'));
+          return;
+        }
+        ready.forEach(function (i) {
           var input = document.createElement('input'); input.type = 'hidden'; input.name = 'attachments';
-          input.value = id; input.setAttribute('data-attachment-id', ''); form.appendChild(input);
+          input.value = done.get(i.file); input.setAttribute('data-attachment-id', ''); form.appendChild(input);
         });
-        if (queue.items.length > 4) say('The first 4 images go with this post.');
       }, { signal: signal, capture: true });
       say('Up to 4 images. Each is uploaded before you post.');
     });
@@ -269,6 +275,8 @@
       if (lockSection) {
         lockSection.hidden = false;
         var lockBody = $('[data-lock-body]', form);
+        var burnNote = $('[data-lock-burn-note]', form);
+        var burnBeforeLock = false;
         syncLock = function () {
           var on = lockOn() && mode === 'text';
           if (lockBody) lockBody.hidden = !on;
@@ -277,6 +285,12 @@
           var kind = (form.querySelector('input[name="lock_kind"]:checked') || {}).value || 'people';
           visibilityInputs.forEach(function (i) { i.disabled = on; });
           if (visField) visField.hidden = on;
+          // A locked paste is kept until its owner deletes it (the server refuses one that burns), so Burn after reading
+          // is turned off and greyed out while Lock it is on, with a line saying so, and comes back as it was after.
+          var burn = form.elements.burn_after_read;
+          if (burn && on && !burn.disabled) { burnBeforeLock = burn.checked; burn.checked = false; burn.disabled = true; }
+          else if (burn && !on && burn.disabled) { burn.disabled = false; burn.checked = burnBeforeLock; }
+          if (burnNote) burnNote.hidden = !on;
           if (audienceLine) audienceLine.hidden = !on;
           if (audienceText) audienceText.textContent = LOCK_AUDIENCE[kind] || kind;
           if (!on) return;
@@ -409,6 +423,8 @@
           locked: true, title: String(el.title.value || ''), show_title: !!(el.show_title && el.show_title.checked),
           is_nsfw: !!el.is_nsfw.checked,
         };
+        // Sent as it stands, so a burn that is somehow still on is refused out loud, never dropped.
+        if (el.burn_after_read && el.burn_after_read.checked) body.burn_after_read = true;
         var sealed;
         if (kind === 'people') {
           var names = String(el.lock_people.value || '').split(/[\s,;]+/).map(function (n) { return n.trim().replace(/^@+/, ''); }).filter(Boolean);
