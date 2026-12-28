@@ -568,7 +568,13 @@ through its own proxy (`server/feed/proxy.js`), so the menu's Feed on every site
   loading.
 - **Community's own rows**: `GET /api/v1/activity` — the public pastes, threads, replies and
   accepted submissions Network's feed reads. Only public things leave here: a private, unlisted or
-  unreviewed row is filtered in SQL.
+  unreviewed row is filtered in SQL. Each paste entry carries `alike`: `{ key, count }` when it is
+  one of a group of pastes that are nearly the same or offer the same thing (the thirteen Muse invite
+  codes: `count` 12 on each), the same key and count `/pastes` shows, so the feed can stand them as
+  one card that opens `/pastes?open=<key>#alike-<key>`; `null` when it stands alone. It is worked out
+  over the entries of the answer together with the newest 200 public text pastes, so a poll with
+  `since` that brings one new code still counts the ones before it, and it is cached with the list.
+  Private, unlisted, burn-after-read and locked pastes never count toward a mark.
 - **What is left of the old Pulse**: the Events consumer (`server/pulse/consumer.js`) keeps
   Community's own state — token cutoffs, blocks, the members-only cache and the account export and
   deletion — and no longer builds feed rows.

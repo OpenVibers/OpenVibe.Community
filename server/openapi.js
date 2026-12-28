@@ -427,9 +427,15 @@ route('get', '/api/v1/feed/wall', {
 // ── /api/v1/activity — Community's public rows for Network's collector ──────────────────────
 route('get', '/api/v1/activity', {
     operationId: 'publicActivity', summary: 'Public posts, pastes and accepted submissions, newest first', tags: ['feed'], security: ANONYMOUS,
-    description: 'The one feed (OpenVibe.Network server/feed/) polls this; only public rows leave, and nothing is stored.',
+    description: 'The one feed (OpenVibe.Network server/feed/) polls this; only public rows leave, and nothing is stored. '
+        + 'A paste entry carries `alike`: { key, count } when it is one of three or more public pastes that are nearly the same or offer the same thing '
+        + '(count: how many more beside the newest; key: the group /pastes opens at /pastes?open=<key>#alike-<key>), worked out over the entries '
+        + 'together with the newest 200 public pastes, or null when it stands alone. Private, unlisted, burn-after-read and locked pastes never count.',
     parameters: [query('since', str({ format: 'date-time' })), query('limit', { type: 'integer', minimum: 1, maximum: 1000, default: 500 })],
-    responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object' }), count: { type: 'integer' } } }), ...errors([429]) },
+    responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object', properties: {
+        alike: nullable('object', { description: 'Pastes only: the alike group it is in, or null', properties: {
+            key: str({ pattern: '^[0-9a-f]{16}$' }), count: { type: 'integer', minimum: 2 } } }),
+    } }), count: { type: 'integer' } } }), ...errors([429]) },
 });
 // ── /api/v1/feed/public — the same public rows as a feed source (server/activity/feed-source.js) ──
 route('get', '/api/v1/feed/public', {

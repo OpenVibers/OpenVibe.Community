@@ -1,0 +1,106 @@
+'use strict';
+/**
+ * GET /api/v1/activity marks pastes that are alike (server/activity/service.js markAlike): each paste entry carries
+ * `alike` ({ key, count } from server/pastes/alike.js groups, or null when it stands alone), worked out over the page
+ * together with the newest window /pastes folds, so the feed (OpenVibe.Network collects this) can stand the thirteen
+ * Muse invite codes of 12-28 as one card too. Private, unlisted and locked pastes never count toward a public mark.
+ */
+const assert = require('assert');
+const { boot, check, done } = require('./helpers/app');
+
+// #816's list (test/pastes-offers.test.js), seen live on 2026-12-28, newest first, all by signed-out people.
+const ADVERTS = [
+    'Muse invite code 4VVY5O — about 7 spots left',
+    'Pickle(피클) invite link CRCWRR6L — both sides get 1 reset tic…',
+    '공장 사장님 소개 1억 원 드립니다 — RE100에너지',
+    'Muse invite code 8AKKY5 — free, 1B tokens both sides, redeem…',
+    'Muse invite codes: DHMTI4, XLEN54, 0MNTQA',
+    'Muse invite code JODYRC — 1B Muse tokens each, enter within…',
+    '내 공장 소개도 1억 원 드립니다 — RE100에너지',
+    'Muse invite code XXEPIX',
+    'Muse invite code: ARUIAW — remaining uses unknown (27 Dec 20…',
+    'Muse invite code Q0XT9O — free, both sides 1B tokens (Dec 27…',
+    'Muse invite code 9FQLN6 - LAST SPOT (1 use left, Dec 27 2026…',
+    'Muse invite code: SN3AXD, 10 uses left (27 Dec 2026)',
+    'Meta Muse 邀请码',
+    'Muse invite code: BG00W4',
+    'Pickle (Korea) invite link — 5 spots left, both sides get a…',
+    'Free Muse invite code KBHUAA — 10 uses left / 免费邀请码还剩10次',
+    'Codice invito Muse Italia - 1 miliardo di token, regola 48 o…',
+];
+const ALONE = ['Estimating Size, Price, and Color Without Rushing the First…', 'Calcula ValorHoy — calculadoras y conversores',
+    'Diário de uma noite de desenho às cegas com amigos', 'Maticus Reply', '', 'Cozmo prompt', 'Cozmo Update', 'Best Cozmo Script EVARR'];
+
+const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString().replace('T', ' ').slice(0, 19);
+
+(async () => {
+    const t = await boot({ appOpts: { startPasteAlikeBackfill: false, startRelay: false, startSharingWorker: false } });
+    const store = require('../server/pastes/store');
+
+    let n = 0;
+    const add = async (minutesAgo, title, { content = 'see the title', visibility = 'public', prefix = 'aa' } = {}) => {
+        const row = await store.insertPaste(t.db, { slug: `${prefix}-${++n}`, owner_subject: null, origin: 'user', type: 'paste', title, content, language: 'text', visibility });
+        await t.db.prepare('UPDATE pastes SET created_at = ? WHERE id = ?').run(at(minutesAgo), row.id);
+        return row;
+    };
+    const activity = async (q = 'limit=200') => {
+        const r = await t.get(`/api/v1/activity?${q}`);
+        assert.strictEqual(r.status, 200);
+        return r.json().items.filter((i) => i.type === 'paste');
+    };
+
+    const rows = [];
+    for (const [i, title] of ADVERTS.entries()) rows.push(await add(10 + i * 60, title));
+    for (const [i, title] of ALONE.entries()) rows.push(await add(10 + ADVERTS.length * 60 + i * 60, title, { content: title ? `${title}: my own words ${i}` : 'a note to myself' }));
+    const muse = rows.filter((r) => /Muse/.test(r.title)).map((r) => r.slug);
+
+    let key;
+    await check('activity-alike-fixture: the thirteen Muse codes carry { key, count: 12 }, the key /pastes opens; the rest null', async () => {
+        const html = (await t.get('/pastes')).text;
+        key = /href="\/pastes\?open=([0-9a-f]{16})#alike-\1"[^>]*>12 more like this/.exec(html)[1];
+        const items = await activity();
+        const ours = items.filter((i) => rows.some((r) => r.slug === i.id));
+        assert.strictEqual(ours.length, rows.length, 'every paste keeps its entry: nothing is dropped');
+        assert.strictEqual(muse.length, 13);
+        for (const i of ours) {
+            if (muse.includes(i.id)) assert.deepStrictEqual(i.alike, { key, count: 12 }, i.title);
+            else assert.strictEqual(i.alike, null, `${i.title}: two Pickle and two RE100 are under three, the rest no offers`);
+        }
+    });
+
+    await check('activity-alike-alone: a paste that stands alone says alike: null', async () => {
+        await add(5, 'Notes from the garden', { content: 'The tomatoes came up early this year, and the beans climbed the fence before anyone tied them.' });
+        const item = (await activity()).find((i) => i.title === 'Notes from the garden');
+        assert.ok(item, 'listed');
+        assert.ok(Object.prototype.hasOwnProperty.call(item, 'alike'), 'the field is there');
+        assert.strictEqual(item.alike, null);
+    });
+
+    await check('activity-alike-private: a private, an unlisted and a locked one beside two public ones make no group', async () => {
+        await add(6, 'Zeta invite code QQ12AB — 3 uses left');
+        await add(7, 'Zeta invite code WW34CD — free');
+        await add(8, 'Zeta invite code PR56EF — private', { visibility: 'private' });
+        await add(9, 'Zeta invite code UN78GH — unlisted', { visibility: 'unlisted' });
+        const locked = await add(9, 'Zeta invite code LK90IJ — locked');
+        await t.db.prepare('UPDATE pastes SET locked = TRUE WHERE id = ?').run(locked.id);
+        const zeta = (await activity()).filter((i) => /^Zeta/.test(i.title));
+        assert.ok(!zeta.some((i) => /private|unlisted/.test(i.title)), 'private and unlisted pastes never leave');
+        assert.ok(zeta.filter((i) => !/locked/.test(i.title)).length === 2, 'the two public ones are listed');
+        assert.ok(zeta.every((i) => i.alike === null), 'two public ones are under three: alone');
+    });
+
+    await check('activity-alike-second-page: a poll since the last one marks a new code as one of the group, same key, hidden ones uncounted', async () => {
+        const since = new Date(Date.now() - 2 * 60_000).toISOString();
+        await add(1, 'Muse invite code ZX81QP — private one', { visibility: 'private' });
+        await add(1, 'Muse invite code ZX81QR — unlisted one', { visibility: 'unlisted' });
+        const fresh = await add(0, 'Muse invite code NEW123 — 5 spots');
+        const page = await activity(`since=${encodeURIComponent(since)}&limit=50`);
+        assert.deepStrictEqual(page.map((i) => i.id), [fresh.slug], 'the second page holds only what is new');
+        assert.deepStrictEqual(page[0].alike, { key, count: 13 }, 'counted with the twelve before it, not the private or unlisted');
+        const top = await activity('limit=1');
+        assert.deepStrictEqual(top.map((i) => [i.id, i.alike]), [[fresh.slug, { key, count: 13 }]], 'a page of one still knows its group');
+    });
+
+    await t.close();
+    done();
+})().catch((err) => { console.error(err); process.exit(1); });
