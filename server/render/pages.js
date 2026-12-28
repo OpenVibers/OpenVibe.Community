@@ -193,7 +193,7 @@ function pasteCard(p, { eager = false, base = '/pastes' } = {}) {
         ? `<div class="card-locked"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> Locked — OpenVibe can’t read what’s inside</div>`
         : isShot
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
-            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 220))}${String(p.content || '').length > 220 ? '…' : ''}</pre>`;
+            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 300))}${String(p.content || '').length >= 300 ? '…' : ''}</pre>`;
     const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
     const counted = pasteCounted(p);
     return `<article${alikeId(p)} class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
@@ -470,6 +470,15 @@ function everySwitch(state, base) {
     const href = `${base}${base.includes('?') ? '&' : '?'}every=${state.every ? 0 : 1}`;
     return ` · <a class="cm-every" href="${esc(href)}">${state.every ? 'Stack pastes that are alike' : 'Show every paste'}</a>`;
 }
+// The pastes' filters: each says its own name ("From: People"); one row on a computer, and on a phone (with the script,
+// community.js) the search beside one Filters button that opens them in the kit's sheet and says how many are set.
+function filtersSet({ sort, lang, type = 'pastes', from = 'people' }) {
+    return (from !== 'people') + (type !== 'pastes') + (sort === 'views') + !!lang;
+}
+function filtersButton(set) {
+    return `<button type="button" class="ovk-icon-btn filters-open" data-ovk-sheet="#pastes-filters" aria-label="Filters${set ? `, ${set} set` : ''}" title="Filters" data-badge="${set || ''}">${kit.icon('filter')}</button>`;
+}
+const pick = (name, field, options, value) => `<label class="pick"><span class="pick-name">${esc(name)}:</span><select name="${esc(field)}" data-ov-title="${esc(name)}">${options.map(([v, l]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
 function browsePage(result, languages) {
     const { pastes, total, page, pages, q, sort, lang, type = 'pastes', from = 'people', windowed, windowSize } = result;
     const titleBits = [];
@@ -478,8 +487,9 @@ function browsePage(result, languages) {
     titleBits.push(sort === 'views' ? 'most viewed' : 'newest');
     const title = `Pastes — ${titleBits.join(', ')}${page > 1 ? ` (page ${page})` : ''}`;
     const canonical = pagerHref({ q, sort, lang, type, from }, page);
+    const set = filtersSet({ sort, lang, type, from });
     const opt = (id, label) => `<option value="${esc(id)}"${id === (lang || '') ? ' selected' : ''}>${esc(label)}</option>`;
-    const langOptions = [opt('', 'All languages')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
+    const langOptions = [opt('', 'All')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
     if (lang && !(languages || []).some((l) => l.language === lang)) langOptions.push(opt(lang, languageLabel(lang)));
 
     const pager = pages > 1 ? `<nav class="pager" aria-label="Pages">
@@ -495,12 +505,14 @@ function browsePage(result, languages) {
 </header>
 <form class="filters" method="get" action="/pastes" role="search" data-browse>
   <label class="search"><i class="ovg-fill" data-ov-icon="search" aria-hidden="true"></i><input type="search" name="q" value="${esc(q)}" placeholder="Search titles and content" aria-label="Search pastes"></label>
-  <label>From <select name="from"><option value="people"${from === 'people' ? ' selected' : ''}>People</option><option value="streams"${from === 'streams' ? ' selected' : ''}>Streams (AI)</option><option value="all"${from === 'all' ? ' selected' : ''}>Everyone</option></select></label>
-  <label>Show <select name="type"><option value="pastes"${type === 'pastes' ? ' selected' : ''}>Pastes</option><option value="images"${type === 'images' ? ' selected' : ''}>Images</option><option value="all"${type === 'all' ? ' selected' : ''}>All</option></select></label>
-  <label>Sort <select name="sort"><option value="new"${sort === 'new' ? ' selected' : ''}>Newest</option><option value="views"${sort === 'views' ? ' selected' : ''}>Most viewed</option></select></label>
-  <label>Language <select name="lang">${langOptions.join('')}</select></label>
-  <button class="btn" type="submit">Apply</button>
-  ${(q || lang || sort !== 'new' || from !== 'people') ? `<a class="btn btn-ghost" href="/pastes">Clear</a>` : ''}
+  ${filtersButton(set)}
+  ${kit.sheet({ id: 'pastes-filters', title: 'Filters', body: `
+  ${pick('From', 'from', [['people', 'People'], ['streams', 'Streams (AI)'], ['all', 'Everyone']], from)}
+  ${pick('Show', 'type', [['pastes', 'Pastes'], ['images', 'Images'], ['all', 'All']], type)}
+  ${pick('Sort', 'sort', [['new', 'Newest'], ['views', 'Most viewed']], sort)}
+  <label class="pick"><span class="pick-name">Language:</span><select name="lang" data-ov-title="Language">${langOptions.join('')}</select></label>
+  <button class="btn filters-apply" type="submit">Apply</button>
+  <a class="btn btn-ghost filters-clear" href="/pastes"${q || set ? '' : ' hidden'}>Clear</a>` }).replace('<dialog class="ovk-sheet"', '<dialog class="ovk-sheet filters-sheet"')}
 </form>
 <section id="results" data-results>
   ${cardGrid(pastes, q ? { title: 'No matches', text: 'No pastes match that search.', action: { href: '/pastes', label: 'See all pastes', icon: 'grid' } } : { title: 'No pastes yet', text: 'No paste has been shared here yet.', action: { href: '/new', label: 'Make a paste', icon: 'plus' } }, canonical)}

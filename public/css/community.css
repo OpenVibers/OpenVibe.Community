@@ -64,11 +64,12 @@ img { max-width: 100%; height: auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; transition: border-color .15s, transform .15s, box-shadow .15s; }
 .card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: var(--shadow); }
-.card-link { color: inherit; display: block; }
+/* A card in a row with a taller one (a "12 more like this") grows its preview, never a hole above its author. */
+.card-link { color: inherit; display: flex; flex-direction: column; flex: 1 0 auto; }
 .card-link:hover { text-decoration: none; }
-.card-code { margin: 0; height: 118px; overflow: hidden; padding: 12px 14px; font: 12px/1.45 var(--mono); color: var(--text-secondary); background: var(--bg-input); white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid var(--border); -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.card-shot { height: 150px; background: var(--bg-input); border-bottom: 1px solid var(--border); }
-.card-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card-code { margin: 0; height: 0; min-height: 118px; flex: 1 0 auto; overflow: hidden; padding: 12px 14px; font: 12px/1.45 var(--mono); color: var(--text-secondary); background: var(--bg-input); white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid var(--border); -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.card-shot { position: relative; height: 0; min-height: 150px; flex: 1 0 auto; background: var(--bg-input); border-bottom: 1px solid var(--border); }
+.card-shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .card-nsfw .card-shot img, .card-nsfw .card-code { filter: blur(10px); }
 .card-title { margin: 0; padding: 12px 14px 4px; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-title i { color: var(--accent-light); font-size: .8em; }
@@ -101,11 +102,22 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(-
 /* Browse */
 .page-head { padding: 2px 0 6px; }
 .page-head h1 { margin-bottom: 4px; }
-.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 12px 0 20px; }
-.filters label { display: flex; flex-direction: column; gap: 4px; font-size: .8rem; color: var(--text-secondary); }
-.filters .search { flex: 1 1 260px; flex-direction: row; align-items: center; background: var(--bg-input); border: 1px solid var(--border); border-radius: 9px; padding: 0 12px; }
-.filters .search input { flex: 1; background: none; border: 0; color: var(--text-primary); padding: 9px 8px; font: inherit; outline: none; min-width: 0; }
-.filters select { background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font: inherit; }
+/* The filters: one row, every control as tall as the search, each saying its own name ("From: People"). The kit's
+   sheet holds them; here it is no box at all, so they stand in the row (and in a phone's rows without the script). */
+.filters { --filters-h: 40px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 20px; }
+.filters .search, .filters .pick, .filters .btn { box-sizing: border-box; height: var(--filters-h); border-radius: 9px; }
+.filters .search { flex: 1 1 240px; display: flex; align-items: center; min-width: 0; background: var(--bg-input); border: 1px solid var(--border); padding: 0 12px; }
+.filters .search input { flex: 1; align-self: stretch; background: none; border: 0; color: var(--text-primary); padding: 0 8px; font: inherit; outline: none; min-width: 0; }
+.filters .pick { display: inline-flex; align-items: center; gap: 2px; padding-left: 12px; background: var(--bg-input); border: 1px solid var(--border); color: var(--text-secondary); font-size: .9rem; white-space: nowrap; cursor: pointer; }
+.filters .pick:hover, .filters .pick:focus-within { border-color: var(--accent); }
+.filters .pick select, .filters .pick .ov-sel { align-self: stretch; height: auto; min-height: 0; margin: 0; padding: 0 10px 0 4px; background: none; border: 0; box-shadow: none; color: var(--text-primary); font: inherit; }
+.filters .btn { padding-top: 0; padding-bottom: 0; }
+.filters [hidden], .filters .filters-open { display: none; }
+.filters-sheet, .filters-sheet .ovk-sheet-body { display: contents; }
+.filters-sheet .ovk-sheet-head { display: none; }
+/* With the script a changed filter applies at once (community.js): no Apply. */
+.filters[data-live] .filters-apply { display: none; }
+@keyframes cm-shown-late { from { visibility: hidden; } to { visibility: visible; } }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 0; }
 .pager a { font-weight: 600; }
 .pager-info { color: var(--text-muted); font-size: .9rem; }
@@ -357,6 +369,21 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
 .ov-footer { margin-top: 24px; }
 
 @media (max-width: 640px) {
+  /* A phone, with the script: the search on its own row with one Filters button (44 px) beside it, which opens the kit's
+     sheet with From, Show, Sort, Language and Clear; it says how many are set (data-badge). */
+  .filters { --filters-h: 44px; margin: 8px 0 14px; }
+  .filters[data-live] { flex-wrap: nowrap; }
+  .filters[data-live] .filters-open { display: inline-grid; width: 44px; height: 44px; border-color: var(--border); background: var(--bg-input); color: var(--text-primary); }
+  .filters[data-live] .filters-sheet { display: none; }
+  .filters[data-live] .filters-sheet[open] { display: flex; }
+  .filters[data-live] .filters-sheet .ovk-sheet-head { display: flex; }
+  .filters[data-live] .filters-sheet .ovk-sheet-body { display: flex; flex-direction: column; gap: 10px; }
+  .filters[data-live] .filters-sheet .pick { --filters-h: 48px; }
+  .filters[data-live] .filters-sheet .pick .ov-sel { min-width: 0 !important; }
+  .filters[data-live] .filters-sheet .btn { justify-content: center; }
+  /* ov-forms.js loads when a select is first drawn (the sheet opening): until its buttons stand in, the browser's
+     selects stay unseen; should it never come, they show after 1.5 s and the filters still work. */
+  .filters[data-live] .filters-sheet select:not(.ov-sel-native) { animation: cm-shown-late 0s 1.5s both; }
   .page { padding: 16px 16px 0; }
   .card-meta { flex-wrap: wrap; }
   .code-wrap { max-height: none; }
@@ -402,6 +429,7 @@ html[data-ov-motion="off"] .ovc-preview { animation: none; }
   .filters .ov-sel { position: relative; }
   .filters .ov-sel::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
   .filters .ov-sel { min-height: 44px !important; }
+  .filters { --filters-h: 44px; }
   /* UI notes #1625/#1833 (12-16/17): the General forum's RSS link (18 px), Follow (40 px) and New topic (43 px)
      were under 44 px on touch; an invisible ::after gives each at least 44 px (RSS -14px top/bottom = 45-46 px)
      without moving anything on the page. */
@@ -620,7 +648,7 @@ html[data-theme-mode="light"] .cm-kind[data-kind="gear"] { --cm-tint: #854d0e; }
 .lock-kind span { display: grid; gap: 2px; }
 .lock-kind strong { font-size: .9rem; }
 .lock-kind small { color: var(--text-secondary); font-size: .8rem; line-height: 1.4; }
-.card-locked { display: flex; align-items: center; gap: 8px; padding: 18px 14px; min-height: 118px; color: var(--text-secondary); font-size: .85rem; background: var(--bg-input); border-bottom: 1px solid var(--border); }
+.card-locked { display: flex; align-items: center; gap: 8px; padding: 18px 14px; box-sizing: border-box; height: 0; min-height: 118px; flex: 1 0 auto; color: var(--text-secondary); font-size: .85rem; background: var(--bg-input); border-bottom: 1px solid var(--border); }
 .card-locked i, .badge-lock { color: var(--accent-light); }
 .badge-lock { border-color: var(--accent); color: var(--accent-light); font-size: .75rem; vertical-align: middle; }
 .paste-locked { margin: 16px 0; }
