@@ -12,6 +12,8 @@ const { draftPrefill } = require('../server/forum/prefill');
 
 const ld = (html) => (html.match(/<script type="application\/ld\+json">(.*?)<\/script>/g) || []).map((s) => JSON.parse(s.replace(/<script[^>]*>|<\/script>/g, '')));
 const has = (html, s, msg) => assert.ok(html.includes(s), msg || `expected to find: ${s}`);
+// The first paint draws each icon on the server (Shared frame.inlineIcons): the markup around the drawing.
+const undrawn = (html) => html.replace(/<i\s+([^>]*?) data-ov-drawn="[^"]+"><svg\b[\s\S]*?<\/svg><\/i>/g, '<i $1></i>');
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
 
@@ -203,10 +205,11 @@ const form = (obj) => ({ method: 'POST', body: new URLSearchParams(obj).toString
         const r = await t.get(url, as(samJwt));
         has(r.text, 'This thread is locked.');
         assert.ok(!r.text.includes(`action="${url}/reply"`));
-        has(r.text, '<h1><i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> <i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ');
+        has(r.text, 'data-ov-drawn="icon:tack"><svg', 'the pin is drawn in the first paint');
+        has(undrawn(r.text), '<h1><i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> <i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ');
         assert.ok(!r.text.includes('aria-label="Pinned"'), 'the pin does not carry an aria-label on an icon');
         const list = await t.get('/forum/general');
-        has(list.text, '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span>');
+        has(undrawn(list.text), '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span>');
         assert.ok(!list.text.includes('aria-label="Pinned"'), 'the list pin does not carry an aria-label either');
         const admin = await t.get(url, as(adminJwt));
         has(admin.text, 'Unpin');
