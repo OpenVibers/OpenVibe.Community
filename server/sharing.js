@@ -151,6 +151,9 @@ function createSharing({ db, media = null, fetchImpl = globalThis.fetch, log = c
 
     async function onOwnerChange(ref, from, to, tx) {
         if (ref.service !== SERVICE || ref.kind !== KIND) return;
+        // A picture the unsafe-image review hid or has not finished is its owner's alone: it changes hands only once cleared.
+        const reviewed = await tx.maybe('SELECT review_status, review_category FROM pastes WHERE slug = $1 AND deleted_at IS NULL', [ref.id]);
+        if (reviewHidden(reviewed)) throw new ShareError(409, 'paste.review_hidden', 'This picture is kept private by the image check and cannot change owner now');
         const owner = to && to.type === 'user' ? to.id : null;
         await tx.exec('UPDATE pastes SET owner_subject = $1, updated_at = ov_now() WHERE slug = $2 AND deleted_at IS NULL', [owner, ref.id]);
         // The screenshot follows its paste: the Media object's owner is the new owner. A failure here

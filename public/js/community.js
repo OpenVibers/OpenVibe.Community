@@ -456,8 +456,37 @@
         location.href = (href || '/p/' + encodeURIComponent(slug)) + (sealed.linkKey ? '#k=' + sealed.linkKey : '');
       }
 
+      // The same text (or picture) sent again comes back as the paste already there, made with its own settings: say so
+      // and let the person open it or make another with this form's settings, never open it as if it were this one.
+      var keepBoth = false;
+      function sayDuplicate(out) {
+        var old = $('[data-dup-notice]', form); if (old) old.remove();
+        var box = document.createElement('div');
+        box.className = 'alert pf-dup'; box.setAttribute('role', 'status'); box.setAttribute('data-dup-notice', '');
+        var line = document.createElement('p');
+        line.textContent = mode === 'image' ? 'You already uploaded this image.' : 'You already pasted this.';
+        var open = document.createElement('a');
+        open.className = 'btn'; open.textContent = 'Open it';
+        open.href = (out && (out.url || (out.paste && out.paste.url))) || '/p/' + encodeURIComponent(out.slug || (out.paste && out.paste.slug) || '');
+        var again = document.createElement('button');
+        again.type = 'button'; again.className = 'btn btn-primary'; again.textContent = 'Create another';
+        again.addEventListener('click', function () {
+          box.remove();
+          if (mode === 'image') shotKeepBoth = true; else keepBoth = true;
+          if (form.requestSubmit) form.requestSubmit(); else form.dispatchEvent(new Event('submit', { cancelable: true }));
+        });
+        box.appendChild(line); box.appendChild(open); box.appendChild(again);
+        form.insertBefore(box, form.firstChild);
+        status.className = 'form-status'; status.textContent = line.textContent;
+        box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        open.focus({ preventScroll: true });
+      }
+
       form.addEventListener('submit', function (e) {
         e.preventDefault();
+        // The page's own notice (the form posted without a script) sends keep_both by its Create another button.
+        if (e.submitter && e.submitter.name === 'keep_both') { if (mode === 'image') shotKeepBoth = true; else keepBoth = true; }
+        var notice = $('[data-dup-notice]', form); if (notice) notice.remove();
         var btn = $('button[type="submit"]', form); btn.disabled = true; status.className = 'form-status';
         var el = form.elements; var p;
         if (lockOn() && mode === 'text') {
@@ -495,9 +524,18 @@
           p = uploadScreenshot(fd);
         } else {
           status.textContent = 'Creating…';
-          p = api('/api/pastes', { method: 'POST', json: Object.assign({ content: el.content.value, language: el.language.value }, common) });
+          var text = Object.assign({ content: el.content.value, language: el.language.value }, common);
+          if (keepBoth) text.keep_both = true;
+          keepBoth = false;
+          p = api('/api/pastes', { method: 'POST', json: text });
         }
         p.then(function (out) {
+          if (out && out.duplicate) {
+            btn.disabled = false;
+            if (mode === 'image') { if (shotProgress) shotProgress.hidden = true; sayShot(''); }
+            sayDuplicate(out);
+            return;
+          }
           var href = out && (out.url || (out.paste && out.paste.url));
           var slug = out && (out.slug || (out.paste && out.paste.slug));
           if (!href && !slug) throw new Error('No paste came back');

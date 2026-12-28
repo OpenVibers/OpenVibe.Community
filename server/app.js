@@ -1046,10 +1046,12 @@ async function createApp(opts = {}) {
         try {
             const out = await source.createPaste({
                 title: values.title, content: values.content, language: values.language, visibility: values.visibility,
-                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw,
+                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw, keep_both: !!b.keep_both,
             }, ctxOf(req));
             const slug = (out && (out.slug || (out.paste && out.paste.slug))) || null;
             if (!slug) throw new Error('Paste service returned no slug');
+            // The same text again opens nothing yet: the old paste keeps its own settings, so the form stays with this one's.
+            if (out.duplicate) return html(res, pages.newPage({ user: req.user, values, duplicate: { url: out.url || `/p/${encodeURIComponent(slug)}` } }));
             catalog.reset();
             return res.redirect(303, `/p/${encodeURIComponent(slug)}`);
         } catch (err) {
