@@ -1,8 +1,8 @@
 'use strict';
 /**
  * GET /api/v1/activity marks pastes that are alike (server/activity/service.js markAlike): each paste entry carries
- * `alike` ({ key, count } from server/pastes/alike.js groups, or null when it stands alone), worked out over the page
- * together with the newest window /pastes folds, so the feed (OpenVibe.Network collects this) can stand the thirteen
+ * `alike` ({ key, count } from server/pastes/alike.js groups, or null when it stands alone), worked out over the newest
+ * window /pastes folds (an entry older than it is null: its key would open nothing), so the feed (OpenVibe.Network collects this) can stand the thirteen
  * Muse invite codes of 12-28 as one card too. Private, unlisted and locked pastes never count toward a public mark.
  */
 const assert = require('assert');
@@ -99,6 +99,48 @@ const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOStrin
         assert.deepStrictEqual(page[0].alike, { key, count: 13 }, 'counted with the twelve before it, not the private or unlisted');
         const top = await activity('limit=1');
         assert.deepStrictEqual(top.map((i) => [i.id, i.alike]), [[fresh.slug, { key, count: 13 }]], 'a page of one still knows its group');
+    });
+
+    await check('activity-alike-older-group-link-resolves: a mark is only a group /pastes?open=<key> opens; three alike behind the 200-paste window are null', async () => {
+        const catalog = require('../server/pastes/catalog');
+        const ids = (html) => [...html.matchAll(/data-ov-view="community:paste:([\w-]+)"/g)].map((m) => m[1]);
+        // Two days old: inside the 7 days groups() folds, older than everything above.
+        const kappa = [];
+        for (const [i, title] of ['Kappa invite code KP12AB — 3 uses left', 'Kappa invite code KP34CD — free', 'Kappa invite code KP56EF — last one'].entries()) {
+            kappa.push((await add(2 * 1440 + i, title, { prefix: 'kp' })).slug);
+        }
+        const opens = async (items) => {
+            for (const i of items.filter((x) => x.alike)) {
+                catalog.reset();
+                const shown = ids((await t.get(`/pastes?open=${i.alike.key}`)).text);
+                const members = items.filter((x) => x.alike && x.alike.key === i.alike.key).map((x) => x.id);
+                assert.strictEqual(members.length, i.alike.count + 1, `${i.title}: the page holds the whole group`);
+                for (const id of members) assert.ok(shown.includes(id), `${i.title}: /pastes?open=${i.alike.key} shows ${id}`);
+            }
+        };
+
+        // Control: all three inside the window carry { key, count: 2 }, and the key opens all three.
+        let items = await activity('limit=1000');
+        const inside = items.filter((i) => kappa.includes(i.id));
+        assert.strictEqual(inside.length, 3);
+        const k = inside[0].alike && inside[0].alike.key;
+        assert.ok(k, 'inside the window they are a group');
+        assert.ok(inside.every((i) => i.alike && i.alike.key === k && i.alike.count === 2));
+        catalog.reset();
+        const shown = ids((await t.get(`/pastes?open=${k}`)).text);
+        assert.deepStrictEqual(shown.filter((s) => kappa.includes(s)), kappa, 'the key opens all three, newest first');
+        await opens(items);
+
+        // 200 newer unrelated pastes fill the window /pastes folds: the three are still listed, now with no mark.
+        for (let i = 0; i < 200; i++) await add(0, `Filler note ${i}`, { content: `note ${i}`, prefix: 'fl' });
+        items = await activity('limit=1000');
+        const behind = items.filter((i) => kappa.includes(i.id));
+        assert.strictEqual(behind.length, 3, 'every paste keeps its entry');
+        assert.deepStrictEqual(behind.map((i) => i.alike), [null, null, null], 'older than the window: no group /pastes could open');
+        catalog.reset();
+        const page = ids((await t.get(`/pastes?open=${k}`)).text);
+        assert.deepStrictEqual(page.filter((s) => kappa.includes(s)), [], '/pastes opens nothing for them now');
+        await opens(items);
     });
 
     await t.close();

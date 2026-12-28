@@ -12,11 +12,12 @@
  *   origin, at, kind, picture_url, media_ratio, counts }] }; a paste also carries `alike`
  *
  * `alike` ({ key, count } or null): the mark of pastes that are nearly the same or offer the same thing, as /pastes
- * folds them (server/pastes/alike.js groups). It is worked out over the entries of this answer together with the newest
- * window /pastes folds (catalog.WINDOW public text pastes by people), so `count` (how many more beside the newest) and
- * `key` are the ones Community's list shows, and a poll with `since` that returns one new invite code still says it is
- * the 13th. Only public rows are read for it: a private, unlisted or burn-after-read paste is never in the window, and
- * groups() leaves out locked, pinned and AI ones. Cached with the list (api.js).
+ * folds them (server/pastes/alike.js groups). It is worked out over the newest window /pastes folds (catalog.WINDOW
+ * public text pastes by people) and nothing else, so `count` (how many more beside the newest) and `key` are the ones
+ * Community's list shows, and a poll with `since` that returns one new invite code still says it is the 13th. An entry
+ * older than that window is null even when it has alike ones beside it: /pastes?open=<key> folds only the window, so a
+ * key worked out past it would open nothing. Only public rows are read for it: a private, unlisted or burn-after-read
+ * paste is never in the window, and groups() leaves out locked, pinned and AI ones. Cached with the list (api.js).
  *
  * `at` is ISO; `id` is the row's own stable id (a paste slug, a thread/post/submission id), so the
  * Network feed keys the same source item across restarts. No body is ever longer than the item shape:
@@ -97,7 +98,7 @@ function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) 
 
     async function pastes(since, limit) {
         const rows = await db.prepare(`SELECT p.id, p.slug, p.title, p.content, p.origin, p.type, p.screenshot_url, p.views, p.likes, p.created_at,
-                p.owner_subject, p.visibility, p.burn_after_read, p.locked, p.pinned, p.alike_key,
+                p.owner_subject,
                 ct.comment_count,
                 (SELECT s2.slug || '/' || t2.slug FROM post_pastes pp JOIN posts o ON o.id = pp.post_id
                     JOIN threads t2 ON t2.id = o.thread_id JOIN spaces s2 ON s2.id = t2.space_id
@@ -130,17 +131,16 @@ function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) 
         });
     }
 
-    /** Each paste entry of a page gets its alike mark: over the newest window (the rows /pastes folds, so the same key
-     *  and count) and then the page's own text pastes the window does not hold (older ones), in time order. */
+    /** Each paste entry of a page gets its alike mark, worked out over the newest window alone: the rows /pastes folds, so
+     *  the same key and count, and a key that /pastes?open=<key> opens. A paste the window does not hold (an older one)
+     *  is null: grouped beside other older ones it would name a group no list shows (review of #819). */
     async function markAlike(items) {
         const entries = items.filter((i) => i[ROW]);
         if (!entries.length) return;
         const { rows: window } = await store.listPastes(db, { limit: WINDOW, offset: 0, type: 'paste', origin: 'people' });
-        const seen = new Set(window.map((r) => r.id));
-        const rows = window.concat(entries.map((i) => i[ROW]).filter((r) => r.type === 'paste' && !seen.has(r.id)));
-        const groups = alike.groups(rows);
+        const groups = alike.groups(window);
         for (const i of entries) {
-            const g = i[ROW].type === 'paste' ? groups.get(i[ROW].id) : null;
+            const g = groups.get(i[ROW].id);
             i.alike = g ? { key: g.key, count: g.count } : null;
         }
     }
