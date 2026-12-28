@@ -87,6 +87,10 @@ const COMMON = new Set(`the a an and or of to for in on at by with from your you
  de del la el los las un una y o e en con para por que gratis gratuito gratuita grátis invito codice di il lo libre gratuit le les des du et ou
  pour avec und oder der die das mit für kostenlos miliardo regola 무료 코드 초대 링크 추천 원 드립니다 남음 받으세요 지금 免费 免費 还剩 剩余 无料`.split(/\s+/));
 const ADDRESS = /https?:\/\/(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?(\/[^\s/?#<>"')\]]*)?/iu;
+// A bare dotted name (Alpha.ai, app.beta.io) names one thing, its name before the last part: split into words, every
+// "Alpha.ai", "Beta.ai" and "Gamma.ai" code shared the word "ai" and the four products stood as one card.
+const DOTTED = /(?<![\p{L}\p{N}.-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:[a-z]{2,24}|[A-Z]{2,24})(?![\p{L}\p{N}.-])/gu;
+const nameOf = (dotted) => { const parts = dotted.split('.'); return parts[parts.length - 2]; };
 
 /** A paste's offer → { things: [word…], address } (address: host/first part of the path), or null when it is no offer. */
 function offerOf(p) {
@@ -96,7 +100,7 @@ function offerOf(p) {
     const said = OFFER.find((re) => re.test(head));
     if (!said) return null;
     const things = [];
-    for (const [w] of OFFER.reduce((t, re) => t.replace(re, ' '), head).replace(ADDRESS, ' ').matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+    for (const [w] of OFFER.reduce((t, re) => t.replace(re, ' '), head).replace(ADDRESS, ' ').replace(DOTTED, nameOf).matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
         const lower = w.toLowerCase();
         if (/^\p{N}/u.test(w) || w.length < 2 || COMMON.has(lower) || things.some((t) => t.word === lower)) continue;
         if (/^[A-Za-z0-9]{4,}$/.test(w) && /\d/.test(w) && /[A-Za-z]/.test(w)) continue;   // a code: 4VVY5O, Q0XT9O

@@ -139,11 +139,13 @@ async function browse(query = {}, ctx = {}, view = {}) {
     const offset = (page - 1) * PER_PAGE;
     let pastes, total, windowed = false, foldable = false, hidden = 0;
 
-    if (sort === 'new' && !lang && type === 'pastes' && !q && from !== 'streams' && view.fold) {
+    // The window never throws (an unavailable store yields the stale list or []): an empty one is asked of the store
+    // itself below, so a store that fails answers an error page, as it did before, never "0 pastes".
+    const head = sort === 'new' && !lang && type === 'pastes' && !q && from !== 'streams' && view.fold ? await windowOf({ type: 'paste', from }) : [];
+    if (head.length) {
         // The newest, folded (./alike.js), a page of cards at a time: a group is formed over the latest WINDOW (its newest
         // card stands where that paste is, the rest stay behind it on every page), and each page still holds PER_PAGE
         // cards. Past the window the store's own pages follow, never folded, so no paste shows twice or goes missing.
-        const head = await windowOf({ type: 'paste', from });
         const folded = alike.fold(head, view);
         const cards = folded.filter((p) => !p.alike_in).length;
         hidden = head.length - cards;

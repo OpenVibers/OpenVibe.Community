@@ -118,6 +118,18 @@ const pagesOf = (html) => Number((/Page \d+ of (\d+)/.exec(html) || [0, 1])[1]);
         assert.strictEqual(cards(r.text), 7);
     });
 
+    await check('dotted names: Alpha.ai, Beta.ai, Gamma.ai and Delta.ai codes are four things; Alpha.ai and Alpha are one', async () => {
+        await fresh();
+        for (const [i, name] of ['Alpha.ai', 'Beta.ai', 'Gamma.ai', 'Delta.ai'].entries()) await add(i, `${name} invite code X${i}Y${i}`);
+        let r = await t.get('/pastes');
+        assert.deepStrictEqual(mores(r.text), [], 'four products, four cards (the word "ai" names none of them)');
+        assert.strictEqual(cards(r.text), 4);
+        await fresh();
+        for (const [i, name] of ['Alpha.ai', 'Alpha', 'app.alpha.ai'].entries()) await add(i, `${name} invite code Z${i}W${i}`);
+        r = await t.get('/pastes');
+        assert.deepStrictEqual(mores(r.text), [2], 'one product, however its name is written');
+    });
+
     await check('the pages after the first: full pages of cards, no paste twice, none lost, past the window too', async () => {
         await fresh();
         // 230 newest first: a Muse code at every 4th of the latest 200 (50), two more past them, the rest notes.
@@ -146,6 +158,19 @@ const pagesOf = (html) => Number((/Page \d+ of (\d+)/.exec(html) || [0, 1])[1]);
         const every = await t.get('/pastes?every=1&page=2');
         assert.deepStrictEqual(ids(every.text), all.slice(24, 48), '"Show every paste" pages as before');
         await t.get('/pastes?every=0');
+    });
+
+    await check('a store that fails answers an error page, never "0 pastes"; an empty one answers 200', async () => {
+        await fresh();
+        let r = await t.get('/pastes');
+        assert.strictEqual(r.status, 200);
+        assert.ok(r.text.includes('0 pastes by people'));
+        catalog.reset();
+        // The last check: the store stays down for the rest of this file.
+        require('../server/pastes/source').use({ list: async () => { throw new Error('the store is down'); } });
+        r = await t.get('/pastes');
+        assert.ok(r.status >= 500, `answered ${r.status}`);
+        assert.ok(!r.text.includes('0 pastes'), 'a failed read is not an empty list');
     });
 
     await t.close();
