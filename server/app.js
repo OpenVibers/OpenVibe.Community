@@ -36,6 +36,7 @@ const { isInternalCaller } = require('./http/internal-caller');
 
 const config = require('./config');
 const catalog = require('./pastes/catalog');
+const alike = require('./pastes/alike');
 const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
@@ -357,6 +358,8 @@ async function createApp(opts = {}) {
         // What an owner deleted is cleared once its ten minutes of Undo pass (pastes/undo.js).
         if (opts.startPasteUndoSweep !== false) app.locals.pasteUndoTimer = require('./pastes/undo').start({ db, media: pasteMedia });
         if (opts.startPastePreviewBackfill !== false) app.locals.pastePreviewTimer = require('./pastes/preview').start(db);
+        // The near-identical key of pastes saved before it existed, newest first, a page at a time (pastes/alike.js).
+        if (opts.startPasteAlikeBackfill !== false) app.locals.pasteAlikeTimer = alike.start(db);
         // The same for a comment its author deleted: cleared once its two minutes of Undo pass (comments/undo.js).
         if (opts.startCommentUndoSweep !== false) app.locals.commentUndoTimer = require('./comments/undo').start({ db, media: mediaObjects });
         // The sweep on demand (tests and operators): what passed its undo window by `now` is cleared now.
@@ -638,14 +641,17 @@ async function createApp(opts = {}) {
     // server/agent-pages.js. A twin passes the anonymous viewer and noView: it must never carry a
     // signed-in person's view, count a page view or consume a burn-after-read paste.
     const ownCopies = (rows) => (Array.isArray(rows) ? rows.map((p) => (p && typeof p === 'object' ? { ...p } : p)) : rows);
-    async function homeView(user, extra = {}) {
+    async function homeView(user, extra = {}, { open = '', every = false } = {}) {
         // People's pastes lead; OpenVibe.AI's moment pastes from streams have their own rail. The most viewed are a quick
         // filter there (/pastes?sort=views), not a shelf of their own.
-        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(12, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(48, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        // Near-identical pastes stand as one card with "N more like this" (pastes/alike.js); an open group shows in place.
+        const folded = alike.fold(cachedLatest, { viewerSubject, open, every });
+        const shown = alike.firstCards(folded, 12);
         // The catalog's rows are shared by every request in its cache window: views (and an owner's real numbers) go
         // on this request's own copies, never on the rows another reader is given.
-        const latest = ownCopies(cachedLatest), fromStreams = ownCopies(cachedStreams);
-        const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        const latest = ownCopies(shown), fromStreams = ownCopies(cachedStreams);
         const [a, b] = await Promise.all([
             mediaViews.decorate(latest, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
             mediaViews.decorate(fromStreams, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
@@ -654,9 +660,15 @@ async function createApp(opts = {}) {
         return pages.homePage({ latest, fromStreams, languages, user, ...extras });
     }
 
-    async function browseView(query, user = null, extra = {}) {
+    async function browseView(query, user = null, extra = {}, { every = false } = {}) {
         const [result, languages] = await Promise.all([catalog.browse(query), catalog.languages()]);
         if (result && Array.isArray(result.pastes)) {
+            const viewerSubject = user && user.subject_id ? user.subject_id : null;
+            if (result.foldable) {
+                const before = result.pastes.length;
+                result.pastes = alike.fold(result.pastes, { viewerSubject, open: alike.openOf(query), every });
+                result.alike = { every, folded: before > result.pastes.length || result.pastes.some((p) => p.alike_more) };
+            }
             result.pastes = ownCopies(result.pastes);   // the catalog's cached rows are everyone's (homeView)
             const d = await mediaViews.decorate(result.pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
             if (d.hasReal) extra.hasReal = true;
@@ -705,7 +717,7 @@ async function createApp(opts = {}) {
     app.get('/', withUser, wrap(async (req, res) => {
         twinLink(res, '/');
         const homeExtra = {};
-        const homeBody = await homeView(req.user, homeExtra);
+        const homeBody = await homeView(req.user, homeExtra, { open: alike.openOf(req.query), every: alike.every(req, res, { secure: config.cookies.secure }) });
         if (homeExtra.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, homeBody);
     }));
@@ -737,7 +749,7 @@ async function createApp(opts = {}) {
     app.get('/pastes', withUser, wrap(async (req, res) => {
         twinLink(res, req.originalUrl);
         const browseExtra = {};
-        const browseBody = await browseView(req.query, req.user, browseExtra);
+        const browseBody = await browseView(req.query, req.user, browseExtra, { every: alike.every(req, res, { secure: config.cookies.secure }) });
         if (browseExtra.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, browseBody);
     }));

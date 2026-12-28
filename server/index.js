@@ -82,6 +82,7 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
             () => { if (searchDocs) searchDocs.stop(); },
             () => { if (reviewRetry) reviewRetry.stop(); },
             () => { if (app.locals.pastePreviewTimer) clearInterval(app.locals.pastePreviewTimer); },
+            () => { if (app.locals.pasteAlikeTimer) clearInterval(app.locals.pasteAlikeTimer); },
         ],
         close: [
             () => within(1000, profilesDone),

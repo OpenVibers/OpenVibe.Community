@@ -136,12 +136,15 @@ async function browse(query = {}, ctx = {}) {
     const { q, sort, lang, page, type, from } = normalizeBrowseQuery(query);
     const origin = FROM[from] ? { origin: FROM[from] } : {};
     const offset = (page - 1) * PER_PAGE;
-    let pastes, total, windowed = false;
+    let pastes, total, windowed = false, foldable = false;
 
     if (sort === 'new' && !lang && type === 'pastes') {
         const out = await source.listPastes({ limit: PER_PAGE, offset, search: q || undefined, type: 'paste', ...origin }, ctx);
         pastes = _textOnlyPublic(out && out.pastes);
         total = Number(out && out.total) || pastes.length;
+        // The newest, page by page: near-identical pastes of a page stand as one card (./alike.js). Never on a search,
+        // and never in the streams lens: each moment paste from a stream stands as its own card.
+        foldable = !q && from !== 'streams';
     } else {
         let rows;
         if (q) {
@@ -161,7 +164,7 @@ async function browse(query = {}, ctx = {}) {
         windowed = true;
     }
     const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW };
+    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW, foldable };
 }
 
 /** For tests and a hot reload after a write. */
