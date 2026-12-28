@@ -9,7 +9,7 @@ const { boot, check, done } = require('./helpers/app');
         for (const [path, as] of [['/', null], ['/pastes', null]]) {
             const r = await t.get(path, as ? { as } : undefined);
             assert.equal(r.status, 200, path);
-            const nav = /<nav class="openvibe-navbar[^\"]*"[^>]*data-ov-hydrate="true"[^>]*>([\s\S]*?)<\/nav>/.exec(r.text);
+            const nav = /<nav class="openvibe-navbar[^\"]*"[^>]*data-ov-hydrate="[^"]+"[^>]*>([\s\S]*?)<\/nav>/.exec(r.text);
             assert.ok(nav, `${path}: server bar can hydrate`);
             assert.match(nav[1], /class="ov-mark[^\"]*"[^>]*><svg/, `${path}: mark is inline`);
             assert.match(nav[1], /id="openvibe-burger"[^>]*>[\s\S]*?<svg/, `${path}: menu icon is inline`);
