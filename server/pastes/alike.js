@@ -12,7 +12,8 @@
  *
  * groups: in one page of a list, public pastes of the last 7 days by signed-out people (one pool) or by one person
  * whose keys are within MAX_DISTANCE bits; a group counts from MIN_GROUP alike on, so two people posting the same short
- * line are never folded (and MIN_WORDS keeps short lines out entirely).
+ * line are never folded (and MIN_WORDS keeps short lines out entirely). OpenVibe.AI's moment pastes from streams
+ * (origin 'ai', no owner) are never grouped: each stands as its own card.
  * fold: a list with each group as its newest card, never the viewer's own pastes, unless `open` names it or `every`.
  */
 const crypto = require('crypto');
@@ -79,7 +80,7 @@ function groups(rows, { now = Date.now() } = {}) {
     const open = [];
     for (const r of rows || []) {
         const k = r && r.alike_key;
-        if (!k || !/^[0-9a-f]{16}$/.test(k) || r.visibility !== 'public' || Number(r.burn_after_read) || r.locked || Number(r.pinned)) continue;
+        if (!k || !/^[0-9a-f]{16}$/.test(k) || r.origin === 'ai' || r.visibility !== 'public' || Number(r.burn_after_read) || r.locked || Number(r.pinned)) continue;
         if (now - timeOf(r.created_at) > WINDOW_MS) continue;
         const who = isAnonymous(r.owner_subject) ? 'anon' : String(r.owner_subject);
         let g = open.find((x) => x.who === who && distance(x.first, k) <= MAX_DISTANCE);
@@ -97,13 +98,13 @@ function groups(rows, { now = Date.now() } = {}) {
 
 /**
  * Shaped pastes (with `alike`) in time order → the list to show. The newest of a group carries alike_more (how many more)
- * and alike_open; the rest leave the list unless their group is open. The viewer's own pastes always stand alone.
+ * and alike_open; the rest leave the list unless their group is open (then alike_in). The viewer's own pastes always stand alone.
  */
 function fold(rows, { viewerSubject = null, open = '', every = false } = {}) {
     if (every) return rows;
     const members = new Map();
     for (const p of rows) {
-        if (!p.alike || !p.alike.key || (viewerSubject && p.owner_subject === viewerSubject)) continue;
+        if (!p.alike || !p.alike.key || p.origin === 'ai' || (viewerSubject && p.owner_subject === viewerSubject)) continue;
         if (!members.has(p.alike.key)) members.set(p.alike.key, []);
         members.get(p.alike.key).push(p);
     }
@@ -112,9 +113,22 @@ function fold(rows, { viewerSubject = null, open = '', every = false } = {}) {
         const m = p.alike && members.get(p.alike.key);
         if (!m || m.length < MIN_GROUP || !m.includes(p)) out.push(p);
         else if (m[0] === p) out.push({ ...p, alike_more: m.length - 1, alike_open: open === p.alike.key });
-        else if (open === p.alike.key) out.push(p);
+        else if (open === p.alike.key) out.push({ ...p, alike_in: true });   // shown only because its group is open
     }
     return out;
+}
+
+/**
+ * A folded list → its first `n` cards, the open group's members (all of them, from the whole list) in their places.
+ * The rail's cap counts the cards it would show closed; opening a group adds its members, wherever they sit in the
+ * window (one advert at the 1st, 31st and 41st place opens all three, in time order), and never pushes another card out.
+ */
+function firstCards(folded, n) {
+    const opened = (p) => !!p.alike_in;
+    const head = folded.filter((p) => !opened(p)).slice(0, n);
+    const showGroup = head.some((p) => p.alike_open);
+    const keep = new Set(head);
+    return folded.filter((p) => keep.has(p) || (showGroup && opened(p)));
 }
 
 /** The "show every paste" switch: ?every=1|0 sets it (remembered a year), else the cookie. */
@@ -147,4 +161,4 @@ function start(db, { intervalMs = 20_000, log = console } = {}) {
     return timer;
 }
 
-module.exports = { keyOf, words, distance, groups, fold, every, openOf, backfillBatch, start, MIN_WORDS, MIN_GROUP, EVERY_COOKIE };
+module.exports = { keyOf, words, distance, groups, fold, firstCards, every, openOf, backfillBatch, start, MIN_WORDS, MIN_GROUP, EVERY_COOKIE };

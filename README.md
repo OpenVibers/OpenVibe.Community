@@ -90,7 +90,7 @@ redirects its old paste URLs here after cutover). The list (`GET /api/pastes`) a
 worth five), `since=` (created at or after; ISO 8601 or `YYYY-MM-DD HH:MM:SS` UTC) and
 `pinned_first=0` (pinned pastes stay in sort order), which is how OpenVibe.Live's Content and
 Moments feeds read it. Public pastes of the last 7 days that are nearly the same (by signed-out
-people, or by one person; three or more in the page) carry `alike: { count, key }`: `count` is how
+people, or by one person, never `origin=ai`; three or more in the page) carry `alike: { count, key }`: `count` is how
 many more are alike beside the newest, `key` names the group. A list may stand them as one card
 with "N more like this"; nothing is left out of the response, its total or its order
 (`server/pastes/alike.js`).

@@ -142,7 +142,9 @@ async function browse(query = {}, ctx = {}) {
         const out = await source.listPastes({ limit: PER_PAGE, offset, search: q || undefined, type: 'paste', ...origin }, ctx);
         pastes = _textOnlyPublic(out && out.pastes);
         total = Number(out && out.total) || pastes.length;
-        foldable = !q;   // the newest, page by page: near-identical pastes of a page stand as one card (./alike.js)
+        // The newest, page by page: near-identical pastes of a page stand as one card (./alike.js). Never on a search,
+        // and never in the streams lens: each moment paste from a stream stands as its own card.
+        foldable = !q && from !== 'streams';
     } else {
         let rows;
         if (q) {

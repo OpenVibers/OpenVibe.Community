@@ -648,7 +648,7 @@ async function createApp(opts = {}) {
         const viewerSubject = user && user.subject_id ? user.subject_id : null;
         // Near-identical pastes stand as one card with "N more like this" (pastes/alike.js); an open group shows in place.
         const folded = alike.fold(cachedLatest, { viewerSubject, open, every });
-        const shown = folded.slice(0, 12 + (open ? folded.filter((p) => p.alike && p.alike.key === open).length : 0));
+        const shown = alike.firstCards(folded, 12);
         // The catalog's rows are shared by every request in its cache window: views (and an owner's real numbers) go
         // on this request's own copies, never on the rows another reader is given.
         const latest = ownCopies(shown), fromStreams = ownCopies(cachedStreams);

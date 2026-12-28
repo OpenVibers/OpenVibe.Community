@@ -161,6 +161,59 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
         assert.strictEqual(alike.keyOf({ type: 'paste', content: ad('A1', 'see (https://x.io/a) or write to me.name+tag@mail.example.com') }), alike.keyOf({ type: 'paste', content: ad('B2', 'see (https://q.example/z) or write to other_person@x.co') }), 'links and addresses are still left out');
     });
 
+    // From here on only these rows are public (the earlier ones go private), so each list below holds exactly them.
+    const catalog = require('../server/pastes/catalog');
+    const slugOf = (row) => row.slug;
+    const ids = (html) => [...html.matchAll(/data-ov-view="community:paste:([\w-]+)"/g)].map((m) => m[1]);
+    const railOf = (html) => html.slice(html.indexOf('id="latest"'), html.indexOf('id="from-streams"') > 0 ? html.indexOf('id="from-streams"') : undefined);
+
+    await check('home-interleaved-group: a group at the 1st, 31st and 41st of the latest 48 opens all three, in time order, beside the same cards', async () => {
+        await t.db.prepare("UPDATE pastes SET visibility = 'private'").run();
+        const rows = [];
+        for (let i = 0; i < 48; i++) {
+            rows.push([0, 30, 40].includes(i)
+                ? await add(i, ad(`Hm${i}X${i * 3}`, `https://home${i}.example/r/${i}`))
+                : await add(i, `Other note ${i}`));
+        }
+        catalog.reset();
+        const closed = await t.get('/');
+        const rail = railOf(closed.text);
+        assert.deepStrictEqual(mores(rail), [2], 'the three stand as one card with "2 more like this"');
+        const groupKey = /href="\/\?open=([0-9a-f]{16})#alike-\1">2 more like this/.exec(rail)[1];
+        const closedIds = ids(rail);
+        assert.deepStrictEqual(closedIds, rows.slice(0, 12).map(slugOf), 'twelve cards: the newest advert and the next eleven');
+        const open = railOf((await t.get(`/?open=${groupKey}`)).text);
+        assert.strictEqual((open.match(/invite code/g) || []).length, 3, 'all three members, wherever they sit in the window');
+        assert.ok(open.includes(`href="/#alike-${groupKey}" aria-expanded="true">Show less`));
+        assert.deepStrictEqual(ids(open), [...closedIds, slugOf(rows[30]), slugOf(rows[40])], 'in time order, and no other card pushed out or added');
+    });
+
+    await check('streams-text-never-folds: OpenVibe.AI\'s text pastes from streams stand as their own cards; people\'s still fold', async () => {
+        const moment = (i) => `Moment from the stream ${i}: the host walked through the new release, answered questions from chat and showed the deploy pipeline step by step`;
+        for (let i = 0; i < 3; i++) {
+            const row = await store.insertPaste(t.db, { slug: `alike-ai-${i}`, owner_subject: null, origin: 'ai', type: 'paste', title: '', content: moment(i), language: 'text', visibility: 'public' });
+            await t.db.prepare('UPDATE pastes SET created_at = ? WHERE id = ?').run(at(0), row.id);
+        }
+        for (let i = 0; i < 3; i++) await add(0, moment(10 + i));   // the same text by signed-out people: these do fold
+        catalog.reset();
+        const count = (html) => (html.match(/Moment from the stream/g) || []).length;
+        const streams = await t.get('/pastes?from=streams&type=pastes');
+        assert.strictEqual(streams.status, 200);
+        assert.strictEqual(count(streams.text), 3, 'three stream pastes, three cards');
+        assert.deepStrictEqual(mores(streams.text), []);
+        const all = await t.get('/pastes?from=all&type=pastes');
+        assert.strictEqual(count(all.text), 3 + 1, 'in all: the three from streams apart, the people\'s three as one card');
+        assert.deepStrictEqual(mores(all.text), [2]);
+        const people = await t.get('/pastes');
+        assert.strictEqual(count(people.text), 1, 'people\'s lens: still one card');
+        assert.deepStrictEqual(mores(people.text), [2]);
+        const search = await t.get(`/pastes?from=streams&q=${encodeURIComponent('Moment from the stream')}`);
+        assert.deepStrictEqual(ids(search.text).filter((id) => id.startsWith('alike-ai-')).sort(), ['alike-ai-0', 'alike-ai-1', 'alike-ai-2'], 'a search never folds');
+        const api = (await t.get('/api/pastes?origin=ai&type=paste')).json();
+        assert.strictEqual(api.pastes.length, 3);
+        assert.ok(api.pastes.every((p) => !p.alike), 'the list JSON does not group them either');
+    });
+
     await t.close();
     done();
 })().catch((err) => { console.error(err); process.exit(1); });
