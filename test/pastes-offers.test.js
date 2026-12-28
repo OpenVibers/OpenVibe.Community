@@ -130,6 +130,47 @@ const pagesOf = (html) => Number((/Page \d+ of (\d+)/.exec(html) || [0, 1])[1]);
         assert.deepStrictEqual(mores(r.text), [2], 'one product, however its name is written');
     });
 
+    await check('dotted names in any form: "Invite code for Alpha.ai.", Alpha.Ai, Alpha.co.uk name each their own product, never the shared "ai" or "co"', async () => {
+        const shapes = [(n) => `Invite code for ${n}.ai.`, (n) => `${n}.Ai invite code`, (n) => `${n}.co.uk invite code`, (n) => `Invite code for ${n}.com.au!`];
+        for (const [s, shape] of shapes.entries()) {
+            await fresh();
+            for (const [i, name] of ['Alpha', 'Beta', 'Gamma'].entries()) await add(i, `${shape(name)} Q${s}${i}R${i}`);
+            const r = await t.get('/pastes');
+            assert.deepStrictEqual(mores(r.text), [], `shape ${s}: three products, three cards`);
+            assert.strictEqual(cards(r.text), 3);
+        }
+        await fresh();
+        for (const [i, title] of ['Invite code for Alpha.ai.', 'Alpha.Ai invite code', 'Alpha.co.uk invite code'].entries()) await add(i, `${title} Z${i}W${i}`);
+        assert.deepStrictEqual(mores((await t.get('/pastes')).text), [2], 'one product, however its name is written');
+    });
+
+    await check('window-tail-after-insert: a paste saved while the window is cached never shows another twice or drops it, on any page', async () => {
+        await fresh();
+        const all = [];
+        for (let i = 0; i < 230; i++) all.push((await add(i + 1, `Night notes ${i}`, `words ${i}`, null, 'wt')).slug);
+        // The clock stands still: the cached window cannot lapse in the middle of the check, however slow this machine is.
+        const real = Date.now, frozen = real();
+        Date.now = () => frozen;
+        try {
+            catalog.reset();
+            const first = await t.get('/pastes');
+            assert.ok(first.text.includes('230 pastes by people'));
+            await add(0, 'A newer paste saved through the API after the window was read', 'newest words', null, 'wt');   // no catalog.reset(): as the API create
+            const pages = pagesOf(first.text);
+            assert.strictEqual(pages, Math.ceil(230 / 24));
+            const seen = [];
+            for (let page = 1; page <= pages; page++) {
+                const got = ids(page === 1 ? first.text : (await t.get(`/pastes?page=${page}`)).text);
+                assert.strictEqual(got.length, page < pages ? 24 : 230 - 24 * (pages - 1), `page ${page} is a full page`);
+                seen.push(...got);
+            }
+            assert.strictEqual(new Set(seen).size, seen.length, 'no paste on two pages');
+            assert.deepStrictEqual(seen.slice().sort(), all.slice().sort(), 'none lost');
+            const api = await t.get('/api/pastes?limit=5&type=paste&before=junk');
+            assert.strictEqual(api.status, 400, 'a cursor that is not one is refused, not read as none');
+        } finally { Date.now = real; }
+    });
+
     await check('the pages after the first: full pages of cards, no paste twice, none lost, past the window too', async () => {
         await fresh();
         // 230 newest first: a Muse code at every 4th of the latest 200 (50), two more past them, the rest notes.

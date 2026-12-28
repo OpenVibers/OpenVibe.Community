@@ -87,10 +87,18 @@ const COMMON = new Set(`the a an and or of to for in on at by with from your you
  de del la el los las un una y o e en con para por que gratis gratuito gratuita grátis invito codice di il lo libre gratuit le les des du et ou
  pour avec und oder der die das mit für kostenlos miliardo regola 무료 코드 초대 링크 추천 원 드립니다 남음 받으세요 지금 免费 免費 还剩 剩余 无料`.split(/\s+/));
 const ADDRESS = /https?:\/\/(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?(\/[^\s/?#<>"')\]]*)?/iu;
-// A bare dotted name (Alpha.ai, app.beta.io) names one thing, its name before the last part: split into words, every
-// "Alpha.ai", "Beta.ai" and "Gamma.ai" code shared the word "ai" and the four products stood as one card.
-const DOTTED = /(?<![\p{L}\p{N}.-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:[a-z]{2,24}|[A-Z]{2,24})(?![\p{L}\p{N}.-])/gu;
-const nameOf = (dotted) => { const parts = dotted.split('.'); return parts[parts.length - 2]; };
+// A bare dotted name (Alpha.ai, Alpha.Ai, app.beta.io, Alpha.co.uk, "…for Alpha.ai.") names one thing, its name before the
+// public suffix: split into words, every "Alpha.ai", "Beta.ai" and "Gamma.ai" code shared the word "ai" (and every
+// ".co.uk" one the word "co"), and the products stood as one card. Any case; the last part is letters only (a version,
+// 1.2.3, is no name); a sentence's full stop after it does not matter, a letter or digit after a dot does.
+const DOTTED = /(?<![\p{L}\p{N}.-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,24}(?![\p{L}\p{N}-]|\.[\p{L}\p{N}-])/gu;
+const SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gob', 'nom', 'mil']);
+const nameOf = (dotted) => {
+    const parts = dotted.split('.');
+    parts.pop();                                                                         // the last part (ai, io, uk)
+    if (parts.length > 1 && SECOND_LEVEL.has(parts[parts.length - 1].toLowerCase())) parts.pop();   // co.uk, com.au
+    return parts[parts.length - 1];
+};
 
 /** A paste's offer → { things: [word…], address } (address: host/first part of the path), or null when it is no offer. */
 function offerOf(p) {

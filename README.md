@@ -88,7 +88,7 @@ response shapes the browser clients already use, and every page, `/p/:slug/raw`,
 redirects its old paste URLs here after cutover). The list (`GET /api/pastes`) also takes
 `origin=user|ai` (people's pastes or AI output), `sort=newest|oldest|top` (`top`: views, a like
 worth five), `since=` (created at or after; ISO 8601 or `YYYY-MM-DD HH:MM:SS` UTC) and
-`pinned_first=0` (pinned pastes stay in sort order), which is how OpenVibe.Live's Content and
+`pinned_first=0` (pinned pastes stay in sort order), `before=<pinned 0|1>:<id>:<created_at>` (the last paste of the page before: only what follows it in the newest-first list, however many were added since), which is how OpenVibe.Live's Content and
 Moments feeds read it. Public pastes of the last 7 days that are nearly the same (by signed-out
 people, or by one person, never `origin=ai`; three or more in the page) carry `alike: { count, key }`. Offers (a title,
 or an untitled first line, that says invite, referral or promo code or link) are alike when they name the same thing

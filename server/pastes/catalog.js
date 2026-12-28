@@ -153,8 +153,15 @@ async function browse(query = {}, ctx = {}, view = {}) {
         total = head.length;
         const shown = pastes.filter((p) => !p.alike_in).length;
         if (head.length >= WINDOW) {
-            const out = await source.listPastes({ limit: Math.max(1, PER_PAGE - shown), offset: WINDOW + Math.max(0, offset - cards), type: 'paste', ...origin }, ctx);
-            total = Number(out && out.total) || head.length;
+            // The store's pages after the window are read FROM THE WINDOW'S LAST PASTE ON (list order, `before`), never by
+            // a place counted from the top: the window is up to LOCAL_TTL_MS old, and a paste saved since (the API create
+            // does not reset it) would push the live place by one and show the window's last paste again on page 9.
+            const last = head[head.length - 1];
+            const out = await source.listPastes({
+                limit: Math.max(1, PER_PAGE - shown), offset: Math.max(0, offset - cards), type: 'paste', ...origin,
+                before: `${last.pinned ? 1 : 0}:${last.id}:${last.created_at}`,
+            }, ctx);
+            total = head.length + (Number(out && out.total) || 0);
             if (shown < PER_PAGE) pastes = pastes.concat(_textOnlyPublic(out && out.pastes).map(({ alike: _, ...p }) => p));
         }
         foldable = true;
