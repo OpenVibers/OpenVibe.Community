@@ -198,9 +198,13 @@
     var browseForm = $('form[data-browse]');
     if (browseForm && window.fetch && history.pushState) {
       var results = $('[data-results]');
+      // Only the last list asked for is shown: a slower answer to an earlier change neither replaces it nor moves the address.
+      var asked = 0;
       function load(url, push) {
+        var turn = ++asked;
         results.classList.add('loading');
         fetch(url, { headers: { Accept: 'text/html' }, credentials: 'same-origin' }).then(function (r) { return r.text(); }).then(function (html) {
+          if (turn !== asked) return;
           var doc = new DOMParser().parseFromString(html, 'text/html');
           var next = doc.querySelector('[data-results]');
           if (next) results.innerHTML = next.innerHTML;
@@ -208,12 +212,62 @@
           document.title = doc.title;
           if (push) history.pushState({ browse: url }, '', url);
           results.classList.remove('loading');
-        }).catch(function () { location.href = url; });
+        }).catch(function () { if (turn === asked) location.href = url; });
       }
-      browseForm.addEventListener('submit', function (e) { e.preventDefault(); var qs = new URLSearchParams(new FormData(browseForm)); ['sort', 'lang', 'q', 'from'].forEach(function (k) { if (!qs.get(k) || (k === 'sort' && qs.get(k) === 'new') || (k === 'from' && qs.get(k) === 'people')) qs.delete(k); }); var s = qs.toString(); load('/pastes' + (s ? '?' + s : ''), true); }, { signal });
-      $$('select', browseForm).forEach(function (sel) { sel.addEventListener('change', function () { browseForm.requestSubmit ? browseForm.requestSubmit() : browseForm.dispatchEvent(new Event('submit', { cancelable: true })); }, { signal }); });
+      // The filters apply as they change (no Apply), the sheet stays open until it is closed, and the address is the
+      // state: the Filters button's count, Clear and the controls follow it, on Back too.
+      var DEFAULTS = { q: '', from: 'people', type: 'pastes', sort: 'new', lang: '' };
+      var sheet = $('#pastes-filters'), openBtn = $('.filters-open', browseForm), clear = $('.filters-clear', browseForm);
+      browseForm.setAttribute('data-live', '');
+      var field = function (k) { return browseForm.elements[k]; };
+      var said = function () {
+        var set = ['from', 'type', 'sort', 'lang'].filter(function (k) { return field(k) && field(k).value !== DEFAULTS[k]; }).length;
+        if (openBtn) { openBtn.setAttribute('data-badge', set ? String(set) : ''); openBtn.setAttribute('aria-label', set ? 'Filters, ' + set + ' set' : 'Filters'); }
+        if (clear) clear.hidden = !set && !(field('q') && field('q').value);
+      };
+      // An address is read as the server reads it (server/pastes/catalog.js normalizeBrowseQuery): no type is Pastes, but
+      // All from streams and Images with the language "image" (which then lists every language).
+      var defaultType = function (from, lang) { return lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes'; };
+      var resolve = function (qs) {
+        var from = ['people', 'streams', 'all'].indexOf(qs.get('from')) >= 0 ? qs.get('from') : 'people';
+        var lang = String(qs.get('lang') || '').trim().toLowerCase().replace(/[^a-z0-9+#.-]/g, '').slice(0, 32);
+        var type = ['all', 'pastes', 'images'].indexOf(qs.get('type')) >= 0 ? qs.get('type') : defaultType(from, lang);
+        return { q: String(qs.get('q') || '').trim(), from: from, type: type, sort: qs.get('sort') === 'views' ? 'views' : 'new', lang: type === 'images' && lang === 'image' ? '' : lang };
+      };
+      var last;
+      var show = function (state, keys) {
+        last = state;
+        keys.forEach(function (k) { var el = field(k); if (!el) return; el.value = state[k]; if (el.value !== state[k]) el.value = DEFAULTS[k]; });
+        said();
+      };
+      var fromAddress = function (search) { show(resolve(new URLSearchParams(search)), Object.keys(DEFAULTS)); };
+      var apply = function () { if (browseForm.requestSubmit) browseForm.requestSubmit(); else browseForm.dispatchEvent(new Event('submit', { cancelable: true })); };
+      // The address keeps a type unless it is the one the server would take without it (catalog.js defaultType).
+      browseForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var qs = new URLSearchParams(new FormData(browseForm)), state = resolve(qs);
+        Object.keys(DEFAULTS).forEach(function (k) { if (qs.has(k)) qs.set(k, state[k]); });
+        Object.keys(DEFAULTS).forEach(function (k) { if (k === 'type' ? state.type === defaultType(state.from, state.lang) : !qs.get(k) || qs.get(k) === DEFAULTS[k]) qs.delete(k); });
+        show(state, ['from', 'type', 'sort', 'lang']);
+        var s = qs.toString(); load('/pastes' + (s ? '?' + s : ''), true);
+      }, { signal });
+      // Show at its default follows From and Language to theirs (People: Pastes, Streams: All, Image: Images), as the
+      // server's own default does; a Show someone chose stays.
+      $$('select', browseForm).forEach(function (sel) {
+        sel.addEventListener('change', function () {
+          var type = field('type');
+          if ((sel.name === 'from' || sel.name === 'lang') && type && field('from') && field('lang') && type.value === defaultType(last.from, last.lang)) type.value = defaultType(field('from').value, field('lang').value);
+          apply();
+        }, { signal });
+      });
+      if (clear) clear.addEventListener('click', function (e) { e.preventDefault(); fromAddress(''); apply(); }, { signal });
+      // A tap on a filter's name opens its list, as a tap on its value does.
+      $$('.pick', browseForm).forEach(function (p) { p.addEventListener('click', function (e) { var b = p.querySelector('.ov-sel'); if (b && !(e.target.closest && e.target.closest('.ov-sel'))) { e.preventDefault(); b.click(); } }, { signal }); });
+      // Grown past a phone, the filters stand in the row again: an open sheet closes.
+      if (sheet && window.matchMedia) { var wide = window.matchMedia('(min-width: 641px)'); if (wide.addEventListener) wide.addEventListener('change', function () { if (wide.matches && sheet.open) sheet.close(); }, { signal }); }
+      show(resolve(new URLSearchParams(new FormData(browseForm))), []);
       results.addEventListener('click', function (e) { var a = e.target.closest ? e.target.closest('.pager a') : null; if (!a) return; e.preventDefault(); load(a.getAttribute('href'), true); window.scrollTo({ top: results.offsetTop - 80, behavior: 'smooth' }); }, { signal });
-      window.addEventListener('popstate', function (e) { if (e.state && e.state.browse) load(e.state.browse, false); else if (location.pathname === '/pastes') load(location.pathname + location.search, false); }, { signal });
+      window.addEventListener('popstate', function (e) { if (location.pathname !== '/pastes') return; fromAddress(location.search); load(e.state && e.state.browse ? e.state.browse : location.pathname + location.search, false); }, { signal });
     }
 
     // ── New paste: tabs + API submit (text → JSON, screenshot → multipart) ──
@@ -613,7 +667,7 @@
   function kitWeb() {
     var meta = document.querySelector('meta[name="ov-kit"]');
     if (!meta || window.OpenVibeKitWeb || document.getElementById('ov-kit-js')) return;
-    if (!document.querySelector('.ovk-rail, .ovk-more, [data-ovk-copy]')) return;
+    if (!document.querySelector('.ovk-rail, .ovk-more, [data-ovk-copy], [data-ovk-sheet]')) return;
     var s = document.createElement('script');
     s.id = 'ov-kit-js';
     s.src = meta.getAttribute('content');

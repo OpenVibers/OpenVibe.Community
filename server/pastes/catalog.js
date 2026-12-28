@@ -114,6 +114,12 @@ async function languages() {
     return [...counts.entries()].map(([language, count]) => ({ language, count })).sort((a, b) => b.count - a.count || a.language.localeCompare(b.language));
 }
 
+// What to list when the address names no type: text pastes (people's default), images for the language "image", and all
+// of them from streams (the moment pastes from streams are screenshots with a caption). A link drops `type` only where it
+// is this default (render/pages.js pagerHref; community.js mirrors it), so an explicit "Pastes" from streams stays one.
+function defaultType(from, lang) {
+    return lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes';
+}
 function normalizeBrowseQuery(query = {}) {
     const q = String(query.q || '').trim().slice(0, 120);
     const sort = query.sort === 'views' ? 'views' : 'new';
@@ -121,9 +127,7 @@ function normalizeBrowseQuery(query = {}) {
     const page = Math.max(1, Math.min(parseInt(query.page, 10) || 1, 500));
     // Whose: people's pastes (the default), the moment pastes from streams, or both.
     const from = ['people', 'streams', 'all'].includes(query.from) ? query.from : 'people';
-    // What to list: text pastes (people's default), images (screenshots) or all of them. The moment pastes from streams
-    // are screenshots with a caption, so their default is all.
-    const type = ['all', 'pastes', 'images'].includes(query.type) ? query.type : (lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes');
+    const type = ['all', 'pastes', 'images'].includes(query.type) ? query.type : defaultType(from, lang);
     return { q, sort, lang: type === 'images' && lang === 'image' ? '' : lang, page, type, from };
 }
 const _ofType = (type) => (p) => (type === 'all' ? true : type === 'images' ? p.type === 'screenshot' : p.type !== 'screenshot');
@@ -197,4 +201,4 @@ async function browse(query = {}, ctx = {}, view = {}) {
 /** For tests and a hot reload after a write. */
 function reset() { _windows.clear(); }
 
-module.exports = { recent, recentOf, latest, trending, related, languages, browse, normalizeBrowseQuery, reset, PER_PAGE, WINDOW };
+module.exports = { recent, recentOf, latest, trending, related, languages, browse, normalizeBrowseQuery, defaultType, reset, PER_PAGE, WINDOW };
