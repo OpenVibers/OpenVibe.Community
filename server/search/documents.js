@@ -7,9 +7,15 @@
  * members-only, or burns after reading (an Around OpenVibe thread also once its feed item stops being
  * public). Search takes them through its '*.index_document.*' subscription.
  *
- *   scan()     every minute: every thread (a space's visibility has no timestamp, and there are few),
- *              and the pastes changed or deleted since the previous scan
- *   refresh()  hourly: every paste, and a tombstone for any sent paste that no longer exists
+ *   scan()     every minute: the threads changed since the previous scan (threads.changed_at, stamped by the
+ *              database when a thread, its posts, its space or its category change: migrations/0053), the
+ *              Around OpenVibe threads Search holds (their item's audience lives in Network), and the
+ *              pastes changed or deleted since the previous scan
+ *   refresh()  hourly: every thread and every paste, read in id-ordered pages, and a tombstone for any sent
+ *              thread or paste that no longer exists
+ *
+ * One pass runs at a time: a scan or refresh that finds one still running returns at once, and the next
+ * scan's window starts where the last finished one ended, so nothing is skipped.
  *
  * A document is sent only when what Search should hold changed (search_doc_pushes keeps a hash and the
  * revision, which grows by one with every document or tombstone). NSFW pastes and crossposts are
@@ -22,6 +28,13 @@ const { aroundThreadPublic } = require('../comments/forum-links');
 
 const SCAN_MS = 60 * 1000;
 const REFRESH_MS = 60 * 60 * 1000;
+// A scan's window reaches back this far before the previous one ended, for a write whose statement time is earlier
+// than its commit (or a database clock a little behind this one); re-reading it costs a hash compare.
+const OVERLAP_MS = 2 * 60 * 1000;
+const PAGE = 500;
+// What pasteDocument, pasteDocId and canonicalSlug read, and no more: a locked paste's text is never loaded.
+const PASTE_COLUMNS = `id, slug, public_id, type, title, CASE WHEN locked THEN NULL ELSE content END AS content, language, visibility,
+    burn_after_read, deleted_at, locked, is_nsfw, ai_summary, ai_tags, views, likes, origin, created_at, updated_at`;
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A Search document id starts with a letter or digit (search.index-document@1): a paste whose slug starts
 // with '-' or '_' is indexed as paste_<row id> instead.
@@ -57,9 +70,10 @@ function pasteTitle(p, shot) {
 const hashOf = (doc) => crypto.createHash('sha256').update(JSON.stringify(doc)).digest('hex').slice(0, 32);
 const sqlTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 
-function createSearchDocuments({ db, fetchImpl = globalThis.fetch }) {
-    const stats = { sent: 0, tombstones: 0, unchanged: 0, lastError: null, lastScanAt: null };
+function createSearchDocuments({ db, fetchImpl = globalThis.fetch, pageSize = PAGE }) {
+    const stats = { sent: 0, tombstones: 0, unchanged: 0, busy: 0, lastError: null, lastScanAt: null };
     let lastScan = null;
+    let busy = false;
     let timers = [];
 
     // search_doc_pushes is in migrations/0001_initial.sql.
@@ -152,31 +166,74 @@ function createSearchDocuments({ db, fetchImpl = globalThis.fetch }) {
     }
     const guard = async (fn) => { try { await fn(); } catch (err) { stats.lastError = err.message; } };
 
+    /** Run one pass at a time; a pass that finds another running returns null. */
+    async function exclusive(fn) {
+        if (busy) { stats.busy++; return null; }
+        busy = true;
+        try { return await fn(); } finally { busy = false; }
+    }
+
+    /** Every row of a table in id-ordered pages, `pageSize` at a time. */
+    async function eachPage(sql, fn) {
+        let last = 0;
+        for (;;) {
+            const rows = await db.prepare(`${sql} WHERE id > ? ORDER BY id LIMIT ${Number(pageSize)}`).all(last);
+            for (const r of rows) await fn(r);
+            if (rows.length < pageSize) return;
+            last = rows[rows.length - 1].id;
+        }
+    }
+
+    /**
+     * Each document of `type` Search holds that the pass did not see: its row is read again now (it may have been
+     * made after the pass went by it) and sent as it is, a tombstone when it is gone.
+     */
+    async function sweep(type, seen) {
+        for (const r of await db.prepare('SELECT id FROM search_doc_pushes WHERE type = ? AND deleted = 0').all(type)) {
+            if (seen.has(r.id)) continue;
+            if (type === 'thread') { await guard(async () => await publishThread(r.id)); continue; }
+            // An id Search could never accept (sent before paste_<id> existed): nothing to remove there.
+            if (!DOC_ID_RE.test(r.id)) { await db.prepare("DELETE FROM search_doc_pushes WHERE type = 'paste' AND id = ?").run(r.id); continue; }
+            await guard(async () => {
+                const byId = /^paste_(\d+)$/.exec(r.id);
+                const row = await db.prepare(`SELECT ${PASTE_COLUMNS} FROM pastes WHERE ${byId ? 'id' : 'slug'} = ?`).get(byId ? Number(byId[1]) : r.id);
+                if (row && pasteDocId(row) === r.id && SLUG_RE.test(String(row.slug || ''))) await publishPaste(row);
+                else await send('paste', r.id, { deleted: true });
+            });
+        }
+    }
+
     async function scan({ now = Date.now() } = {}) {
         if (!enabled()) return 0;
-        const from = lastScan || sqlTime(now - 10 * 60 * 1000);
-        const to = sqlTime(now);
-        const threads = await db.prepare('SELECT id FROM threads').all();
-        for (const t of threads) await guard(async () => await publishThread(t.id));
-        const pastes = await db.prepare('SELECT * FROM pastes WHERE (updated_at >= @from AND updated_at < @to) OR (deleted_at >= @from AND deleted_at < @to) OR (created_at >= @from AND created_at < @to)').all({ from, to });
-        for (const p of pastes) await guard(async () => await publishPaste(p));
-        lastScan = to;
-        stats.lastScanAt = new Date(now).toISOString();
-        return threads.length + pastes.length;
+        return await exclusive(async () => {
+            const from = sqlTime(lastScan === null ? now - 10 * 60 * 1000 : Math.min(lastScan, now) - OVERLAP_MS);
+            // Up to the end of this second: a row stamped later in it is read again by the next scan's reach back.
+            const to = sqlTime(now + 1000);
+            const threads = await db.prepare(`SELECT id FROM threads WHERE changed_at >= @from AND changed_at < @to
+                UNION SELECT t.id FROM threads t JOIN spaces s ON s.id = t.space_id
+                    JOIN search_doc_pushes d ON d.type = 'thread' AND d.id = CAST(t.id AS text) AND d.deleted = 0
+                    WHERE s.slug = 'around'`).all({ from, to });
+            for (const t of threads) await guard(async () => await publishThread(t.id));
+            const pastes = await db.prepare(`SELECT ${PASTE_COLUMNS} FROM pastes WHERE (updated_at >= @from AND updated_at < @to) OR (deleted_at >= @from AND deleted_at < @to) OR (created_at >= @from AND created_at < @to)`).all({ from, to });
+            for (const p of pastes) await guard(async () => await publishPaste(p));
+            lastScan = now;
+            stats.lastScanAt = new Date(now).toISOString();
+            return threads.length + pastes.length;
+        });
     }
 
     async function refresh() {
         if (!enabled()) return 0;
-        const rows = await db.prepare('SELECT * FROM pastes').all();
-        const seen = new Set();
-        for (const p of rows) { seen.add(pasteDocId(p)); await guard(async () => await publishPaste(p)); }
-        for (const r of await db.prepare("SELECT id FROM search_doc_pushes WHERE type = 'paste' AND deleted = 0").all()) {
-            if (seen.has(r.id)) continue;
-            // An id Search could never accept (sent before paste_<id> existed): nothing to remove there.
-            if (!DOC_ID_RE.test(r.id)) await db.prepare("DELETE FROM search_doc_pushes WHERE type = 'paste' AND id = ?").run(r.id);
-            else await guard(async () => await send('paste', r.id, { deleted: true }));
-        }
-        return rows.length;
+        return await exclusive(async () => {
+            let n = 0;
+            const threads = new Set();
+            await eachPage('SELECT id FROM threads', async (t) => { n++; threads.add(String(t.id)); await guard(async () => await publishThread(t.id)); });
+            await sweep('thread', threads);
+            const pastes = new Set();
+            await eachPage(`SELECT ${PASTE_COLUMNS} FROM pastes`, async (p) => { n++; pastes.add(pasteDocId(p)); await guard(async () => await publishPaste(p)); });
+            await sweep('paste', pastes);
+            return n;
+        });
     }
 
     function start() {
