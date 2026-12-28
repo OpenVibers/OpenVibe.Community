@@ -23,8 +23,10 @@ const MAX_DISTANCE = 6;
 const WINDOW_MS = 7 * 86400_000;
 const MAX_WORDS = 4000;
 
-const LINK = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\bmailto:)\S+/giu;
-const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+// Each starts only where its run of characters starts (the lookbehind): a match tried from every place inside one long
+// run took time in the square of its length (512 KB without a space, a signed-out paste, held the server for minutes).
+const LINK = /(?<![\p{L}\p{N}+.-])(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)\S+/giu;
+const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 const CJK = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu;
 
 function words(text) {

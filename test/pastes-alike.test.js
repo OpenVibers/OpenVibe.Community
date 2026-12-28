@@ -142,6 +142,25 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
         assert.notStrictEqual(next.alike_key, row.alike_key);
     });
 
+    await check('a long run without spaces is keyed in linear time: a signed-out paste cannot hold the server', async () => {
+        // Before: the e-mail pattern was tried from every place inside one run, so 20,000 Han characters took 8 s on
+        // the request's own thread (512 KB, the size limit, took minutes) and every other request waited behind it.
+        const content = `${'a'.repeat(30000)} ${'码'.repeat(20000)}`;
+        const t0 = Date.now();
+        const r = await t.get('/api/pastes', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://openvibe.community' }, body: JSON.stringify({ content, visibility: 'public' }) });
+        const took = Date.now() - t0;
+        assert.strictEqual(r.status, 201, r.text.slice(0, 200));
+        assert.ok(took < 1500, `the signed-out create took ${took} ms`);
+        const row = await store.getBySlug(t.db, r.json().slug);
+        assert.ok(/^[0-9a-f]{16}$/.test(row.alike_key), 'its key is kept');
+        for (const s of ['a.'.repeat(100000), `a@${'b'.repeat(200000)}`, 'aB'.repeat(100000), `x.https://${'y'.repeat(200000)}`, '码'.repeat(60000)]) {
+            const t1 = Date.now();
+            alike.keyOf({ type: 'paste', content: s });
+            assert.ok(Date.now() - t1 < 1000, `${JSON.stringify(s.slice(0, 12))}…: ${Date.now() - t1} ms`);
+        }
+        assert.strictEqual(alike.keyOf({ type: 'paste', content: ad('A1', 'see (https://x.io/a) or write to me.name+tag@mail.example.com') }), alike.keyOf({ type: 'paste', content: ad('B2', 'see (https://q.example/z) or write to other_person@x.co') }), 'links and addresses are still left out');
+    });
+
     await t.close();
     done();
 })().catch((err) => { console.error(err); process.exit(1); });

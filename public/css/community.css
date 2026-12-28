@@ -75,12 +75,9 @@ img { max-width: 100%; height: auto; }
 /* The author keeps their name: when the stats do not fit beside it (four cards across), they wrap under it. */
 .card-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 6px 14px 12px; font-size: .8rem; color: var(--text-secondary); margin-top: auto; }
 .card-right { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
-/* "N more like this" under the newest of near-identical pastes (pastes/alike.js): a plain link, a 44 px target, above
-   the kit card's stretched title link. */
-.cm-alike { position: relative; z-index: 2; display: flex; align-items: center; min-height: 44px; padding: 0 14px; border-top: 1px solid var(--border); color: var(--accent); font-size: .875rem; font-weight: 600; text-decoration: none; }
-.cm-alike:hover { text-decoration: underline; }
-.ovk-card .cm-alike { padding: 0; border-top: 0; min-height: 44px; }
-.cm-every { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+.cm-alike, .cm-every { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+.cm-alike { position: relative; z-index: 2; display: flex; padding: 0 14px; border-top: 1px solid var(--border); font-weight: 600; }
+.ovk-card .cm-alike { padding: 0; border-top: 0; }
 .author { display: inline-flex; align-items: center; gap: 6px; color: inherit; min-width: 0; }
 .author span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex: none; }
