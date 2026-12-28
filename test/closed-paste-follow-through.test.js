@@ -6,10 +6,14 @@
  *     attached keeps its audience;
  *   - a deleted account's paste that others commented on leaves the Pastes board, and its opening post no longer
  *     names the paste or shows its picture;
- *   - a picture the image review hides, or keeps pending when Vision is down, leaves Search on the next scan.
+ *   - a picture the image review hides, or keeps pending when Vision is down, leaves Search on the next scan;
+ *   - what the previous release left open (a status gated, an account erased before this change) is closed by
+ *     migrations/0054_closed_paste_backfill.sql.
  */
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
 const { boot, check, done } = require('./helpers/app');
@@ -200,6 +204,70 @@ function startVip() {
             assert.ok(!(await inSearch(slug)), 'the next scan takes it out of Search');
         });
     }
+
+    // The previous release gated a status without touching its paste, and erased an account without touching its
+    // pastes' board threads: the backfill closes what it left.
+    await check('the backfill closes what the previous release left: gated statuses and erased accounts\' board threads', async () => {
+        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0054_closed_paste_backfill.sql'), 'utf8');
+        const replay = async () => await t.db.asOwner((owner) => owner.exec(sql));
+        const revision = async (slug) => Number((await t.db.prepare("SELECT revision FROM shares WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").get(slug)).revision);
+        // A status thread gated as the previous release did: the gate alone.
+        const gated = await status('Old gate on the hills');
+        const open = await status('Still open by the sea');
+        await t.db.prepare('UPDATE threads SET members_only_owner = ? WHERE slug = ?').run(cora.subject_id, gated.thread);
+        await shows(gated.slug);
+        // A gated thread that only attached a paste.
+        const made = await call('/api/pastes', { method: 'POST', who: cora, json: { title: 'Old attached notes', content: 'notes', visibility: 'public' } });
+        assert.strictEqual(made.status, 201, made.text);
+        const attached = made.json().paste.slug;
+        const r = await call('/api/v1/spaces/status/threads', { method: 'POST', who: cora, json: { title: 'Status: old notes', body: 'see', pastes: [attached] } });
+        assert.strictEqual(r.status, 201, r.text);
+        await t.db.prepare('UPDATE threads SET members_only_owner = ? WHERE slug = ?').run(cora.subject_id, r.json().thread.slug);
+        // Two accounts erased by the previous release: their board threads stayed up with the opening post as it was.
+        const kept = mk(77, 'goneolive');
+        const gone = mk(78, 'gonepaul');
+        vision.fail = false; vision.category = 'fine';
+        const keptSlug = await upload(kept, 'Olive secret orchard');
+        const goneSlug = await upload(gone, 'Paul secret attic');
+        const keptBoard = await discuss(keptSlug, sam);
+        const goneBoard = await discuss(goneSlug, gone);
+        const openings = new Map();
+        for (const b of [keptBoard, goneBoard]) openings.set(b.forumId, (await t.db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1').get(b.forumId)).body_markdown);
+        const erase = require('../server/identity/account-data').erase;
+        await erase(t.db, [kept.subject_id]);
+        await erase(t.db, [gone.subject_id]);
+        assert.ok(!(await t.db.prepare('SELECT 1 FROM pastes WHERE slug = ?').get(goneSlug)), "Paul's paste was deleted outright");
+        for (const b of [keptBoard, goneBoard]) {
+            await t.db.prepare('UPDATE threads SET deleted_at = NULL WHERE id = ?').run(b.forumId);
+            await t.db.prepare('UPDATE posts SET body_markdown = ? WHERE thread_id = ? AND is_opening = 1').run(openings.get(b.forumId), b.forumId);
+            assert.strictEqual((await t.get(`/api/v1/spaces/pastes/threads/${b.item}`)).status, 200, 'left public by the previous release');
+        }
+        const before = await revision(gated.slug);
+
+        await replay();
+        await closed(gated.slug);
+        assert.strictEqual(await revision(gated.slug), before + 1, 'its share row moved on once');
+        assert.strictEqual((await t.db.prepare('SELECT hand_audience FROM pastes WHERE slug = ?').get(gated.slug)).hand_audience, 'private');
+        await shows(open.slug);
+        assert.strictEqual((await t.db.prepare('SELECT visibility FROM pastes WHERE slug = ?').get(attached)).visibility, 'public', 'an attached paste keeps its audience');
+        for (const [b, name] of [[keptBoard, 'Olive secret orchard'], [goneBoard, 'Paul secret attic']]) {
+            assert.strictEqual((await t.get(`/api/v1/spaces/pastes/threads/${b.item}`)).status, 404, `${name}: off the board API`);
+            assert.strictEqual((await t.get(`/forum/pastes/${b.item}`)).status, 404, `${name}: off the board page`);
+            const row = await t.db.prepare('SELECT title FROM threads WHERE id = ?').get(b.forumId);
+            const opening = await t.db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1').get(b.forumId);
+            assert.ok(!row.title.includes(name) && !opening.body_markdown.includes(name) && !opening.body_markdown.includes('/p/'), `${row.title} / ${opening.body_markdown}`);
+        }
+        const said = await t.db.prepare('SELECT message FROM comments c JOIN comment_threads ct ON ct.id = c.thread_id WHERE ct.ref_id = ?').get(keptSlug);
+        assert.strictEqual(said.message, `What a nice place, ${keptSlug}`, 'what someone else wrote stays');
+
+        // A Status space gated by the previous release: its statuses' pastes close too. A second run changes nothing.
+        const inSpace = await status('Old space gate fields');
+        await t.db.prepare("UPDATE spaces SET members_only_owner = ? WHERE slug = 'status'").run(cora.subject_id);
+        await replay();
+        await closed(inSpace.slug);
+        assert.strictEqual(await revision(gated.slug), before + 1, 'a second run leaves a closed paste as it is');
+        await t.db.prepare("UPDATE spaces SET members_only_owner = NULL WHERE slug = 'status'").run();
+    });
 
     await t.close();
     await vip.close();
