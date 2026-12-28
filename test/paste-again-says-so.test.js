@@ -109,6 +109,132 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
             assert.strictEqual(location.href, '/p/new-one', 'and opens the new paste');
             assert.ok(!form.querySelector('[data-dup-notice]'), 'the notice is gone');
         });
+        // duplicate-receipt-after-mode-change (review of #795): the answer to one draft arriving after the person moved to
+        // another (text to a picture, a picture to text), or a mode change after the notice, must never put a notice for
+        // the old draft on the new one, nor let its Create another send keep_both for the new one.
+        /** The page script on a /new page, with fetch and the image upload held until the test answers them. */
+        const mount = (html) => {
+            const { window, document } = parseHTML(html);
+            window.HTMLElement.prototype.scrollIntoView = function () {};
+            window.HTMLElement.prototype.focus = function () {};
+            const form = document.querySelector('form[data-new-paste]');
+            addElements(form);
+            const texts = []; const shots = []; let onFile = null;
+            const location = { href: 'https://openvibe.community/new', search: '', pathname: '/new', hash: '' };
+            class FakeFormData { constructor() { this.entries = []; } append(k, v) { this.entries.push([k, v]); } has(k) { return this.entries.some((e) => e[0] === k); } }
+            class FakeXHR { constructor() { this.upload = {}; } open() {} send(fd) { shots.push({ xhr: this, fd }); } }
+            const win = {
+                document, location, history: { replaceState() {}, pushState() {} },
+                fetch: (url, opts) => {
+                    if (url !== '/api/pastes') return new Promise(() => {});
+                    return new Promise((resolve) => texts.push({ json: JSON.parse(opts.body), answer: (out) => { const body = JSON.stringify(out); resolve({ ok: true, status: 201, text: () => Promise.resolve(body) }); } }));
+                },
+                OVUpload: {
+                    progress: () => ({ update() {} }),
+                    picker: (_root, opts) => { onFile = opts.onFile; return { add() {} }; },
+                    preflight: () => Promise.resolve(),
+                },
+                FormData: FakeFormData, XMLHttpRequest: FakeXHR, AbortController, URL, URLSearchParams,
+                Event: window.Event, CustomEvent: window.CustomEvent,
+                innerHeight: 800, getComputedStyle: () => ({ lineHeight: '20', paddingTop: '0', paddingBottom: '0' }),
+                addEventListener() {}, setTimeout, clearTimeout, console, Promise, JSON, Object, Array, String, Number, Math, Error, RegExp, Date,
+            };
+            win.window = win; win.self = win;
+            vm.createContext(win);
+            vm.runInContext(SRC, win, { filename: 'community.js' });
+            const tab = (name) => form.querySelector(`[data-tab="${name}"]`).dispatchEvent(new window.Event('click'));
+            const type = (text) => { form.elements.content.value = text; form.elements.content.dispatchEvent(new window.Event('input')); };
+            const pick = (name) => onFile({ name, size: 4, type: 'image/png' }, document.createElement('div'));
+            const submit = () => form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+            const answerShot = (out) => { const s = shots[shots.length - 1]; s.xhr.status = 201; s.xhr.responseText = JSON.stringify(out); s.xhr.onload(); };
+            const notice = () => form.querySelector('[data-dup-notice]');
+            const status = () => form.querySelector('[data-status]').textContent;
+            const another = () => notice() && Array.from(notice().querySelectorAll('button')).find((b) => b.textContent === 'Create another');
+            return { window, form, location, texts, shots, tab, type, pick, submit, answerShot, notice, status, another };
+        };
+
+        await check('duplicate-receipt-after-mode-change: text A sent, image B chosen before the answer: no notice for A on B', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.type('TEXT-A');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.texts.length, 1, 'text A is on its way');
+            m.tab('image'); m.pick('picture-b.png');
+            m.texts[0].answer({ id: 1, slug: 'text-a', url: '/p/text-a', duplicate: true });
+            await tick();
+            assert.ok(!m.notice(), 'no notice: the draft on the form is not the one that came back');
+            assert.ok(!/image/i.test(m.status()), 'nothing says the picture was uploaded before');
+            assert.strictEqual(m.location.href, 'https://openvibe.community/new', 'nothing is opened');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1, 'picture B goes up');
+            assert.ok(!m.shots[0].fd.has('keep_both'), 'without a Create another nobody chose for it');
+        });
+
+        await check('duplicate-receipt-after-mode-change: image B sent, text A typed before the answer: no notice for B on A', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.pick('picture-b.png');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1, 'picture B is on its way');
+            m.tab('text'); m.type('TEXT-A');
+            m.answerShot({ id: 2, slug: 'picture-b', url: '/p/picture-b', duplicate: true });
+            await tick();
+            assert.ok(!m.notice(), 'no notice: the draft on the form is not the one that came back');
+            assert.ok(!/already/i.test(m.status()), 'nothing says this text was pasted before');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.texts.length, 1, 'text A goes');
+            assert.ok(!m.texts[0].json.keep_both, 'without a Create another nobody chose for it');
+        });
+
+        await check('duplicate-receipt-after-mode-change: a notice goes away when the mode or the text changes', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.type('TEXT-A');
+            m.submit();
+            await tick();
+            m.texts[0].answer({ id: 1, slug: 'text-a', url: '/p/text-a', duplicate: true });
+            await tick();
+            assert.ok(m.notice() && m.notice().textContent.includes('You already pasted this.'), 'the notice for text A');
+            const stale = m.another();
+            m.tab('image');
+            assert.ok(!m.notice(), 'switching to Screenshot removes it');
+            m.pick('picture-b.png');
+            stale.dispatchEvent(new m.window.Event('click'));
+            await tick();
+            assert.strictEqual(m.shots.length, 0, 'a kept reference to the old Create another sends nothing for picture B');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1);
+            assert.ok(!m.shots[0].fd.has('keep_both'), 'picture B goes without keep_both');
+
+            const n = mount((await t.get('/new', { cookies })).text);
+            n.type('TEXT-A');
+            n.submit();
+            await tick();
+            n.texts[0].answer({ id: 1, slug: 'text-a', url: '/p/text-a', duplicate: true });
+            await tick();
+            assert.ok(n.notice(), 'the notice for text A');
+            n.type('TEXT-A, changed');
+            assert.ok(!n.notice(), 'editing the text removes it');
+            n.submit();
+            await tick();
+            assert.ok(!n.texts[1].json.keep_both, 'the edited text goes without keep_both');
+        });
+
+        await check('duplicate-receipt-after-mode-change: the notice of the form posted without a script is for its text only', async () => {
+            await postNew({ title: 'Native', content: 'NATIVE-SAME', visibility: 'public' });
+            const again = await postNew({ title: 'Native', content: 'NATIVE-SAME', visibility: 'public' });
+            const m = mount(again.text);
+            assert.ok(m.notice(), 'the page notice is there when the script starts');
+            m.tab('image');
+            assert.ok(!m.notice(), 'switching to Screenshot removes it');
+            m.tab('text');
+            m.submit();
+            await tick();
+            assert.ok(!m.texts[0].json.keep_both, 'back on the text, nothing is sent as Create another');
+            assert.ok(again.text.includes('data-dup-for="text"'), 'the page marks its notice as the text draft\'s');
+        });
     } finally {
         await t.close();
         done();

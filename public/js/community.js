@@ -221,6 +221,14 @@
     if (form && window.fetch && window.FormData) {
       var status = $('[data-status]', form);
       var tabs = $$('.tab', form); var mode = 'text';
+      // Which draft is on the form: it moves on whenever the mode, the text or the picture changes, so a "You already
+      // pasted this" notice (and its Create another) only ever speaks for the draft that was sent, never for a new one.
+      var draft = 0;
+      var again = null;
+      function draftChanged() {
+        draft++; again = null;
+        var notice = $('[data-dup-notice]', form); if (notice) notice.remove();
+      }
       tabs.forEach(function (t) { t.hidden = false; });
       var lockSection = $('[data-lock-it]', form);
       var visField = $('[data-vis-field]', form);
@@ -238,7 +246,7 @@
       var shotPicker = shotRoot && window.OVUpload ? window.OVUpload.picker(shotRoot, {
         label: 'Choose an image', accept: 'image/png,image/jpeg,image/webp,image/gif',
         onFile: function (f, row) {
-          shotFile = f;
+          shotFile = f; draftChanged();
           shotDuplicate = null; shotKeepBoth = false; shotChecking = false;
           if (shotProgress) shotProgress.hidden = true;
           if (!form.elements.title.value) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
@@ -254,13 +262,14 @@
             }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { shotChecking = false; });
           }
         },
-        onRemove: function () { shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
+        onRemove: function () { draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
       }) : null;
       function sayShot(text, bad) { if (!shotStatus) return; shotStatus.textContent = text || ''; shotStatus.className = 'form-status' + (bad ? ' error' : ''); }
       var LOCK_AUDIENCE = { people: 'For the people on the list', password: 'Anyone with the password', link: 'Anyone with the link' };
       var syncLock = null;
       var lockOn = function () { return !!(form.elements.lock_it && form.elements.lock_it.checked); };
       function setMode(m) {
+        if (m !== mode) draftChanged();
         mode = m;
         tabs.forEach(function (t) { var on = t.getAttribute('data-tab') === m; t.classList.toggle('active', on); t.setAttribute('aria-selected', on ? 'true' : 'false'); });
         $$('[data-pane]', form).forEach(function (p) { p.hidden = p.getAttribute('data-pane') !== m; });
@@ -296,7 +305,7 @@
           if (!on) return;
           $$('[data-lock-for]', form).forEach(function (d) { d.hidden = d.getAttribute('data-lock-for') !== kind; });
         };
-        form.elements.lock_it.addEventListener('change', syncLock);
+        form.elements.lock_it.addEventListener('change', function () { draftChanged(); syncLock(); });
         $$('input[name="lock_kind"]', form).forEach(function (r) { r.addEventListener('change', syncLock); });
         syncLock();
       }
@@ -331,6 +340,7 @@
         var r = new FileReader();
         r.onload = function () {
           contentBox.value = String(r.result || '');
+          draftChanged();
           if (!form.elements.title.value.trim()) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
           setMode('text');
           growBox();
@@ -343,6 +353,7 @@
         if (/^image\//.test(f.type)) { takeFile(f); return; }
         if (/^text\//.test(f.type) || /\.(txt|log|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|zsh|yml|yaml|toml|ini|sql|css|scss|html?|xml|diff|patch|go|rs|php|rb|java|kt|swift|c|cpp|cs|lua|pl|r|conf|nginx)$/i.test(f.name)) readText(f);
       }
+      if (contentBox) contentBox.addEventListener('input', draftChanged, { signal });
       if (contentBox && gutterBox) {
         growBox();
         contentBox.addEventListener('input', growBox, { signal });
@@ -474,24 +485,26 @@
 
       // The same text (or picture) sent again comes back as the paste already there, made with its own settings: say so
       // and let the person open it or make another with this form's settings, never open it as if it were this one.
-      var keepBoth = false;
-      function sayDuplicate(out) {
+      // The notice is bound to the draft that was sent (its mode and its draft number); a change to the draft removes it.
+      function sayDuplicate(out, sentMode, sentDraft) {
         var old = $('[data-dup-notice]', form); if (old) old.remove();
         var box = document.createElement('div');
         box.className = 'alert pf-dup'; box.setAttribute('role', 'status'); box.setAttribute('data-dup-notice', '');
+        box.setAttribute('data-dup-for', sentMode);
         var line = document.createElement('p');
-        line.textContent = mode === 'image' ? 'You already uploaded this image.' : 'You already pasted this.';
+        line.textContent = sentMode === 'image' ? 'You already uploaded this image.' : 'You already pasted this.';
         var open = document.createElement('a');
         open.className = 'btn'; open.textContent = 'Open it';
         open.href = (out && (out.url || (out.paste && out.paste.url))) || '/p/' + encodeURIComponent(out.slug || (out.paste && out.paste.slug) || '');
-        var again = document.createElement('button');
-        again.type = 'button'; again.className = 'btn btn-primary'; again.textContent = 'Create another';
-        again.addEventListener('click', function () {
+        var another = document.createElement('button');
+        another.type = 'button'; another.className = 'btn btn-primary'; another.textContent = 'Create another';
+        another.addEventListener('click', function () {
           box.remove();
-          if (mode === 'image') shotKeepBoth = true; else keepBoth = true;
+          if (draft !== sentDraft || mode !== sentMode) return;
+          again = { mode: sentMode, draft: sentDraft };
           if (form.requestSubmit) form.requestSubmit(); else form.dispatchEvent(new Event('submit', { cancelable: true }));
         });
-        box.appendChild(line); box.appendChild(open); box.appendChild(again);
+        box.appendChild(line); box.appendChild(open); box.appendChild(another);
         form.insertBefore(box, form.firstChild);
         status.className = 'form-status'; status.textContent = line.textContent;
         box.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -500,9 +513,15 @@
 
       form.addEventListener('submit', function (e) {
         e.preventDefault();
-        // The page's own notice (the form posted without a script) sends keep_both by its Create another button.
-        if (e.submitter && e.submitter.name === 'keep_both') { if (mode === 'image') shotKeepBoth = true; else keepBoth = true; }
-        var notice = $('[data-dup-notice]', form); if (notice) notice.remove();
+        // Create another, from this script's notice or the page's own (the form posted without a script, which sends
+        // keep_both by its button), counts only for the draft it was shown for: the notice is gone once the draft changes.
+        var sentMode = mode, sentDraft = draft;
+        var keep = !!(again && again.mode === mode && again.draft === draft);
+        again = null;
+        var notice = $('[data-dup-notice]', form);
+        if (e.submitter && e.submitter.name === 'keep_both' && notice && notice.contains(e.submitter) && (notice.getAttribute('data-dup-for') || 'text') === mode) keep = true;
+        if (notice) notice.remove();
+        if (keep && mode === 'image') shotKeepBoth = true;
         var btn = $('button[type="submit"]', form); btn.disabled = true; status.className = 'form-status';
         var el = form.elements; var p;
         if (lockOn() && mode === 'text') {
@@ -541,15 +560,16 @@
         } else {
           status.textContent = 'Creating…';
           var text = Object.assign({ content: el.content.value, language: el.language.value }, common);
-          if (keepBoth) text.keep_both = true;
-          keepBoth = false;
+          if (keep) text.keep_both = true;
           p = api('/api/pastes', { method: 'POST', json: text });
         }
         p.then(function (out) {
           if (out && out.duplicate) {
             btn.disabled = false;
-            if (mode === 'image') { if (shotProgress) shotProgress.hidden = true; sayShot(''); }
-            sayDuplicate(out);
+            if (sentMode === 'image') { if (shotProgress) shotProgress.hidden = true; sayShot(''); }
+            // The draft changed while the answer was on its way: the notice would speak for the wrong one, so none.
+            if (sentDraft !== draft) { status.className = 'form-status'; status.textContent = ''; return; }
+            sayDuplicate(out, sentMode, sentDraft);
             return;
           }
           var href = out && (out.url || (out.paste && out.paste.url));
@@ -560,7 +580,7 @@
         }).catch(function (err) {
           btn.disabled = false;
           var message = err.status === 429 && err.data && err.data.cooldown ? 'Slow down — try again in ' + err.data.cooldown + 's.' : err.message;
-          if (mode === 'image') { if (shotMeter) shotMeter.update({ state: 'failed', message: message }); sayShot(message, true); }
+          if (sentMode === 'image') { if (shotMeter) shotMeter.update({ state: 'failed', message: message }); sayShot(message, true); }
           else { status.className = 'form-status error'; status.textContent = message; }
         });
       }, { signal });

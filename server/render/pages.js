@@ -761,7 +761,7 @@ window.addEventListener('DOMContentLoaded', function () {
 // ── New paste ────────────────────────────────────────────────
 /** The same text (or picture) sent again: open the one already there, or make another with this form's settings. */
 function dupNotice(text, url) {
-    return `<div class="alert pf-dup" role="status" data-dup-notice><p>${esc(text)}</p>
+    return `<div class="alert pf-dup" role="status" data-dup-notice data-dup-for="text"><p>${esc(text)}</p>
     <a class="btn" href="${esc(url)}">Open it</a>
     <button class="btn btn-primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
 }
