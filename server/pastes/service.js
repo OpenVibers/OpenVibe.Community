@@ -96,6 +96,7 @@ function sinceParam(value) {
 
 const undo = require('./undo');
 const preview = require('./preview');
+const alike = require('./alike');
 
 function createPasteService({ db, network = null, media = null, config = {}, limits = {}, pulse = null, indexnow = null, shares = null, review = null } = {}) {
     const L = { ...DEFAULT_LIMITS, ...limits };
@@ -564,7 +565,14 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 }
             }
             const { rows, total } = await store.listPastes(db, opts);
-            return { pastes: await shapeMany(rows, v, { preview: true }), total, limit, offset };
+            const pastes = await shapeMany(rows, v, { preview: true });
+            // Near-identical public pastes of this page as one group (./alike.js): alike = { count: how many more, key }
+            // on each member, so every list that shows them can stand them as one card. Nothing is dropped here.
+            if (!opts.includeHidden && !needsAi) {
+                const groups = alike.groups(rows);
+                pastes.forEach((p, i) => { if (groups.has(rows[i].id)) p.alike = groups.get(rows[i].id); });
+            }
+            return { pastes, total, limit, offset };
         },
 
         /** GET /api/pastes/by-user/:username */

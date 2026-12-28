@@ -129,7 +129,7 @@ async function erase(db, subjects, { now = new Date().toISOString() } = {}) {
                     || (await hasTable(db, 'comments') && await db.prepare(`SELECT 1 FROM comments c JOIN comment_threads t ON t.id = c.thread_id
                         WHERE t.ref_service = 'community' AND t.ref_type = 'paste' AND t.ref_id = ? AND (c.author_subject IS NULL OR c.author_subject NOT IN ${S}) LIMIT 1`).get(p.slug, ...subjects));
                 if (others) {
-                    await db.prepare(`UPDATE pastes SET owner_subject = NULL, title = ?, content = '', screenshot_url = NULL, media_ref = NULL, stream_ref = NULL, metadata = NULL,
+                    await db.prepare(`UPDATE pastes SET owner_subject = NULL, title = ?, content = '', screenshot_url = NULL, media_ref = NULL, stream_ref = NULL, metadata = NULL, alike_key = '',
                                 ai_summary = NULL, ai_tags = NULL, deleted_at = COALESCE(deleted_at, ?), updated_at = ? WHERE id = ?`).run(TOMBSTONE, now, now, p.id);
                     add(retained, 'tombstones', 1);
                 } else {
