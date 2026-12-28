@@ -109,9 +109,19 @@ async function achievementPublicNow(thread, fetchImpl = globalThis.fetch) {
  * newest topic, the sitemap and feeds, the menu card and the Search documents alike.
  */
 async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
-    if (spaceSlug !== 'around' || !externalKey) return true;
+    return await aroundThreadState(spaceSlug, externalKey, fetchImpl) === 'public';
+}
+
+/**
+ * aroundThreadPublic's answer with its reason: 'public' (also every thread this check does not decide), 'refused' when
+ * Network answered that the item is not public, 'unavailable' when it could not be asked. Either of the last two hides
+ * the thread; Search's scan asks again for an unavailable one at its next minute (search/documents.js).
+ */
+async function aroundThreadState(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
+    if (spaceSlug !== 'around' || !externalKey) return 'public';
     const [service, type, ...rest] = String(externalKey).split(':');
-    return !!await publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl);
+    const { state, item } = await feedItemState({ service, type, id: rest.join(':') }, fetchImpl);
+    return state === 'public' && item ? 'public' : state === 'unavailable' ? 'unavailable' : 'refused';
 }
 
 async function eligiblePaste(db, thread) {
@@ -191,4 +201,4 @@ async function followPaste(db, slug) {
         .run(slug, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, aroundThreadState, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };

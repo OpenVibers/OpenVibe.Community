@@ -4,7 +4,9 @@
  * scan reads only the threads that changed since the previous one (a new post, a space made staff-only or public
  * again; a view does not count), and no thread at all when nothing changed; the hourly refresh still reads every
  * thread and removes one erased from the database; one pass runs at a time, also after a failed one; the refresh
- * reads pastes in id-ordered pages with only the columns a document needs; the scan's queries are served by indexes.
+ * reads pastes in id-ordered pages with only the columns a document needs; the scan's queries are served by indexes;
+ * a thread or paste whose send failed, and an Around thread hidden while Network could not be asked, is read again by
+ * the next scan, not only by the hourly refresh.
  */
 const assert = require('assert');
 const { testDb } = require('./helpers/db');
@@ -158,6 +160,96 @@ const { createSearchDocuments } = require('../server/search/documents');
                 return (await db.prepare(`EXPLAIN ${q.sql}`).all(...q.args)).map((r) => Object.values(r)[0]).join('\n');
             });
             assert.ok(!/Seq Scan on (threads|pastes)\b/.test(plan), `no full read:\n${plan}`);
+        }
+    });
+
+    const sqlTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+    const held = async (type, id) => await db.prepare('SELECT deleted, revision FROM search_doc_pushes WHERE type = ? AND id = ?').get(type, String(id));
+
+    await check('a thread whose document failed to send is read again by the next scan, also when its change is older than the overlap', async () => {
+        await settle();
+        const fresh = createSearchDocuments({ db: spy });
+        await forum.addPost(db, { thread_id: b.id, author_subject: USR, body_markdown: 'kept for the next minute' });
+        clock = Math.max(clock + 2000, Date.now() + 2000);
+        // Changed eight minutes ago: inside the first scan's ten-minute window, outside the next one's reach back.
+        await db.prepare('UPDATE threads SET changed_at = ? WHERE id = ?').run(sqlTime(clock - 8 * 60 * 1000), b.id);
+        const before = (await held('thread', b.id)).revision;
+        failNext = /^SELECT hash, revision, deleted FROM search_doc_pushes/;
+        seen.length = 0;
+        await fresh.scan({ now: clock });
+        assert.strictEqual(failNext, null, 'the send failed');
+        assert.deepStrictEqual(threadReads(), [Number(b.id)]);
+        assert.strictEqual((await held('thread', b.id)).revision, before, 'nothing was sent');
+        assert.strictEqual(fresh.stats().retrying, 1);
+        clock += 60 * 1000;
+        seen.length = 0;
+        await fresh.scan({ now: clock });
+        assert.deepStrictEqual(threadReads(), [Number(b.id)], 'read again a minute later');
+        const last = (await outbox()).at(-1);
+        assert.strictEqual(last.payload.id, String(b.id));
+        assert.ok(last.payload.body.includes('kept for the next minute'), 'Search gets the new text');
+        clock += 60 * 1000;
+        seen.length = 0;
+        await fresh.scan({ now: clock });
+        assert.deepStrictEqual(threadReads(), [], 'once sent, it is not read again');
+        assert.strictEqual(fresh.stats().retrying, 0);
+    });
+
+    await check('a paste whose document failed to send is read again by the next scan, also when its change is older than the overlap', async () => {
+        await settle();
+        const fresh = createSearchDocuments({ db: spy });
+        const p = await pastes.insertPaste(db, { slug: 'retried-paste', owner_subject: USR, type: 'paste', title: 'Retried', content: 'a paste about lakes', visibility: 'public' });
+        clock = Math.max(clock + 2000, Date.now() + 2000);
+        const at = sqlTime(clock - 8 * 60 * 1000);
+        await db.prepare('UPDATE pastes SET created_at = ?, updated_at = ? WHERE id = ?').run(at, at, p.id);
+        failNext = /^SELECT hash, revision, deleted FROM search_doc_pushes/;
+        await fresh.scan({ now: clock });
+        assert.strictEqual(failNext, null, 'the send failed');
+        assert.strictEqual(await held('paste', 'retried-paste'), undefined, 'nothing was sent');
+        clock += 60 * 1000;
+        await fresh.scan({ now: clock });
+        assert.deepStrictEqual(await held('paste', 'retried-paste'), { deleted: 0, revision: 1 }, 'sent a minute later');
+        assert.ok((await outbox()).at(-1).payload.body.includes('a paste about lakes'));
+        assert.strictEqual(fresh.stats().retrying, 0);
+    });
+
+    await check('an Around thread hidden while Network could not be asked comes back at the next scan; one Network refused is not asked again', async () => {
+        await settle();
+        let network = 'public';
+        const fetchImpl = async () => {
+            if (network === 'down') throw new Error('Network is away');
+            if (network === 'refused') return new Response('{"error":"No such public item"}', { status: 404, headers: { 'content-type': 'application/json' } });
+            return new Response(JSON.stringify({ item: { id: 'f:news:story:sty_scan', title: 'The scan story', url: 'https://openvibe.news/s/scan' } }),
+                { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+        const around = await db.prepare("SELECT id FROM spaces WHERE slug = 'around'").get();
+        assert.ok(around, 'the Around OpenVibe board is seeded');
+        const { thread: c } = await forum.createThread(db, { space_id: around.id, title: '[News] The scan story', author_subject: USR, body_markdown: 'the story opening', external_key: 'news:story:sty_scan' });
+        const fresh = createSearchDocuments({ db: spy, fetchImpl });
+        const realNow = Date.now;
+        let shift = 0;
+        Date.now = () => realNow() + shift;   // Network's answer is kept a minute (forum-links.js)
+        const minute = async () => { shift += 61 * 1000; clock = Date.now() + 2000; seen.length = 0; await fresh.scan({ now: clock }); };
+        try {
+            await minute();
+            assert.deepStrictEqual(await held('thread', c.id), { deleted: 0, revision: 1 }, 'in Search while public');
+            await settle();
+            network = 'down';
+            await minute();
+            assert.deepStrictEqual(await held('thread', c.id), { deleted: 1, revision: 2 }, 'taken out while Network cannot be asked');
+            network = 'public';
+            await minute();
+            assert.ok(threadReads().includes(Number(c.id)), 'read again although it changed nothing and Search no longer holds it');
+            assert.deepStrictEqual(await held('thread', c.id), { deleted: 0, revision: 3 }, 'back in Search the next minute');
+            network = 'refused';
+            await minute();
+            assert.deepStrictEqual(await held('thread', c.id), { deleted: 1, revision: 4 }, 'taken out when Network refuses');
+            network = 'public';
+            await minute();
+            assert.ok(!threadReads().includes(Number(c.id)), 'a refused item is not asked about every minute');
+            assert.strictEqual(fresh.stats().retrying, 0);
+        } finally {
+            Date.now = realNow;
         }
     });
 
