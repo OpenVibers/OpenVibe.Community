@@ -585,6 +585,35 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
     }
 
     /**
+     * The paste a gated thread's opening post made (plan §AB.36: its pictures and words) becomes its owner's alone,
+     * as the thread is now its creator's members': private, with the share row closed (the share audience is the
+     * authority, server/sharing.js), so its page, picture and feed item are not public. A paste the post only
+     * attached (its own, made elsewhere) keeps its audience. Opening the thread again leaves the paste private: its
+     * owner makes it public again from the paste. `where` picks the threads: 't.id = ?' or 't.space_id = ?'.
+     */
+    async function closeGatedPastes(where, id) {
+        const rows = await db.prepare(`SELECT p.id, p.slug, p.metadata, o.id AS post_id FROM post_pastes pp
+            JOIN posts o ON o.id = pp.post_id JOIN threads t ON t.id = o.thread_id JOIN pastes p ON p.id = pp.paste_id
+            WHERE ${where} AND o.is_opening = 1 AND p.deleted_at IS NULL`).all(id);
+        const { HELD_REQUEST } = require('../pastes/review');
+        const pasteStore = require('../pastes/store');
+        let closed = 0;
+        for (const row of rows) {
+            let source = null;
+            try { source = JSON.parse(row.metadata || 'null'); } catch { source = null; }
+            if (!source || !source.source_post || Number(source.source_post.id) !== Number(row.post_id)) continue;
+            // Locked, so a share-sheet change beside this one waits and then sees the paste private.
+            const cur = await db.prepare('SELECT id FROM pastes WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(row.id);
+            if (!cur) continue;
+            await pasteStore.setVisibility(db, row.id, 'private');
+            await db.prepare(`UPDATE pastes SET hand_audience = 'private', ${HELD_REQUEST("'private'", "'private'")} WHERE id = ?`).run(row.id);
+            await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(row.slug);
+            closed++;
+        }
+        return closed;
+    }
+
+    /**
      * The paste a deleted thread made goes with it (plan §AB.36): the post, the paste and the thread are
      * one thing, so a picture the person took back is not left in the feed as a paste of its own.
      */
@@ -1511,7 +1540,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /**
          * Members-only for a thread { owner: 'usr_…' | null } (or { members_only: … }). Its author gates
          * it to themselves (and opens it again); moderators name any creator. Gating takes it out of
-         * Pulse and cancels pending Discord relay deliveries.
+         * Pulse, cancels pending Discord relay deliveries, and makes the paste its opening post made private.
          */
         async setThreadMembersOnly(v, spaceSlug, threadSlug, body = {}) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
@@ -1522,7 +1551,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const requested = body.members_only !== undefined ? body.members_only : body.owner;
             const owner = gateOwner(v, requested === undefined ? null : requested, thread.author_subject, mod);
             if (!owner && thread.members_only_owner && !mod && thread.members_only_owner !== v.subject) fail(403, 'members_only.not_yours', 'Only the creator it is gated to, or a moderator, opens it again');
-            const next = await store.setThreadMembersOnly(db, thread.id, owner);
+            // The gate and its paste change together: a gated status never leaves its paste public.
+            const next = await db.tx(async () => {
+                const row = await store.setThreadMembersOnly(db, thread.id, owner);
+                if (owner) await closeGatedPastes('t.id = ?', thread.id);
+                return row;
+            });
             if (owner) await hideGated([thread.id]);
             const projections = await authors.projectionsFor([next.author_subject, next.members_only_owner]);
             pingThread(space, thread);
@@ -1553,7 +1587,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const space = await moderatedSpace(v, spaceSlug, 'make it members-only');
             const requested = body.members_only !== undefined ? body.members_only : body.owner;
             const owner = gateOwner(v, requested === undefined ? null : requested, null, true);
-            const next = await store.setSpaceMembersOnly(db, space.id, owner);
+            const next = await db.tx(async () => {
+                const row = await store.setSpaceMembersOnly(db, space.id, owner);
+                if (owner) await closeGatedPastes('t.space_id = ?', space.id);
+                return row;
+            });
             if (owner) await hideGated((await db.prepare('SELECT id FROM threads WHERE space_id = ?').all(space.id)).map((r) => r.id));
             pingSpace(space);
             pingSpace(next);
