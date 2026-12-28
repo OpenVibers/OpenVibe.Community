@@ -276,7 +276,7 @@ function pasteKitCard(p, { eager = false } = {}) {
 
 /** A section's head in the rails' look (room.css): its heading and the one link to the whole list. */
 function shelfHead(id, title, more) {
-    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}">${esc(more.label)}${kit.icon('chevron')}</a></div>`;
+    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}"><span>${esc(more.label)}</span>${kit.icon('chevron')}</a></div>`;
 }
 
 /** The kinds of paste as quick filters under the newest: the most viewed, then the languages people use most. Each is
@@ -674,7 +674,7 @@ ${p.burn_after_read ? '' : `<section class="section">
   ${require('./comments').commentPanel({ page: comments, user, base: `/p/${pageSlug}`, action: `/p/${pageSlug}/comments`, sort: commentSort, replyId, expandedId, expandedReplies, undoId })}
 </section>`}
 ${!locked && related && related.length ? `<section class="section" id="related">
-  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}">Browse <i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
+  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}"><span>Browse</span><i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
   ${cardGrid(related, { title: 'No related pastes yet', text: 'Related pastes appear here when this one is linked with others.' })}
 </section>` : ''}
 ${!locked && p.visibility === 'public' && p.title ? `<section class="section cm-related" data-ov-related data-q="${esc(p.title)}" data-site="openvibe.community" data-limit="6"></section>` : ''}
@@ -759,7 +759,15 @@ window.addEventListener('DOMContentLoaded', function () {
 }
 
 // ── New paste ────────────────────────────────────────────────
-function newPage({ user, values = {}, error = null, fork = null }) {
+/** The same text (or picture) sent again: open the one already there, or make another with this form's settings. It
+ * wears the shared picker's duplicate row (ov-upload.css and kit.css, both on this page), as the script's notice does. */
+function dupNotice(text, url) {
+    return `<div class="ov-upload__duplicate-actions" role="status" data-dup-notice data-dup-for="text"><p class="ov-upload__duplicate-note">${esc(text)}</p>
+    <a class="ovk-btn ovk-btn--quiet" href="${esc(url)}">Open it</a>
+    <button class="ovk-btn ovk-btn--primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
+}
+
+function newPage({ user, values = {}, error = null, fork = null, duplicate = null }) {
     const v = { title: '', language: 'auto', content: '', visibility: 'public', ...values };
     if (fork) { v.title = v.title || `Fork of ${fork.title || 'paste'}`; v.content = v.content || fork.content || ''; v.language = fork.language || v.language; }
     // Signed out, Private and Lock it do not exist; a failed post can still come back asking for one.
@@ -813,6 +821,7 @@ function newPage({ user, values = {}, error = null, fork = null }) {
 </header>
 ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
 <form class="paste-form" method="post" action="/new" data-new-paste data-lock-network="${esc(config.networkUrl)}"${user ? ` data-subject="${esc(user.subject_id || '')}"` : ''}>
+${duplicate ? dupNotice('You already pasted this.', duplicate.url) : ''}
   <div class="tabs pf-modes" role="tablist" aria-label="What to paste">
     <button type="button" class="tab active" data-tab="text" role="tab" aria-selected="true">${kit.icon('code')} Text or code</button>
     <button type="button" class="tab" data-tab="image" role="tab" aria-selected="false" hidden>${kit.icon('image')} Screenshot</button>
@@ -851,6 +860,7 @@ ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
   <section class="ovk-section pf-options" aria-labelledby="pf-options-h">
     <h2 id="pf-options-h">Options</h2>
     ${kit.switchRow({ name: 'burn_after_read', icon: 'flame', title: 'Burn after reading', line: 'Gone once it is opened', checked: !!v.burn_after_read })}
+    ${user ? '<p class="muted small pf-burn-note" data-lock-burn-note hidden>A locked paste stays until you delete it, so it cannot burn after reading.</p>' : ''}
     ${kit.switchRow({ name: 'is_nsfw', icon: 'eye-off', title: 'Mark as 18+', line: 'Adults only: hidden until a person says they are 18 or older', checked: !!v.is_nsfw })}
     ${lock}
   </section>

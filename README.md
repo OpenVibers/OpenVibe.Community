@@ -696,7 +696,9 @@ in full (no NSFW, no burn-after-read, nothing members-only).
 Cache headers come from `openvibe-shared/cache-policy`: a static file at its current `?v=` hash
 is immutable for a year, any other static file is 5 minutes with a day of stale-while-revalidate,
 pages (rendered for the person reading them), raw and download are `private, no-store`, and
-robots/llms/sitemap are public for 1 h, `/feed.xml` 15 min and the thread feeds 5 min.
+robots/llms/sitemap are public for 1 h, `/feed.xml` 15 min and the thread feeds 5 min. A public
+screenshot (`/p/<slug>/screenshot`) is public for 5 min with `must-revalidate` and a tag taken from the
+stored picture, so a replaced or hidden picture is fetched or refused again rather than shown from a cache.
 
 ## Configuration
 
@@ -885,7 +887,7 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 - Games: https://openvibe.games (OpenVibers/OpenVibe.Games)
 
 <!-- versions:start -->
-- openvibe-contracts: v0.511.0
-- openvibe-sdk: v0.258.0
-- openvibe-shared: v4.542.0
+- openvibe-contracts: v0.515.0
+- openvibe-sdk: v0.261.0
+- openvibe-shared: v4.556.0
 <!-- versions:end -->

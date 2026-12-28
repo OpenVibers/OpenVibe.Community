@@ -12,6 +12,7 @@
  */
 const crypto = require('crypto');
 const { newPublicId, publicIdOfRef, canonicalSlug } = require('./url');
+const preview = require('./preview');
 
 // ── Slugs (the same adjective-noun-number style OpenVibe.Media has always minted) ──
 const SLUG_ADJECTIVES = [
@@ -186,7 +187,7 @@ async function publicNow(db, slugs) {
 
 const INSERT_COLUMNS = ['slug', 'public_id', 'owner_subject', 'origin', 'type', 'title', 'content', 'language', 'visibility',
     'screenshot_url', 'media_ref', 'stream_ref', 'metadata', 'content_hash', 'source_hash', 'burn_after_read', 'forked_from', 'pinned', 'is_nsfw',
-    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id'];
+    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id', 'preview_data'];
 
 // Shared thread ids (common.thread-reference@1, plan-connected-content-1219): a paste is a thread
 // (kind 'paste'), minted once on creation; a fork gets its own. 26 Crockford-base32 chars after the prefix.
@@ -204,6 +205,8 @@ async function insertPaste(db, fields) {
     // Every paste gets its public id once, even a secret one: the column is what a later public title+id
     // address is built from, and it never changes.
     const values = { ...fields, public_id: fields.public_id || newPublicId(), thread_id: await uniqueThreadId(db) };
+    const initialPreview = preview.build(values);
+    values.preview_data = initialPreview ? JSON.stringify(initialPreview) : null;
     const cols = INSERT_COLUMNS.filter((c) => values[c] !== undefined);
     return await db.tx(async () => {
         const info = await db.prepare(`INSERT INTO pastes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`)
@@ -233,6 +236,11 @@ async function updatePaste(db, id, patch, editedBy = null) {
             if (patch[k] === undefined) continue;
             sets.push(`${k} = ?`);
             params.push(patch[k]);
+        }
+        if (['title', 'content', 'language', 'visibility'].some((k) => patch[k] !== undefined)) {
+            sets.push('preview_data = ?');
+            const nextPreview = preview.build({ ...cur, ...patch });
+            params.push(nextPreview ? JSON.stringify(nextPreview) : null);
         }
         const textChanged = ['title', 'content', 'language'].some((k) => patch[k] !== undefined && patch[k] !== cur[k]);
         if (textChanged) {
@@ -461,8 +469,11 @@ async function pruneVisits(db, days = 30) {
     return (await db.prepare("DELETE FROM paste_visits WHERE last_at < datetime('now', ?)").run(`-${days} days`)).changes;
 }
 
-async function setAi(db, pasteId, summary, tags) {
-    await db.prepare('UPDATE pastes SET ai_summary = ?, ai_tags = ?, ai_analyzed_at = ov_now() WHERE id = ?').run(summary, tags, pasteId);
+async function setAi(db, pasteId, summary, tags, bestLines) {
+    const row = await getById(db, pasteId);
+    const suggested = Array.isArray(bestLines) ? preview.build(row, bestLines) : null;
+    const nextPreview = suggested ? JSON.stringify(suggested) : row.preview_data;
+    await db.prepare('UPDATE pastes SET ai_summary = ?, ai_tags = ?, ai_analyzed_at = ov_now(), preview_data = ? WHERE id = ?').run(summary, tags, nextPreview, pasteId);
     return await getById(db, pasteId);
 }
 

@@ -57,6 +57,8 @@ function createCommentPages({ comments, viewers, config }) {
             } while (cursor);
         }
         const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await comments.canRestore(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
+        // Asked last: an achievement Network withdrew (404) or could not answer for (503) meanwhile withholds the page.
+        page.achievement = await comments.achievement(req.viewer, req.params.accessId);
         html(res, threadPage({ accessId: req.params.accessId, page, user: req.user, after, sort, replyId: req.query.reply, expandedId, expandedReplies, error, draft, undoId }), status);
     }
 
@@ -92,8 +94,8 @@ function createCommentPages({ comments, viewers, config }) {
             if (!ACCESS_ID_RE.test(req.params.accessId)) throw notFound();
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw notFound();
-            const page = await comments.get(req.viewer, req.params.accessId, { sort: 'top', limit: 1 });
-            const out = await comments.remove(req.viewer, id, page.thread.ref);
+            // The thread's ref only: an author deletes their own words even while an achievement is withdrawn.
+            const out = await comments.remove(req.viewer, id, await comments.pageRef(req.viewer, req.params.accessId));
             return res.redirect(303, out && out.undo ? `/c/${req.params.accessId}?deleted=${id}#comments` : `/c/${req.params.accessId}#comments`);
         } catch (err) { return failPage(req, res, err, next); }
     }));

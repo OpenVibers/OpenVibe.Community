@@ -95,6 +95,7 @@ function sinceParam(value) {
 }
 
 const undo = require('./undo');
+const preview = require('./preview');
 
 function createPasteService({ db, network = null, media = null, config = {}, limits = {}, pulse = null, indexnow = null, shares = null, review = null } = {}) {
     const L = { ...DEFAULT_LIMITS, ...limits };
@@ -268,6 +269,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             title: titleShown ? p.title : null,
             content: locked ? null : p.content,
             language: locked ? 'text' : p.language,
+            preview: preview.stored(p),
             visibility: p.visibility,
             locked,
             lock: locked ? (p.lock_kind || null) : null,
@@ -650,8 +652,9 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             }
             if (!isOwner(v, p)) {
                 if (p.burn_after_read) {
-                    if (p.views > 0) await spent(p);
-                    await store.bumpViews(db, p.id);
+                    // Counted first, in one statement, and judged by the count it returns (get()'s rule): of two reads at
+                    // the same moment only the first gets the text.
+                    await readOnce(p, null);
                 } else {
                     await countView(v, p, ctx);
                 }
@@ -1178,7 +1181,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (!p) fail(404, 'Paste not found');
             const summary = body.ai_summary == null ? null : String(body.ai_summary).slice(0, 2000);
             const tags = body.ai_tags == null ? null : (typeof body.ai_tags === 'string' ? body.ai_tags : JSON.stringify(body.ai_tags)).slice(0, 2000);
-            const row = await store.setAi(db, p.id, summary, tags);
+            const row = await store.setAi(db, p.id, summary, tags, body.ai_preview_lines);
             pingIndexNow(row);
             return { ok: true, paste: await shapeOne(row, v) };
         },

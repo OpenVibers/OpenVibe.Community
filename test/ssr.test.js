@@ -50,7 +50,7 @@ const { boot, check, done } = require('./helpers/app');
         has(r.text, '<meta name="ov-kit" content="/shared/kit-web.js?v=');
         has(r.text, '<section class="ovk-rail ovk-rail--m" id="latest" aria-labelledby="latest-h">');
         has(r.text, '<h2 id="latest-h">Latest pastes</h2>');
-        has(r.text, '<a class="ovk-rail-more" href="/pastes">See all');
+        has(r.text, '<a class="ovk-rail-more" href="/pastes"><span>See all</span>');
         assert.ok(r.text.includes(`href="/p/${amberSlug}"`) && /<article class="ovk-card ovk-card--post"/.test(r.text), 'a paste is a kit card linking its page');
         has(r.text, 'href="/pastes?sort=views"', 'the most viewed are a quick filter');
         has(r.text, '<details class="ovk-fold" id="api">');

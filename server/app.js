@@ -356,6 +356,7 @@ async function createApp(opts = {}) {
         if (opts.startPasteHashWorker !== false) app.locals.pasteHashTimer = require('./pastes/content-hash').start({ db, media: mediaObjects, screenshots: pasteMedia });
         // What an owner deleted is cleared once its ten minutes of Undo pass (pastes/undo.js).
         if (opts.startPasteUndoSweep !== false) app.locals.pasteUndoTimer = require('./pastes/undo').start({ db, media: pasteMedia });
+        if (opts.startPastePreviewBackfill !== false) app.locals.pastePreviewTimer = require('./pastes/preview').start(db);
         // The same for a comment its author deleted: cleared once its two minutes of Undo pass (comments/undo.js).
         if (opts.startCommentUndoSweep !== false) app.locals.commentUndoTimer = require('./comments/undo').start({ db, media: mediaObjects });
         // The sweep on demand (tests and operators): what passed its undo window by `now` is cleared now.
@@ -936,6 +937,7 @@ async function createApp(opts = {}) {
     const shotsKept = new Map();
     let shotsKeptBytes = 0;
     const SHOTS_KEPT_MAX = 48 * 1024 * 1024;
+    const SHOT_CACHE = 'public, max-age=300, must-revalidate';
     const keepShot = (key, got) => {
         if (!got || !got.body || got.body.length > 4 * 1024 * 1024 || shotsKept.has(key)) return;
         shotsKept.set(key, got);
@@ -959,12 +961,17 @@ async function createApp(opts = {}) {
             // Its reader's other load took the picture after this one was checked: it was read, not missing.
             if (!row && read.take) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             if (!row) return notFound(res);
-            // A public paste's screenshot never changes under this URL, so it is cached like any other
-            // content-addressed asset: the home page shows six of them and each is several hundred KB,
-            // and re-downloading every one on every visit was most of the home page's 4 MB. Anything
-            // whose audience is a person (private, burn-after-read, locked) stays private and uncached.
+            // A public paste's screenshot is kept by browsers for five minutes, then asked about again with its tag (taken
+            // from the stored picture, so a censored, replaced or hidden picture is fetched or refused anew, never shown
+            // from a cache for long). An unchanged one answers 304 without touching Media: the home page shows six, each
+            // several hundred KB. Anything whose audience is a person (private, burn-after-read, locked) stays private
+            // and uncached.
             const shared = row.visibility === 'public' && !Number(row.burn_after_read) && !row.locked;
             const key = shared && (row.media_ref || row.screenshot_url) ? `${row.media_ref || row.screenshot_url}|${variant ? `${variant.w}:${variant.fmt}` : ''}` : null;
+            const tag = key ? `"s-${crypto.createHash('sha256').update(key).digest('base64url').slice(0, 27)}"` : null;
+            if (tag && String(req.get('if-none-match') || '').split(',').map((x) => x.trim().replace(/^W\//, '')).includes(tag)) {
+                return res.status(304).set('Cache-Control', SHOT_CACHE).set('ETag', tag).set('X-Content-Type-Options', 'nosniff').end();
+            }
             let got = key ? shotsKept.get(key) : null;
             if (!got) {
                 got = await app.locals.pasteMedia.bytes(row, variant);
@@ -974,7 +981,8 @@ async function createApp(opts = {}) {
             // The first reader's held picture: it is theirs once, and the paste goes with it.
             if (read.take && !await read.take()) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             res.set('X-Content-Type-Options', 'nosniff')
-                .set('Cache-Control', shared ? cache.assetHeaders('screenshot.png', { hashed: true }) : cache.htmlHeaders({ private: true }));
+                .set('Cache-Control', tag ? SHOT_CACHE : cache.htmlHeaders({ private: true }));
+            if (tag) res.set('ETag', tag);
             res.type(got.type || 'application/octet-stream').send(got.body);
         } catch (err) {
             if (err.status === 410) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
@@ -1046,10 +1054,12 @@ async function createApp(opts = {}) {
         try {
             const out = await source.createPaste({
                 title: values.title, content: values.content, language: values.language, visibility: values.visibility,
-                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw,
+                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw, keep_both: !!b.keep_both,
             }, ctxOf(req));
             const slug = (out && (out.slug || (out.paste && out.paste.slug))) || null;
             if (!slug) throw new Error('Paste service returned no slug');
+            // The same text again opens nothing yet: the old paste keeps its own settings, so the form stays with this one's.
+            if (out.duplicate) return html(res, pages.newPage({ user: req.user, values, duplicate: { url: out.url || `/p/${encodeURIComponent(slug)}` } }));
             catalog.reset();
             return res.redirect(303, `/p/${encodeURIComponent(slug)}`);
         } catch (err) {
