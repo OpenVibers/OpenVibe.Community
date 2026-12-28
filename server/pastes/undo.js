@@ -17,7 +17,7 @@ async function purgeDue(db, { media = null, now = Date.now(), limit = 50, log = 
         AND deleted_at IS NOT NULL ORDER BY purge_after LIMIT ?`).all(stamp(now), limit);
     let purged = 0;
     for (const r of rows) {
-        const n = (await db.prepare(`UPDATE pastes SET content = NULL, screenshot_url = NULL, metadata = NULL, ai_summary = NULL,
+        const n = (await db.prepare(`UPDATE pastes SET content = NULL, screenshot_url = NULL, metadata = NULL, ai_summary = NULL, preview_data = NULL,
             ai_tags = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL`).run(r.id)).changes;
         if (!n) continue;
         purged++;
