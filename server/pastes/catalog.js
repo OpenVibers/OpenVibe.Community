@@ -138,9 +138,11 @@ const _ofType = (type) => (p) => (type === 'all' ? true : type === 'images' ? p.
  * sort and the language filter are answered from the recent window.
  */
 async function browse(query = {}, ctx = {}, view = {}) {
-    const { q, sort, lang, page, type, from } = normalizeBrowseQuery(query);
+    const asked = normalizeBrowseQuery(query);
+    const { q, sort, lang, type, from } = asked;
+    let { page } = asked;
     const origin = FROM[from] ? { origin: FROM[from] } : {};
-    const offset = (page - 1) * PER_PAGE;
+    let offset = (page - 1) * PER_PAGE;
     let pastes, total, windowed = false, foldable = false, hidden = 0;
 
     // The window never throws (an unavailable store yields the stale list or []): an empty one is asked of the store
@@ -152,6 +154,13 @@ async function browse(query = {}, ctx = {}, view = {}) {
         // cards. Past the window the store's own pages follow, never folded, so no paste shows twice or goes missing.
         const folded = alike.fold(head, view);
         const cards = folded.filter((p) => !p.alike_in).length;
+        // ?open=<key> with no page named (the link the feed builds from GET /api/v1/activity's alike mark) lands on the page
+        // where that group's newest card stands: on page 1 a group whose head is the 31st card would open nothing. A page
+        // named in the address is the page given (the list's own "N more like this" links carry theirs).
+        if (view.open && (query.page == null || query.page === '')) {
+            const at = folded.filter((p) => !p.alike_in).findIndex((p) => p.alike_open);
+            if (at >= 0) { page = Math.floor(at / PER_PAGE) + 1; offset = (page - 1) * PER_PAGE; }
+        }
         hidden = head.length - cards;
         pastes = alike.firstCards(folded, PER_PAGE, offset);
         total = head.length;

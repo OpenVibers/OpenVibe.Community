@@ -2,7 +2,8 @@
 /**
  * GET /api/v1/activity marks pastes that are alike (server/activity/service.js markAlike): each paste entry carries
  * `alike` ({ key, count } from server/pastes/alike.js groups, or null when it stands alone), worked out over the newest
- * window /pastes folds (an entry older than it is null: its key would open nothing), so the feed (OpenVibe.Network collects this) can stand the thirteen
+ * window /pastes folds (an entry older than it is null: its key would open nothing; /pastes?open=<key> lands on the page of
+ * the group's newest card), so the feed (OpenVibe.Network collects this) can stand the thirteen
  * Muse invite codes of 12-28 as one card too. Private, unlisted and locked pastes never count toward a public mark.
  */
 const assert = require('assert');
@@ -141,6 +142,35 @@ const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOStrin
         const page = ids((await t.get(`/pastes?open=${k}`)).text);
         assert.deepStrictEqual(page.filter((s) => kappa.includes(s)), [], '/pastes opens nothing for them now');
         await opens(items);
+    });
+
+    await check('activity-alike-head-past-page-one: a group whose newest card stands on /pastes page 2 opens from the feed\'s link', async () => {
+        const catalog = require('../server/pastes/catalog');
+        const ids = (html) => [...html.matchAll(/data-ov-view="community:paste:([\w-]+)"/g)].map((m) => m[1]);
+        // Three alike codes, then 30 newer unrelated pastes (same second, higher ids: newer in list order): all inside the
+        // 200-paste window, the group's newest card the 31st, on page 2 of /pastes (24 cards a page).
+        const lambda = [];
+        for (const title of ['Lambda invite code LM12AB — 3 uses left', 'Lambda invite code LM34CD — free', 'Lambda invite code LM56EF — last one']) {
+            lambda.unshift((await add(0, title, { prefix: 'lm' })).slug);
+        }
+        for (let i = 0; i < 30; i++) await add(0, `Later note ${i}`, { content: `later ${i}`, prefix: 'ln' });
+        const marked = (await activity('limit=1000')).filter((i) => lambda.includes(i.id));
+        assert.strictEqual(marked.length, 3);
+        const k = marked[0].alike && marked[0].alike.key;
+        assert.ok(k && marked.every((i) => i.alike && i.alike.key === k && i.alike.count === 2), 'inside the window: one group of three');
+        catalog.reset();
+        const r = await t.get(`/pastes?open=${k}`);
+        assert.strictEqual(r.status, 200);
+        const shown = ids(r.text);
+        assert.deepStrictEqual(shown.filter((s) => lambda.includes(s)), lambda, `/pastes?open=${k} shows all three, newest first`);
+        assert.ok(r.text.includes(`id="alike-${k}"`), 'the #alike-<key> anchor is on the page it lands on');
+        // The page it lands on is page 2, and says so (its pager and canonical), not page 1 with the group hung under it.
+        assert.ok(!shown.includes(ids((await t.get('/pastes')).text)[0]), 'not page 1');
+        assert.ok(/rel="canonical" href="[^"]*\/pastes\?page=2"/.test(r.text), 'the canonical names page 2');
+        // A page someone asked for is the page they get: page 1 named in the address opens nothing on it.
+        catalog.reset();
+        const one = ids((await t.get(`/pastes?page=1&open=${k}`)).text);
+        assert.deepStrictEqual(one.filter((s) => lambda.includes(s)), [], 'page=1 named: the group stays on its own page');
     });
 
     await t.close();
