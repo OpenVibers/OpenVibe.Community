@@ -344,7 +344,7 @@ const pastesApiModule = require('../server/pastes/api');
         assert.strictEqual((await call(`/p/${slug}/screenshot`, { cookie: alexJwt })).status, 200, 'the owner too');
     });
 
-    await check('a public screenshot is cached like an asset; a members-only one never is', async () => {
+    await check('a public screenshot is cached a short while; a members-only one never is', async () => {
         const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from([0xff, 0xda, 0x00, 0x04, 0x00, 0x00]), Buffer.from('PIXELS'), Buffer.from([0xff, 0xd9])]);
         const fd = new FormData();
         fd.append('title', 'Shot for everyone');
@@ -355,7 +355,7 @@ const pastesApiModule = require('../server/pastes/api');
         assert.strictEqual(made.status, 201, made.text);
         const got = await call(`/p/${made.json().slug}/screenshot`);
         assert.strictEqual(got.status, 200);
-        assert.strictEqual(got.headers.get('cache-control'), 'public, max-age=31536000, immutable', 'a public screenshot is an immutable asset');
+        assert.strictEqual(got.headers.get('cache-control'), 'public, max-age=300, must-revalidate', 'a public screenshot is cached a short while, then asked about again');
     });
 
     await check('a card asks for a 320/640 webp variant through the same proxy, and the first above the fold is eager', async () => {
@@ -378,7 +378,7 @@ const pastesApiModule = require('../server/pastes/api');
         const at320 = await call(`/p/${slug}/screenshot?w=320&fmt=webp`);
         assert.strictEqual(at320.status, 200);
         assert.strictEqual(at320.headers.get('content-type'), 'image/webp');
-        assert.strictEqual(at320.headers.get('cache-control'), 'public, max-age=31536000, immutable', 'a public card variant is immutable too');
+        assert.strictEqual(at320.headers.get('cache-control'), 'public, max-age=300, must-revalidate', 'a public card variant too');
         assert.ok(at320.text.includes('WEBP-320-webp'), 'the proxy asked Media for the 320 webp variant');
         assert.strictEqual((await call(`/p/${slug}/screenshot?w=1000&fmt=webp`)).status, 400, 'only the two card widths are accepted');
     });

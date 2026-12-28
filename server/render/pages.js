@@ -859,6 +859,7 @@ ${duplicate ? dupNotice('You already pasted this.', duplicate.url) : ''}
   <section class="ovk-section pf-options" aria-labelledby="pf-options-h">
     <h2 id="pf-options-h">Options</h2>
     ${kit.switchRow({ name: 'burn_after_read', icon: 'flame', title: 'Burn after reading', line: 'Gone once it is opened', checked: !!v.burn_after_read })}
+    ${user ? '<p class="muted small pf-burn-note" data-lock-burn-note hidden>A locked paste stays until you delete it, so it cannot burn after reading.</p>' : ''}
     ${kit.switchRow({ name: 'is_nsfw', icon: 'eye-off', title: 'Mark as 18+', line: 'Adults only: hidden until a person says they are 18 or older', checked: !!v.is_nsfw })}
     ${lock}
   </section>
