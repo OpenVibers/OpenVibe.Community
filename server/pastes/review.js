@@ -74,10 +74,19 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
      * canView reopen it. Members, pending transfers and access requests are removed for the same reason.
      */
     async function closeShares(db, paste) {
-        await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
+        await closeAudience(db, paste);
         await db.prepare("DELETE FROM share_members WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
         await db.prepare("UPDATE share_transfers SET state = 'cancelled' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
         await db.prepare("UPDATE share_access_requests SET state = 'dismissed' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
+    }
+
+    /**
+     * A review that could not answer only makes the share row private: the people it names, a pending transfer and
+     * access requests stay, so a retry that clears the picture gives it back to the same people. While it is pending,
+     * canViewPaste lets only its owner in, and a transfer cannot be accepted (sharing.js onOwnerChange).
+     */
+    async function closeAudience(db, paste) {
+        await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
     }
 
     /** A paste the review closed is not public, so its board thread is hidden (a retry that clears it decides again). */
@@ -134,7 +143,7 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
                     review_requested_visibility = CASE WHEN ${RECORD_NOW} THEN visibility ELSE review_requested_visibility END,
                     review_requested_nsfw = CASE WHEN ${RECORD_NOW} THEN is_nsfw ELSE review_requested_nsfw END,
                     visibility = 'private', is_nsfw = 1, review_status = 'pending', updated_at = ov_now() WHERE id = ?`).run(paste.id);
-            await closeShares(db, paste).catch(() => {});
+            await closeAudience(db, paste).catch(() => {});
             // Not swallowed: a thread left on the board would publish what was said under a private paste.
             await hideThread(db, paste);
             log.warn(`[Pastes] ${paste.slug}: review failed, the paste stays private and pending (${String((err && err.message) || err).slice(0, 200)})`);

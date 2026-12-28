@@ -321,11 +321,13 @@ function reactionBar(p, base, page, catalogue = []) {
 }
 
 const pasteField = (value = '') => `<label class="field"><span>Pastes (optional: up to 4 paste links or codes, separated by spaces)</span><input type="text" name="pastes" maxlength="400" value="${esc(value || '')}" placeholder="https://openvibe.community/p/…"></label>`;
-const imageField = (on, space) => (on ? `<div class="field attachments-field"><span>Images (optional, up to 4; PNG, JPEG, GIF or WebP, 8 MB each)</span>
-<div data-attachment-upload data-space="${esc(space.slug)}"></div>
+/** The images a refused post had, ticked so the next send keeps them (untick one to leave it out; no JS needed). */
+const keptImages = (kept = []) => (kept.length ? `<p class="muted small">${kept.length === 1 ? 'Your image is still attached.' : 'Your images are still attached.'} Untick one to leave it out.</p><div class="chips">${kept.map((a) => `<label class="kept-image"><input type="checkbox" name="attachments" value="${esc(a.media_id)}" checked data-attachment-kept><img src="${esc(a.url)}" alt="${esc(a.alt || a.filename || 'Image')}" width="56" height="56" loading="lazy" decoding="async"></label>`).join('')}</div>` : '');
+const imageField = (on, space, kept = []) => (on ? `<div class="field attachments-field"><span>Images (optional, up to 4; PNG, JPEG, GIF or WebP, 8 MB each)</span>
+${keptImages(kept)}<div data-attachment-upload data-space="${esc(space.slug)}"></div>
 <p class="muted small" data-attachment-status role="status" aria-live="polite"></p>
 <noscript><p class="muted small">Choosing images needs JavaScript; the rest of this form works without it.</p></noscript>
-</div>` : '');
+</div>` : keptImages(kept));
 
 function voteForm(base, thread, viewer) {
     if (!viewer.can_vote) return `<div class="vote"><span class="vote-score" title="Score">${num(thread.score)}</span></div>`;
@@ -352,7 +354,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
+function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, kept = [], reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -362,7 +364,7 @@ function threadPage({ achievement = null, space, thread, posts, page, pages, per
         ? `<form class="paste-form reply-form" method="post" action="${esc(base)}/reply" id="reply" data-ovc-compose data-ovc-skin="classic" data-ovc-preset="comment" data-ovc-preview="/api/forum/preview">
     ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
     <label class="field"><span class="sr-only">Reply (Markdown)</span><textarea name="body" rows="4" maxlength="40000" required placeholder="Write a reply…">${esc(draft)}</textarea></label>
-    ${imageField(attachmentsEnabled, space)}
+    ${imageField(attachmentsEnabled, space, kept)}
     ${pasteField()}
     <div class="form-actions"><button class="btn btn-primary" type="submit"><i class="ovg-fill" data-ov-icon="reply" aria-hidden="true"></i> Reply</button><span class="muted small">**bold**, *italic*, \`code\`, \`\`\` blocks, [links](https://…), &gt; quotes and lists.</span></div>
   </form>`
@@ -427,7 +429,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
 }
 
 // ── /forum/:space/new ────────────────────────────────────────────
-function newThreadPage({ space, user, values = {}, error = null, categories = [], attachments = false }) {
+function newThreadPage({ space, user, values = {}, error = null, categories = [], attachments = false, kept = [] }) {
     const categoryField = categories.length ? `<label class="field"><span>Category</span><select name="category"><option value="">None</option>${categories.map((c) => `<option value="${esc(c.slug)}"${values.category === c.slug ? ' selected' : ''}>${esc(c.name)}${c.description ? ` — ${esc(c.description)}` : ''}</option>`).join('')}</select></label>` : '';
     const form = user ? `<form class="paste-form" method="post" action="/forum/${esc(space.slug)}/new" data-ovc-compose data-ovc-skin="classic" data-ovc-preset="post" data-ovc-preview="/api/forum/preview" data-ovc-user="${esc(JSON.stringify({ display_name: user.display_name || user.username || 'you' }))}">
   ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
@@ -435,7 +437,7 @@ function newThreadPage({ space, user, values = {}, error = null, categories = []
   <label class="field"><span>Title</span><input type="text" name="title" minlength="3" maxlength="200" required value="${esc(values.title || '')}" placeholder="What is it about?"></label>
   ${categoryField}
   <label class="field"><span>Post (Markdown)</span><textarea name="body" rows="14" maxlength="40000" required placeholder="Say it, own it.">${esc(values.body || '')}</textarea></label>
-  ${imageField(attachments, space)}
+  ${imageField(attachments, space, kept)}
   ${pasteField(values.pastes)}
   ${labelsUi.picker({ current: values.labels || [], id: 'new-labels' })}
   <label class="check"><input type="checkbox" name="members_only" value="1"${values.members_only ? ' checked' : ''}> Only my OpenVibe.VIP members can read and reply</label>

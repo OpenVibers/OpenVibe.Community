@@ -810,6 +810,20 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /** Whether images can be attached (Media and the service principal are configured). */
         attachmentsEnabled: () => !!(media && media.configured),
 
+        /**
+         * The images a refused post named that are still this person's own and on no post (at most four, in order),
+         * so the form shown again keeps them. Any other id is left out. → [attachment]
+         */
+        async keptUploads(v, list) {
+            if (!person(v) || !Array.isArray(list)) return [];
+            const out = [];
+            for (const id of [...new Set(list.map(String))].filter((x) => MED_ID.test(x)).slice(0, ATTACH_MAX)) {
+                const r = await db.prepare('SELECT * FROM attachments WHERE media_id = ? AND owner_subject = ? AND post_id IS NULL').get(id, v.subject);
+                if (r) out.push(shapeAttachment(r));
+            }
+            return out;
+        },
+
         /** Spaces this viewer can open, with thread counts (members-only ones carry members_only). */
         async listSpaces(v) {
             const vis = ['public'];
