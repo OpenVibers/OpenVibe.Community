@@ -172,9 +172,6 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; color: var(-
 .form-status { min-height: 1.2em; margin: 0; color: var(--text-secondary); }
 .form-status.error { color: var(--danger-text, var(--danger)); }
 .alert { border-radius: 9px; padding: 10px 14px; border: 1px solid var(--border); background: var(--bg-card); }
-.pf-dup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
-.pf-dup p { flex: 1 1 100%; margin: 0; }
-.pf-dup .btn { min-height: 44px; }
 .alert-error { border-color: var(--danger); color: var(--danger-text, var(--danger)); }
 
 /* ── New paste (the owner, 11-09: minimalist, modern, app-like): a titled code box, one row of choices, the

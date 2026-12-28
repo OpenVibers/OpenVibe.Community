@@ -759,11 +759,12 @@ window.addEventListener('DOMContentLoaded', function () {
 }
 
 // ── New paste ────────────────────────────────────────────────
-/** The same text (or picture) sent again: open the one already there, or make another with this form's settings. */
+/** The same text (or picture) sent again: open the one already there, or make another with this form's settings. It
+ * wears the shared picker's duplicate row (ov-upload.css and kit.css, both on this page), as the script's notice does. */
 function dupNotice(text, url) {
-    return `<div class="alert pf-dup" role="status" data-dup-notice data-dup-for="text"><p>${esc(text)}</p>
-    <a class="btn" href="${esc(url)}">Open it</a>
-    <button class="btn btn-primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
+    return `<div class="ov-upload__duplicate-actions" role="status" data-dup-notice data-dup-for="text"><p class="ov-upload__duplicate-note">${esc(text)}</p>
+    <a class="ovk-btn ovk-btn--quiet" href="${esc(url)}">Open it</a>
+    <button class="ovk-btn ovk-btn--primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
 }
 
 function newPage({ user, values = {}, error = null, fork = null, duplicate = null }) {

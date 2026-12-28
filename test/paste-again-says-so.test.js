@@ -47,11 +47,16 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
             const again = await postNew({ title: 'Notes, for one reader', content: 'SAME-TEXT-NO-JS', visibility: 'unlisted', burn_after_read: '1' });
             assert.strictEqual(again.status, 200, 'the form comes back instead of opening the old paste');
             assert.ok(again.text.includes('You already pasted this.'), 'it says so');
-            const open = again.text.match(/<a class="btn" href="([^"]+)">Open it<\/a>/);
+            const open = again.text.match(/<a class="ovk-btn ovk-btn--quiet" href="([^"]+)">Open it<\/a>/);
             assert.ok(open, 'with Open it');
             const canonical = await require('../server/pastes/store').canonicalForRef(t.db, slugOf(firstAt));
             assert.strictEqual(slugOf(open[1]), canonical, 'Open it goes to the paste already there');
-            assert.match(again.text, /<button class="btn btn-primary" type="submit" name="keep_both" value="1">Create another<\/button>/);
+            assert.match(again.text, /<button class="ovk-btn ovk-btn--primary" type="submit" name="keep_both" value="1">Create another<\/button>/);
+            // The notice wears the shared picker's duplicate row (wraps, 44 px on touch), whose styles this page loads,
+            // so the home page's stylesheet budget carries no rules of its own for it.
+            assert.match(again.text, /<div class="ov-upload__duplicate-actions" role="status" data-dup-notice data-dup-for="text"><p class="ov-upload__duplicate-note">/);
+            assert.match(again.text, /<link[^>]+href="[^"]*ov-upload\.css[^"]*"/, 'the page loads the picker\'s styles');
+            assert.match(again.text, /<link[^>]+href="[^"]*kit\.css[^"]*"/, 'and the kit\'s buttons');
             assert.ok(again.text.includes('value="Notes, for one reader"'), 'the form keeps the new title');
             const made = await postNew({ title: 'Notes, for one reader', content: 'SAME-TEXT-NO-JS', visibility: 'unlisted', burn_after_read: '1', keep_both: '1' });
             assert.strictEqual(made.status, 303, made.text.slice(0, 200));

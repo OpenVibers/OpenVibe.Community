@@ -489,15 +489,15 @@
       function sayDuplicate(out, sentMode, sentDraft) {
         var old = $('[data-dup-notice]', form); if (old) old.remove();
         var box = document.createElement('div');
-        box.className = 'alert pf-dup'; box.setAttribute('role', 'status'); box.setAttribute('data-dup-notice', '');
+        box.className = 'ov-upload__duplicate-actions'; box.setAttribute('role', 'status'); box.setAttribute('data-dup-notice', '');
         box.setAttribute('data-dup-for', sentMode);
-        var line = document.createElement('p');
+        var line = document.createElement('p'); line.className = 'ov-upload__duplicate-note';
         line.textContent = sentMode === 'image' ? 'You already uploaded this image.' : 'You already pasted this.';
         var open = document.createElement('a');
-        open.className = 'btn'; open.textContent = 'Open it';
+        open.className = 'ovk-btn ovk-btn--quiet'; open.textContent = 'Open it';
         open.href = (out && (out.url || (out.paste && out.paste.url))) || '/p/' + encodeURIComponent(out.slug || (out.paste && out.paste.slug) || '');
         var another = document.createElement('button');
-        another.type = 'button'; another.className = 'btn btn-primary'; another.textContent = 'Create another';
+        another.type = 'button'; another.className = 'ovk-btn ovk-btn--primary'; another.textContent = 'Create another';
         another.addEventListener('click', function () {
           box.remove();
           if (draft !== sentDraft || mode !== sentMode) return;
