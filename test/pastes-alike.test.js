@@ -69,13 +69,13 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
     });
 
     let key;
-    await check('folding: the adverts stand as one card, the newest, with "10 more like this"; the page still holds all 24', async () => {
+    await check('folding: the adverts stand as one card, the newest, with "10 more like this"; the page fills up with the rest', async () => {
         const r = await t.get('/pastes');
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes(`${TOTAL} pastes by people`), 'the count at the top counts every paste');
-        assert.deepStrictEqual(mores(r.text).sort((a, b) => a - b), [2, 10]);
-        assert.strictEqual(cards(r.text) + 10 + 2, 24, 'every paste of the page is a card or behind one');
-        assert.strictEqual((r.text.match(/invite code/g) || []).length, 1);
+        assert.deepStrictEqual(mores(r.text).sort((a, b) => a - b), [2, 2, 2, 10], 'the adverts, Alex\'s notes, the Korean and the Chinese');
+        assert.strictEqual(cards(r.text) + 10 + 2 + 2 + 2, TOTAL, 'every paste is a card or behind one: 18 cards, one page');
+        assert.strictEqual((r.text.match(/invite code/g) || []).length, 1 + 3, 'one card, and the three from 8 days ago');
         assert.strictEqual((r.text.match(/hello there friends/g) || []).length, 4, 'the short line is never folded');
         key = /href="\/pastes\?open=([0-9a-f]{16})#alike-\1"[^>]*>10 more like this/.exec(r.text)[1];
         assert.ok(r.text.includes(`<article id="alike-${key}" class="card" data-ov-view="community:paste:alike-1">`), 'the newest stands for them');
@@ -84,21 +84,22 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
 
     await check('unfolding: the plain link opens the 11 in place, in time order; "Show less" folds them again', async () => {
         const r = await t.get(`/pastes?open=${key}`);
-        assert.strictEqual((r.text.match(/invite code/g) || []).length, 11);
-        assert.deepStrictEqual(mores(r.text), [2]);
+        assert.strictEqual((r.text.match(/invite code/g) || []).length, 11 + 3);
+        assert.deepStrictEqual(mores(r.text), [2, 2, 2]);
         assert.ok(r.text.includes(`href="/pastes#alike-${key}" aria-expanded="true">Show less`));
         const order = [...r.text.matchAll(/data-ov-view="community:paste:alike-(\d+)"/g)].map((m) => Number(m[1]));
         assert.deepStrictEqual(order.slice(0, 14), [1, 12, 2, 13, 3, 14, 4, 5, 6, 7, 8, 9, 10, 11], 'newest first, Sam\'s notes in their places');
-        assert.strictEqual(cards(r.text) + 2, 24);        const bad = await t.get(`/pastes?open=${encodeURIComponent('"><script>')}`);
-        assert.deepStrictEqual(mores(bad.text).sort((x, y) => x - y), [2, 10], 'a malformed key opens nothing');
+        assert.strictEqual(cards(r.text) + 6, TOTAL);
+        const bad = await t.get(`/pastes?open=${encodeURIComponent('"><script>')}`);
+        assert.deepStrictEqual(mores(bad.text).sort((x, y) => x - y), [2, 2, 2, 10], 'a malformed key opens nothing');
         assert.ok(!bad.text.includes('"><script>'));
     });
 
-    await check('paging: every paste is on exactly one page; Korean and Chinese fold, 8-day-old adverts do not', async () => {
-        const r = await t.get('/pastes?page=2');
-        assert.deepStrictEqual(mores(r.text), [2, 2], 'Korean 3 and Chinese 3');
-        assert.strictEqual(cards(r.text) + 4, TOTAL - 24, 'the rest: one predict-the-future, 3 + 3 adverts and 3 old ones');
-        assert.strictEqual((r.text.match(/free invite code/g) || []).length, 3, 'older than 7 days: each its own card');
+    await check('paging: the 34 fold to 18 cards, one page; Korean and Chinese fold, 8-day-old adverts do not', async () => {
+        const r = await t.get('/pastes');
+        assert.ok(!r.text.includes('rel="next"'), 'one page of cards');
+        assert.strictEqual((r.text.match(/free invite code/g) || []).length, 1 + 3, 'older than 7 days: each its own card');
+        assert.strictEqual((await t.get('/pastes?page=2')).text.match(/class="card-link"/g), null, 'nothing is left for page 2');
         const p1 = await t.get('/api/pastes?limit=24&offset=0&type=paste'), p2 = await t.get('/api/pastes?limit=24&offset=24&type=paste');
         const slugs = [...p1.json().pastes, ...p2.json().pastes].map((p) => p.slug);
         assert.strictEqual(new Set(slugs).size, TOTAL);
@@ -107,7 +108,7 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
     await check('the owner\'s view: Alex sees each of his own notes; the adverts stay folded for him', async () => {
         const r = await t.get('/pastes', { cookies: [`ov_token=${alexJwt}`] });
         assert.strictEqual((r.text.match(/daily standup/g) || []).length, 3);
-        assert.deepStrictEqual(mores(r.text), [10]);
+        assert.deepStrictEqual(mores(r.text), [10, 2, 2]);
         const anon = await t.get('/pastes');
         assert.strictEqual((anon.text.match(/daily standup/g) || []).length, 1, 'to everyone else, one card');
     });
@@ -120,7 +121,7 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
         assert.deepStrictEqual(mores(again.text), []);
         assert.ok(again.text.includes('every=0">Stack pastes that are alike'));
         await t.get('/pastes?every=0');
-        assert.deepStrictEqual(mores((await t.get('/pastes')).text).sort((a, b) => a - b), [2, 10]);
+        assert.deepStrictEqual(mores((await t.get('/pastes')).text).sort((a, b) => a - b), [2, 2, 2, 10]);
     });
 
     await check('the home\'s Latest pastes: one advert card with "10 more like this", opening in place on /', async () => {
@@ -203,10 +204,10 @@ const mores = (html) => [...html.matchAll(/>(\d+) more like this</g)].map((m) =>
         assert.deepStrictEqual(mores(streams.text), []);
         const all = await t.get('/pastes?from=all&type=pastes');
         assert.strictEqual(count(all.text), 3 + 1, 'in all: the three from streams apart, the people\'s three as one card');
-        assert.deepStrictEqual(mores(all.text), [2]);
+        assert.deepStrictEqual(mores(all.text), [2, 2], 'and the home test\'s three adverts, one card on the whole list');
         const people = await t.get('/pastes');
         assert.strictEqual(count(people.text), 1, 'people\'s lens: still one card');
-        assert.deepStrictEqual(mores(people.text), [2]);
+        assert.deepStrictEqual(mores(people.text), [2, 2]);
         const search = await t.get(`/pastes?from=streams&q=${encodeURIComponent('Moment from the stream')}`);
         assert.deepStrictEqual(ids(search.text).filter((id) => id.startsWith('alike-ai-')).sort(), ['alike-ai-0', 'alike-ai-1', 'alike-ai-2'], 'a search never folds');
         const api = (await t.get('/api/pastes?origin=ai&type=paste')).json();
