@@ -356,6 +356,7 @@ async function createApp(opts = {}) {
         if (opts.startPasteHashWorker !== false) app.locals.pasteHashTimer = require('./pastes/content-hash').start({ db, media: mediaObjects, screenshots: pasteMedia });
         // What an owner deleted is cleared once its ten minutes of Undo pass (pastes/undo.js).
         if (opts.startPasteUndoSweep !== false) app.locals.pasteUndoTimer = require('./pastes/undo').start({ db, media: pasteMedia });
+        if (opts.startPastePreviewBackfill !== false) app.locals.pastePreviewTimer = require('./pastes/preview').start(db);
         // The same for a comment its author deleted: cleared once its two minutes of Undo pass (comments/undo.js).
         if (opts.startCommentUndoSweep !== false) app.locals.commentUndoTimer = require('./comments/undo').start({ db, media: mediaObjects });
         // The sweep on demand (tests and operators): what passed its undo window by `now` is cleared now.

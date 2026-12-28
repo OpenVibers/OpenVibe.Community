@@ -8,7 +8,7 @@
  *     names the paste or shows its picture;
  *   - a picture the image review hides, or keeps pending when Vision is down, leaves Search on the next scan;
  *   - what the previous release left open (a status gated, an account erased before this change) is closed by
- *     migrations/0054_closed_paste_backfill.sql.
+ *     migrations/0055_closed_paste_backfill.sql.
  */
 const http = require('http');
 const crypto = require('crypto');
@@ -208,7 +208,7 @@ function startVip() {
     // The previous release gated a status without touching its paste, and erased an account without touching its
     // pastes' board threads: the backfill closes what it left.
     await check('the backfill closes what the previous release left: gated statuses and erased accounts\' board threads', async () => {
-        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0054_closed_paste_backfill.sql'), 'utf8');
+        const sql = fs.readFileSync(path.join(__dirname, '../migrations/0055_closed_paste_backfill.sql'), 'utf8');
         const replay = async () => await t.db.asOwner((owner) => owner.exec(sql));
         const revision = async (slug) => Number((await t.db.prepare("SELECT revision FROM shares WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").get(slug)).revision);
         // A status thread gated as the previous release did: the gate alone.

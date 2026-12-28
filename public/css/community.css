@@ -785,3 +785,14 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 
 /* Task 82 (12-16): Latest pastes title links show keyboard focus (#970). */
 .ovk-card-link:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+
+/* The printed bar on a phone: the whole name and all three controls fit before the fitter runs. */
+@media (max-width: 400px) {
+  #navbar-mount > .openvibe-navbar[data-ov-hydrate] .openvibe-navbar-brand { gap: 2px; padding: 0; }
+  #navbar-mount > .openvibe-navbar[data-ov-hydrate] .ovnav-brand { gap: 6px; padding: 0 2px 0 0; }
+  #navbar-mount > .openvibe-navbar[data-ov-hydrate] .name { font-size: 17.5px; }
+  #navbar-mount > .openvibe-navbar[data-ov-hydrate] .ovnav-search { box-sizing: border-box; display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; }
+}
+/* Shared's first paint draws icons 24 px without .ovg: size them as .ovg does, so a cell's own size still wins. */
+:where(i[data-ov-drawn]) { display: inline-block; width: 1.15em; height: 1.15em; line-height: 1; vertical-align: -.18em; }
+:where(i[data-ov-drawn]) > svg { display: block; width: 100%; height: 100%; }
