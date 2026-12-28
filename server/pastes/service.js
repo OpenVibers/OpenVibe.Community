@@ -650,8 +650,9 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             }
             if (!isOwner(v, p)) {
                 if (p.burn_after_read) {
-                    if (p.views > 0) await spent(p);
-                    await store.bumpViews(db, p.id);
+                    // Counted first, in one statement, and judged by the count it returns (get()'s rule): of two reads at
+                    // the same moment only the first gets the text.
+                    await readOnce(p, null);
                 } else {
                     await countView(v, p, ctx);
                 }

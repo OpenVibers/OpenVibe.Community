@@ -759,7 +759,15 @@ window.addEventListener('DOMContentLoaded', function () {
 }
 
 // ── New paste ────────────────────────────────────────────────
-function newPage({ user, values = {}, error = null, fork = null }) {
+/** The same text (or picture) sent again: open the one already there, or make another with this form's settings. It
+ * wears the shared picker's duplicate row (ov-upload.css and kit.css, both on this page), as the script's notice does. */
+function dupNotice(text, url) {
+    return `<div class="ov-upload__duplicate-actions" role="status" data-dup-notice data-dup-for="text"><p class="ov-upload__duplicate-note">${esc(text)}</p>
+    <a class="ovk-btn ovk-btn--quiet" href="${esc(url)}">Open it</a>
+    <button class="ovk-btn ovk-btn--primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
+}
+
+function newPage({ user, values = {}, error = null, fork = null, duplicate = null }) {
     const v = { title: '', language: 'auto', content: '', visibility: 'public', ...values };
     if (fork) { v.title = v.title || `Fork of ${fork.title || 'paste'}`; v.content = v.content || fork.content || ''; v.language = fork.language || v.language; }
     // Signed out, Private and Lock it do not exist; a failed post can still come back asking for one.
@@ -813,6 +821,7 @@ function newPage({ user, values = {}, error = null, fork = null }) {
 </header>
 ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
 <form class="paste-form" method="post" action="/new" data-new-paste data-lock-network="${esc(config.networkUrl)}"${user ? ` data-subject="${esc(user.subject_id || '')}"` : ''}>
+${duplicate ? dupNotice('You already pasted this.', duplicate.url) : ''}
   <div class="tabs pf-modes" role="tablist" aria-label="What to paste">
     <button type="button" class="tab active" data-tab="text" role="tab" aria-selected="true">${kit.icon('code')} Text or code</button>
     <button type="button" class="tab" data-tab="image" role="tab" aria-selected="false" hidden>${kit.icon('image')} Screenshot</button>
