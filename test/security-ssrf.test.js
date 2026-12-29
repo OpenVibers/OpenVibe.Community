@@ -43,6 +43,7 @@ const INVENTORY = {
     'server/observability.js': [1, '/api/ready probes of the configured Media health URL'],
     'server/pulse/consumer.js': [2, 'Events subscriptions API (EVENTS_URL) with a service token; the remaining consumer handles revocations, blocks, VIP and account data only'],
     'server/feed/proxy.js': [1, 'Network /api/v1/feed, /search, /examples and /wall at the configured networkInternalUrl (OV_NETWORK_INTERNAL_URL), fixed paths; the person\'s own session token goes along, never a user URL'],
+    'server/feed/frame.js': [1, 'Network /api/frame/comments/resolve, /wall, /status, /attachments and /actor at the configured networkInternalUrl (OV_NETWORK_INTERNAL_URL), fixed paths; only the person\'s own Bearer token goes along, never a user URL'],
     'server/relay/discord-gateway.js': [1, 'DISCORD_GATEWAY_URL (owner) or the resume_gateway_url Discord\'s READY names'],
     'server/relay/discord.js': [1, 'a Discord webhook URL read from an environment variable the owner allowlisted; mappings name the variable, never a URL'],
     'server/relay/events-worker.js': [3, 'Events pull API (EVENTS_URL) with a service token'],
