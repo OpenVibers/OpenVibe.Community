@@ -408,6 +408,9 @@ async function createApp(opts = {}) {
         message: { error: 'Too many requests — try again later' },
     });
     const cors = v1.cors(config.apiCorsOrigins);
+    // The shared feed on Pulse and the front page asks its card actions here (frameBase '/api/v1'): the ones Community
+    // does not answer itself (opening a card's comments, the wall, the composer, Actor) go on to Network's frame.
+    require('./feed/frame').createFramePassOn({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch }).mount(app);
     app.use('/api/v1/comments', cors, createCommentsApi({ service: comments, viewers, anonWriteLimiter, resolveLimiter, limits }));
     // The menu's wall and Feed on every OpenVibe site read these: public reads from any origin, writes from the listed ones.
     const readCors = v1.publicReadCors(config.apiCorsOrigins);

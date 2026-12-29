@@ -424,6 +424,31 @@ route('get', '/api/v1/feed/wall', {
     parameters: [query('cursor', str()), query('limit', { type: 'integer', minimum: 1, maximum: 100 })],
     responses: { 200: json('Items and the next cursor', { type: 'object', properties: { items: arrayOf({ type: 'object' }), next_cursor: nullable('string') } }), ...errors([429]) },
 });
+// ── The shared feed's card actions (server/feed/frame.js): Pulse asks them here, Network's frame answers ──────
+const FRAME_NOTE = 'Passed on to OpenVibe.Network\'s frame (/api/frame/…) with the person\'s Bearer token only: Network\'s rules, limits, status and body.';
+route('post', '/api/v1/comments/resolve', {
+    operationId: 'frameResolveThread', summary: 'Open the comment thread under a feed card (get or create)', tags: ['feed'], security: [{}, { bearer: [] }], description: FRAME_NOTE,
+    requestBody: body({ type: 'object', required: ['ref'], properties: { ref: { type: 'object', required: ['service', 'type', 'id'], properties: { service: str(), type: str(), id: str({ maxLength: 160 }) } } } }),
+    responses: { 200: json('The thread', { type: 'object', properties: { created: { type: 'boolean' }, thread: { type: 'object' } } }), 201: json('The thread, just opened'), 502: problem, ...errors([400, 401, 403, 413, 429]) },
+});
+route('post', '/api/v1/status', {
+    operationId: 'frameStatus', summary: 'The feed composer\'s post', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    requestBody: body({ type: 'object' }), responses: { 201: json('The post'), 502: problem, ...errors([400, 401, 413, 429]) },
+});
+route('post', '/api/v1/attachments', {
+    operationId: 'frameAttachment', summary: 'One picture for the feed composer (multipart field "file")', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    requestBody: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } } } } } },
+    responses: { 201: json('The stored picture'), 502: problem, ...errors([400, 401, 413, 429]) },
+});
+route('get', '/api/v1/wall', {
+    operationId: 'frameWall', summary: 'The feed\'s wall, when the feed does not answer', tags: ['feed'], security: [{}, { bearer: [] }], description: FRAME_NOTE,
+    parameters: [query('after', str()), query('limit', { type: 'integer', minimum: 1, maximum: 50 }), query('for', { type: 'string', enum: ['me'] })],
+    responses: { 200: json('Items and the next cursor', { type: 'object', properties: { items: arrayOf({ type: 'object' }), next_cursor: nullable('string') } }), 502: problem, ...errors([401, 429]) },
+});
+route('get', '/api/v1/actor', {
+    operationId: 'frameActor', summary: 'The signed-in person\'s Actor, for the feed\'s card', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    responses: { 200: json('The Actor'), 502: problem, ...errors([401, 404, 429]) },
+});
 // ── /api/v1/activity — Community's public rows for Network's collector ──────────────────────
 route('get', '/api/v1/activity', {
     operationId: 'publicActivity', summary: 'Public posts, pastes and accepted submissions, newest first', tags: ['feed'], security: ANONYMOUS,
