@@ -669,7 +669,8 @@ html[data-theme-mode="light"] .cm-kind[data-kind="gear"] { --cm-tint: #854d0e; }
 .feed-find:focus-within { border-color: var(--accent); }
 .feed-find > i { color: var(--text-secondary); font-size: .9rem; }
 .feed-find input { flex: 1; min-width: 0; min-height: 40px; border: 0; background: transparent; color: var(--text-primary); font: inherit; outline: none; }
-.feed-find button { flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 85%, #000); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+/* The theme's strong accent and the ink made for it (frost's teal takes dark ink: white read 2.6:1 there, 12-29). */
+.feed-find button { flex: none; min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--accent-strong, #1d4ed8); color: var(--on-accent-strong, #fff); font: inherit; font-weight: 600; cursor: pointer; }
 .feed-try { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
 .feed-try::-webkit-scrollbar { display: none; }
 .feed-try > span { flex: none; color: var(--text-secondary); font-size: .85rem; }
