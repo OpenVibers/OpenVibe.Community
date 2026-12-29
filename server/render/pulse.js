@@ -16,6 +16,13 @@ const ld = require('./jsonld');
 const { renderPage, asset } = require('./layout');
 const { escapeHtml: esc } = require('./highlight');
 const { ago } = require('./feed');
+const ovServe = require('openvibe-shared/serve');
+
+// The shared files the feed fetches for itself (names, the composer), at the same versioned address the navbar asks
+// for: one file, one address, so the page loads each of them once (the browser check's "scripts": /shared/items.js
+// went out twice, once bare from the feed and once ?v= from the navbar).
+const FEED_SIBLINGS = ['items.js', 'items.css', 'ov-composer.js'];
+const siblingsJson = () => JSON.stringify(Object.fromEntries(FEED_SIBLINGS.map((name) => [name, ovServe.url(name)])));
 
 // The sites the feed names, for a card that says where it came from.
 const SITE_NAMES = {
@@ -55,7 +62,7 @@ function pulsePage({ items = [], now = Date.now() } = {}) {
   <h1>Pulse</h1>
   <p class="muted">What is happening across OpenVibe, newest first — the same feed the menu shows.</p>
 </header>
-<div id="ov-pulse-feed" data-ov-feed>${rows.length
+<div id="ov-pulse-feed" data-ov-feed data-ov-sibling="${esc(siblingsJson())}">${rows.length
         ? `<ol class="thread-list pulse-cards">${rows.map((i) => pulseCard(i, now)).join('')}</ol>`
         : '<p class="muted" data-ov-feed-note>Loading the feed…</p>'}</div>
 <script type="application/json" id="ov-pulse-seed">${seed}</script>
@@ -74,4 +81,4 @@ function pulsePage({ items = [], now = Date.now() } = {}) {
     });
 }
 
-module.exports = { pulsePage, pulseCard, linkOf };
+module.exports = { pulsePage, pulseCard, linkOf, FEED_SIBLINGS };
