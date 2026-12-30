@@ -10,6 +10,7 @@
  *                                    sort=newest (default) | oldest | top (views, a like worth five views);
  *                                    since= created at or after (ISO 8601 or 'YYYY-MM-DD HH:MM:SS' UTC);
  *                                    pinned_first=0 leaves pinned pastes in sort order (feeds that merge lists)
+ *                                    before=<pinned 0|1>:<id>:<created_at> of the last paste read: only what follows it
  *                                    ?needs_ai=1 — AI work queue, community.paste.moderate only
  *   POST   /                         create (JSON text paste, or multipart with a `screenshot` file)
  *   GET    /config                   limits

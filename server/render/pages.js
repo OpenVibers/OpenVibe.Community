@@ -18,6 +18,7 @@ const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = r
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
 const { pasteIndexable } = require('../pastes/indexable');
+const { defaultType } = require('../pastes/catalog');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -168,7 +169,9 @@ function pagerHref(state, page) {
     if (state.q) q.set('q', state.q);
     if (state.sort && state.sort !== 'new') q.set('sort', state.sort);
     if (state.lang) q.set('lang', state.lang);
-    if (state.type && state.type !== 'pastes') q.set('type', state.type);
+    // A type is left out only where the server would read it back the same (catalog.defaultType): "Pastes" from streams,
+    // or with the language "image", is said, or the next page would list every type or the images.
+    if (state.type && (state.type !== 'pastes' || defaultType(state.from || 'people', state.lang || '') !== 'pastes')) q.set('type', state.type);
     if (state.from && state.from !== 'people') q.set('from', state.from);
     if (page > 1) q.set('page', String(page));
     const s = q.toString();
@@ -176,17 +179,27 @@ function pagerHref(state, page) {
 }
 
 // ── Paste card (grid item) ───────────────────────────────────
-function pasteCard(p, { eager = false } = {}) {
+// The newest of near-identical pastes (pastes/alike.js) stands for them: "N more like this" opens the rest in place,
+// a plain link (no script) back to the same list with ?open=<key>; open, the link folds them again.
+function alikeLink(p, base) {
+    if (!p.alike_more || !p.alike || !/^[0-9a-f]{16}$/.test(p.alike.key)) return '';
+    const key = p.alike.key;
+    const href = p.alike_open ? `${base}#alike-${key}` : `${base}${base.includes('?') ? '&' : '?'}open=${key}#alike-${key}`;
+    return `<a class="cm-alike" href="${esc(href)}"${p.alike_open ? ' aria-expanded="true"' : ''}>${p.alike_open ? 'Show less' : `${esc(num(p.alike_more))} more like this`}</a>`;
+}
+const alikeId = (p) => (p.alike_more && p.alike && /^[0-9a-f]{16}$/.test(p.alike.key) ? ` id="alike-${p.alike.key}"` : '');
+
+function pasteCard(p, { eager = false, base = '/pastes' } = {}) {
     const isShot = p.type === 'screenshot';
     const locked = !!p.locked;
     const preview = locked
         ? `<div class="card-locked"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> Locked — OpenVibe can’t read what’s inside</div>`
         : isShot
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
-            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 220))}${String(p.content || '').length > 220 ? '…' : ''}</pre>`;
+            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 300))}${String(p.content || '').length > 300 ? '…' : ''}</pre>`;
     const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
     const counted = pasteCounted(p);
-    return `<article class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
+    return `<article${alikeId(p)} class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
   <a class="card-link" href="/p/${esc(pastePathSlug(p))}">
     ${preview}
     <h3 class="card-title">${flags}${esc(p.title || (locked ? 'A locked paste' : 'Untitled'))}</h3>
@@ -195,16 +208,17 @@ function pasteCard(p, { eager = false } = {}) {
     ${authorHtml(p)}
     <span class="card-right">${langBadge(p)}${viewCount('paste', p.slug, p, counted)}${timeTag(p.created_at)}</span>
   </div>
+  ${alikeLink(p, base)}
 </article>`;
 }
-function cardGrid(pastes, empty = null) {
+function cardGrid(pastes, empty = null, base = '/pastes') {
     if (!pastes || !pastes.length) {
         const e = empty || { title: 'Nothing here yet', text: 'No pastes here yet.' };
         return kit.empty({ icon: e.icon || 'grid', title: e.title, text: e.text, action: e.action || null });
     }
     // The first picture in the grid is the one above the fold: it loads at high priority, the rest stay lazy.
     const firstShot = pastes.findIndex((p) => p.type === 'screenshot' && p.screenshot_url && !p.locked);
-    return `<div class="grid">${pastes.map((p, i) => pasteCard(p, { eager: i === firstShot })).join('\n')}</div>`;
+    return `<div class="grid">${pastes.map((p, i) => pasteCard(p, { eager: i === firstShot, base })).join('\n')}</div>`;
 }
 
 // ── Home ─────────────────────────────────────────────────────
@@ -270,7 +284,9 @@ function pasteKitCard(p, { eager = false } = {}) {
     const counted = pasteCounted(p);
     const attrs = viewAttrs('paste', p.slug, p, counted);
     const place = viewCount('paste', p.slug, p, counted);
-    const tagged = attrs ? card.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`).replace(/(<p class="ovk-card-meta">(?:(?!<\/p>).)*?)(<time\b|<\/p>)/, `$1${place}$2`) : card;
+    const more = alikeLink(p, '/');
+    const linked = more ? card.replace(/^<article\b/, `<article${alikeId(p)}`).replace(/<\/article>$/, `${more}</article>`) : card;
+    const tagged = attrs ? linked.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`).replace(/(<p class="ovk-card-meta">(?:(?!<\/p>).)*?)(<time\b|<\/p>)/, `$1${place}$2`) : linked;
     return image ? tagged.replace(/<img\b[^>]*>/, screenshotImg(p, { eager, sizes: '(max-width: 620px) 80vw, 300px' })) : tagged;
 }
 
@@ -451,6 +467,21 @@ function updatesPage() {
 }
 
 // ── Browse ───────────────────────────────────────────────────
+// "Show every paste": the list without near-identical pastes stacked, remembered in a cookie (pastes/alike.js every).
+function everySwitch(state, base) {
+    if (!state || (!state.every && !state.folded)) return '';
+    const href = `${base}${base.includes('?') ? '&' : '?'}every=${state.every ? 0 : 1}`;
+    return ` · <a class="cm-every" href="${esc(href)}">${state.every ? 'Stack pastes that are alike' : 'Show every paste'}</a>`;
+}
+// The pastes' filters: each says its own name ("From: People"); one row on a computer, and on a phone (with the script,
+// community.js) the search beside one Filters button that opens them in the kit's sheet and says how many are set.
+function filtersSet({ sort, lang, type = 'pastes', from = 'people' }) {
+    return (from !== 'people') + (type !== 'pastes') + (sort === 'views') + !!lang;
+}
+function filtersButton(set) {
+    return `<button type="button" class="ovk-icon-btn filters-open" data-ovk-sheet="#pastes-filters" aria-label="Filters${set ? `, ${set} set` : ''}" title="Filters" data-badge="${set || ''}">${kit.icon('filter')}</button>`;
+}
+const pick = (name, field, options, value) => `<label class="pick"><span class="pick-name">${esc(name)}:</span><select name="${esc(field)}" data-ov-title="${esc(name)}">${options.map(([v, l]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
 function browsePage(result, languages) {
     const { pastes, total, page, pages, q, sort, lang, type = 'pastes', from = 'people', windowed, windowSize } = result;
     const titleBits = [];
@@ -459,8 +490,9 @@ function browsePage(result, languages) {
     titleBits.push(sort === 'views' ? 'most viewed' : 'newest');
     const title = `Pastes — ${titleBits.join(', ')}${page > 1 ? ` (page ${page})` : ''}`;
     const canonical = pagerHref({ q, sort, lang, type, from }, page);
+    const set = filtersSet({ sort, lang, type, from });
     const opt = (id, label) => `<option value="${esc(id)}"${id === (lang || '') ? ' selected' : ''}>${esc(label)}</option>`;
-    const langOptions = [opt('', 'All languages')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
+    const langOptions = [opt('', 'All')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
     if (lang && !(languages || []).some((l) => l.language === lang)) langOptions.push(opt(lang, languageLabel(lang)));
 
     const pager = pages > 1 ? `<nav class="pager" aria-label="Pages">
@@ -472,19 +504,21 @@ function browsePage(result, languages) {
     const body = `
 <header class="page-head">
   <h1>Pastes</h1>
-  <p class="muted">${num(total)} ${total === 1 ? 'paste' : 'pastes'}${from === 'streams' ? ' from streams, written up by OpenVibe.AI' : from === 'people' ? ' by people' : ''}${windowed ? ` in the latest ${windowSize}` : ''}${q ? ` matching “${esc(q)}”` : ''}</p>
+  <p class="muted">${num(total)} ${total === 1 ? 'paste' : 'pastes'}${from === 'streams' ? ' from streams, written up by OpenVibe.AI' : from === 'people' ? ' by people' : ''}${windowed ? ` in the latest ${windowSize}` : ''}${q ? ` matching “${esc(q)}”` : ''}${everySwitch(result.alike, pagerHref({ q, sort, lang, type, from }, page))}</p>
 </header>
 <form class="filters" method="get" action="/pastes" role="search" data-browse>
   <label class="search"><i class="ovg-fill" data-ov-icon="search" aria-hidden="true"></i><input type="search" name="q" value="${esc(q)}" placeholder="Search titles and content" aria-label="Search pastes"></label>
-  <label>From <select name="from"><option value="people"${from === 'people' ? ' selected' : ''}>People</option><option value="streams"${from === 'streams' ? ' selected' : ''}>Streams (AI)</option><option value="all"${from === 'all' ? ' selected' : ''}>Everyone</option></select></label>
-  <label>Show <select name="type"><option value="pastes"${type === 'pastes' ? ' selected' : ''}>Pastes</option><option value="images"${type === 'images' ? ' selected' : ''}>Images</option><option value="all"${type === 'all' ? ' selected' : ''}>All</option></select></label>
-  <label>Sort <select name="sort"><option value="new"${sort === 'new' ? ' selected' : ''}>Newest</option><option value="views"${sort === 'views' ? ' selected' : ''}>Most viewed</option></select></label>
-  <label>Language <select name="lang">${langOptions.join('')}</select></label>
-  <button class="btn" type="submit">Apply</button>
-  ${(q || lang || sort !== 'new' || from !== 'people') ? `<a class="btn btn-ghost" href="/pastes">Clear</a>` : ''}
+  ${filtersButton(set)}
+  ${kit.sheet({ id: 'pastes-filters', title: 'Filters', body: `
+  ${pick('From', 'from', [['people', 'People'], ['streams', 'Streams (AI)'], ['all', 'Everyone']], from)}
+  ${pick('Show', 'type', [['pastes', 'Pastes'], ['images', 'Images'], ['all', 'All']], type)}
+  ${pick('Sort', 'sort', [['new', 'Newest'], ['views', 'Most viewed']], sort)}
+  <label class="pick"><span class="pick-name">Language:</span><select name="lang" data-ov-title="Language">${langOptions.join('')}</select></label>
+  <button class="btn filters-apply" type="submit">Apply</button>
+  <a class="btn btn-ghost filters-clear" href="/pastes"${q || set ? '' : ' hidden'}>Clear</a>` }).replace('<dialog class="ovk-sheet"', '<dialog class="ovk-sheet filters-sheet"')}
 </form>
 <section id="results" data-results>
-  ${cardGrid(pastes, q ? { title: 'No matches', text: 'No pastes match that search.', action: { href: '/pastes', label: 'See all pastes', icon: 'grid' } } : { title: 'No pastes yet', text: 'No paste has been shared here yet.', action: { href: '/new', label: 'Make a paste', icon: 'plus' } })}
+  ${cardGrid(pastes, q ? { title: 'No matches', text: 'No pastes match that search.', action: { href: '/pastes', label: 'See all pastes', icon: 'grid' } } : { title: 'No pastes yet', text: 'No paste has been shared here yet.', action: { href: '/new', label: 'Make a paste', icon: 'plus' } }, canonical)}
   ${pager}
 </section>`;
     return renderPage({

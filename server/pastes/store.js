@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const { newPublicId, publicIdOfRef, canonicalSlug } = require('./url');
 const preview = require('./preview');
+const alike = require('./alike');
 
 // ── Slugs (the same adjective-noun-number style OpenVibe.Media has always minted) ──
 const SLUG_ADJECTIVES = [
@@ -187,7 +188,7 @@ async function publicNow(db, slugs) {
 
 const INSERT_COLUMNS = ['slug', 'public_id', 'owner_subject', 'origin', 'type', 'title', 'content', 'language', 'visibility',
     'screenshot_url', 'media_ref', 'stream_ref', 'metadata', 'content_hash', 'source_hash', 'burn_after_read', 'forked_from', 'pinned', 'is_nsfw',
-    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id', 'preview_data'];
+    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id', 'preview_data', 'alike_key'];
 
 // Shared thread ids (common.thread-reference@1, plan-connected-content-1219): a paste is a thread
 // (kind 'paste'), minted once on creation; a fork gets its own. 26 Crockford-base32 chars after the prefix.
@@ -207,6 +208,7 @@ async function insertPaste(db, fields) {
     const values = { ...fields, public_id: fields.public_id || newPublicId(), thread_id: await uniqueThreadId(db) };
     const initialPreview = preview.build(values);
     values.preview_data = initialPreview ? JSON.stringify(initialPreview) : null;
+    values.alike_key = alike.keyOf(values);   // near-identical pastes stand as one card in the lists (./alike.js)
     const cols = INSERT_COLUMNS.filter((c) => values[c] !== undefined);
     return await db.tx(async () => {
         const info = await db.prepare(`INSERT INTO pastes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`)
@@ -242,6 +244,7 @@ async function updatePaste(db, id, patch, editedBy = null) {
             const nextPreview = preview.build({ ...cur, ...patch });
             params.push(nextPreview ? JSON.stringify(nextPreview) : null);
         }
+        if (patch.title !== undefined || patch.content !== undefined) { sets.push('alike_key = ?'); params.push(alike.keyOf({ ...cur, ...patch })); }
         const textChanged = ['title', 'content', 'language'].some((k) => patch[k] !== undefined && patch[k] !== cur[k]);
         if (textChanged) {
             const hasCur = await db.prepare('SELECT 1 FROM paste_versions WHERE paste_id = ? AND revision = ?').get(id, cur.revision);
@@ -317,7 +320,7 @@ async function unhide(db, id) {
 async function softDelete(db, id) {
     return await db.tx(async () => {
         const cur = await getById(db, id);
-        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL,
+        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL, alike_key = '',
                        ai_summary = NULL, ai_tags = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL
                        RETURNING slug, visibility, burn_after_read`).get(id);
         if (gone && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
@@ -338,6 +341,9 @@ async function softDelete(db, id) {
  *   opts.since            created at or after this 'YYYY-MM-DD HH:MM:SS' (UTC) moment
  *   opts.pinnedFirst      pinned pastes lead the list (default true); feeds that merge this list
  *                         with others by date or score turn it off so the order is the sort alone
+ *   opts.before           { pinned, createdAt, id }: only what comes AFTER that row in the newest-first order (the
+ *                         last paste of a page already read), whatever was added or removed since; with the same
+ *                         pinnedFirst as that read
  * Returns { rows, total }.
  */
 async function listPastes(db, opts = {}) {
@@ -363,6 +369,16 @@ async function listPastes(db, opts = {}) {
     }
     // datetime() on both sides: imported rows may carry ISO text, which must compare by time.
     if (opts.since) { where.push('datetime(created_at) >= datetime(?)'); params.push(opts.since); }
+    // After the row of a page already read, in ORDER BY's own terms (the raw text of created_at, then id): a list read
+    // in pieces never repeats a paste when newer ones arrive between the pieces.
+    if (opts.before) {
+        const b = opts.before;
+        if (opts.pinnedFirst === false) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); params.push(b.createdAt, b.createdAt, b.id); }
+        else {
+            where.push('(pinned < ? OR (pinned = ? AND (created_at < ? OR (created_at = ? AND id < ?))))');
+            params.push(b.pinned ? 1 : 0, b.pinned ? 1 : 0, b.createdAt, b.createdAt, b.id);
+        }
+    }
     const dir = opts.sort === 'oldest' ? 'ASC' : 'DESC';
     const pinned = opts.pinnedFirst === false ? '' : 'pinned DESC, ';
     const order = opts.sort === 'top'

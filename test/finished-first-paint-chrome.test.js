@@ -72,7 +72,8 @@ const inspect = `(() => {
                 assert.equal(m.fallback.h,0,label);
                 assert.ok(Math.abs(m.main.top-52)<=1 && m.content.top>=m.nav.bottom-1,'prior-good content offset: '+label);
                 if(width===390) {
-                    assert.ok(m.burger.h>=44 && m.burger.w>=44 && m.search.h>=44 && m.search.w>=44 && m.sign.h>=44,label);
+                    assert.ok(m.burger.h>=44 && m.burger.w>=44 && m.sign.h>=44,label);
+                    assert.equal(m.search.h,0,'one menu button, not two (the library hides the search one beside it): '+label);
                     // Tab only; no menu, sign-in or posting action is invoked.
                     const seen=new Set();
                     for(let i=0;i<16;i++) {
@@ -80,7 +81,8 @@ const inspect = `(() => {
                         await p.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
                         seen.add(await p.evaluate('document.activeElement.id'));
                     }
-                    for(const id of ['openvibe-brand-btn','openvibe-search-btn','openvibe-burger','openvibe-login-btn']) assert.ok(seen.has(id),'keyboard reaches '+id+': '+label);
+                    assert.ok(!seen.has('openvibe-search-btn'),'the hidden one takes no Tab stop: '+label);
+                    for(const id of ['openvibe-brand-btn','openvibe-burger','openvibe-login-btn']) assert.ok(seen.has(id),'keyboard reaches '+id+': '+label);
                 }
             }else {
                 assert.equal(m.nav.h,0,label);

@@ -88,8 +88,14 @@ response shapes the browser clients already use, and every page, `/p/:slug/raw`,
 redirects its old paste URLs here after cutover). The list (`GET /api/pastes`) also takes
 `origin=user|ai` (people's pastes or AI output), `sort=newest|oldest|top` (`top`: views, a like
 worth five), `since=` (created at or after; ISO 8601 or `YYYY-MM-DD HH:MM:SS` UTC) and
-`pinned_first=0` (pinned pastes stay in sort order), which is how OpenVibe.Live's Content and
-Moments feeds read it.
+`pinned_first=0` (pinned pastes stay in sort order), `before=<pinned 0|1>:<id>:<created_at>` (the last paste of the page before: only what follows it in the newest-first list, however many were added since), which is how OpenVibe.Live's Content and
+Moments feeds read it. Public pastes of the last 7 days that are nearly the same (by signed-out
+people, or by one person, never `origin=ai`; three or more in the page) carry `alike: { count, key }`. Offers (a title,
+or an untitled first line, that says invite, referral or promo code or link) are alike when they name the same thing
+or carry the same outside address, whatever their wording. `count` is how
+many more are alike beside the newest, `key` names the group. A list may stand them as one card
+with "N more like this"; nothing is left out of the response, its total or its order
+(`server/pastes/alike.js`).
 
 - **People are Network subjects** (`usr_…`, `gst_…`), never service-local integers. A browser's
   owner is the JWT's `subject_id` (older tokens are resolved once through the Network and
@@ -562,7 +568,14 @@ through its own proxy (`server/feed/proxy.js`), so the menu's Feed on every site
   loading.
 - **Community's own rows**: `GET /api/v1/activity` — the public pastes, threads, replies and
   accepted submissions Network's feed reads. Only public things leave here: a private, unlisted or
-  unreviewed row is filtered in SQL.
+  unreviewed row is filtered in SQL. Each paste entry carries `alike`: `{ key, count }` when it is
+  one of a group of pastes that are nearly the same or offer the same thing (the thirteen Muse invite
+  codes: `count` 12 on each), the same key and count `/pastes` shows, so the feed can stand them as
+  one card that opens `/pastes?open=<key>#alike-<key>`; `null` when it stands alone. It is worked out
+  over the newest 200 public text pastes by people, the ones `/pastes` folds, so a poll with `since`
+  that brings one new code still counts the ones before it, and an entry older than those 200 is
+  `null` (a key worked out past them would open nothing); it is cached with the list.
+  Private, unlisted, burn-after-read and locked pastes never count toward a mark.
 - **What is left of the old Pulse**: the Events consumer (`server/pulse/consumer.js`) keeps
   Community's own state — token cutoffs, blocks, the members-only cache and the account export and
   deletion — and no longer builds feed rows.
@@ -887,7 +900,7 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 - Games: https://openvibe.games (OpenVibers/OpenVibe.Games)
 
 <!-- versions:start -->
-- openvibe-contracts: v0.515.0
-- openvibe-sdk: v0.261.0
-- openvibe-shared: v4.556.0
+- openvibe-contracts: v0.521.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.583.0
 <!-- versions:end -->

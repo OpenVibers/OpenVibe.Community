@@ -129,7 +129,7 @@ async function erase(db, subjects, { now = new Date().toISOString() } = {}) {
                     || (await hasTable(db, 'comments') && await db.prepare(`SELECT 1 FROM comments c JOIN comment_threads t ON t.id = c.thread_id
                         WHERE t.ref_service = 'community' AND t.ref_type = 'paste' AND t.ref_id = ? AND (c.author_subject IS NULL OR c.author_subject NOT IN ${S}) LIMIT 1`).get(p.slug, ...subjects));
                 if (others) {
-                    await db.prepare(`UPDATE pastes SET owner_subject = NULL, title = ?, content = '', screenshot_url = NULL, media_ref = NULL, stream_ref = NULL, metadata = NULL,
+                    await db.prepare(`UPDATE pastes SET owner_subject = NULL, title = ?, content = '', screenshot_url = NULL, media_ref = NULL, stream_ref = NULL, metadata = NULL, alike_key = '',
                                 ai_summary = NULL, ai_tags = NULL, deleted_at = COALESCE(deleted_at, ?), updated_at = ? WHERE id = ?`).run(TOMBSTONE, now, now, p.id);
                     add(retained, 'tombstones', 1);
                 } else {
@@ -137,6 +137,16 @@ async function erase(db, subjects, { now = new Date().toISOString() } = {}) {
                     await require('../pastes/store').retireSlug(db, p.slug);
                     await db.prepare('DELETE FROM pastes WHERE id = ?').run(p.id);
                     add(erased, 'pastes', 1);
+                }
+                // Its Pastes board thread leaves the board, and its system opening post (no author, so the posts below
+                // keep it) no longer names the paste or shows its picture.
+                if (await hasTable(db, 'threads')) {
+                    const board = await db.prepare("SELECT id FROM threads WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')").get(`community:paste:${p.slug}`);
+                    if (board) {
+                        await require('../comments/forum-links').hidePasteThread(db, p.slug, false);
+                        await db.prepare('UPDATE threads SET title = ? WHERE id = ?').run(TOMBSTONE, board.id);
+                        await db.prepare('UPDATE posts SET body_markdown = ?, updated_at = ? WHERE thread_id = ? AND is_opening = 1 AND author_subject IS NULL').run(TOMBSTONE, now, board.id);
+                    }
                 }
             }
         }

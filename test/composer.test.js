@@ -48,9 +48,10 @@ const server = http.createServer((req, res) => {
     try {
         await page.goto(base + '/', { maxMs: 6000 });
         for (let i = 0; i < 100 && !(await page.evaluate(`!!document.querySelector('form.ovc-v2')`)); i++) await wait(40);
-        const shape = await page.evaluate(`(() => [...document.querySelectorAll('form[data-ovc-compose]')].map((f) => ({ cls: f.className, preset: f.dataset.preset, action: f.getAttribute('action'), text: !!f.querySelector('[data-ovt-text]'), old: !!f.querySelector('label.field textarea'), title: (f.querySelector('input[name=title]') || {}).value || null, send: f.querySelector('[data-ovt-send]').textContent.trim() })))()`);
+        const shape = await page.evaluate(`(() => [...document.querySelectorAll('form[data-ovc-compose]')].map((f) => ({ cls: f.className, preset: f.dataset.preset, action: f.getAttribute('action'), text: !!f.querySelector('[data-ovt-text]'), old: !!f.querySelector('label.field textarea'), title: (f.querySelector('input[name=title]') || {}).value || null, send: f.querySelector('[data-ovt-send]').getAttribute('aria-label') })))()`);
         assert.deepEqual(shape.map((s) => [s.preset, s.action, s.text, s.old]), [['comment', '/forum/general/t/reply', true, false], ['post', '/forum/general/new', true, false]]);
         assert.ok(/ovc-v2/.test(shape[0].cls) && /ovt-composer/.test(shape[0].cls));
+        // openvibe-shared 4.583.0 (#821): Post and Reply are round icon buttons; the form's own word is their name.
         assert.equal(shape[0].send, 'Post reply');
         assert.equal(shape[1].title, 'A title');
         assert.equal(await page.evaluate(`document.documentElement.scrollWidth`), 390, 'nothing is wider than a phone');

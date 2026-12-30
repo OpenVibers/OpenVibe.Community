@@ -19,12 +19,16 @@
     try { return JSON.parse((el && el.textContent) || '[]'); } catch (e) { return []; }
   }
 
+  /** The shared files' versioned addresses the page names, so the feed and the navbar fetch the same one, once. */
+  var siblings = {};
+  try { siblings = JSON.parse(mount.getAttribute('data-ov-sibling') || '{}') || {}; } catch (e) { siblings = {}; }
+
   var api = null;
   var opts = {
     frameBase: '/api/v1',        // Community's feed proxy: the same rows and the same ids as the menu's feed
     token: token(),
     user: null,
-    sibling: function (name) { return '/shared/' + name; },
+    sibling: function (name) { return typeof siblings[name] === 'string' ? siblings[name] : '/shared/' + name; },
     pulseReady: Promise.resolve({ items: seed() }),
     // The feed's own example searches ("new photos") search this same feed, in place.
     onSearch: function (q) { if (api && typeof api.search === 'function') api.search(q); },

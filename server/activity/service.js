@@ -9,7 +9,15 @@
  * for its own rows. Only public things leave here: a private or members-only row is filtered in SQL.
  *
  * GET /api/v1/activity?since=<ISO>&limit=   → { items: [{ service, type, id, title, text, url, actor,
- *   origin, at, kind, picture_url, media_ratio, counts }] }
+ *   origin, at, kind, picture_url, media_ratio, counts }] }; a paste also carries `alike`
+ *
+ * `alike` ({ key, count } or null): the mark of pastes that are nearly the same or offer the same thing, as /pastes
+ * folds them (server/pastes/alike.js groups). It is worked out over the newest window /pastes folds (catalog.WINDOW
+ * public text pastes by people) and nothing else, so `count` (how many more beside the newest) and `key` are the ones
+ * Community's list shows, and a poll with `since` that returns one new invite code still says it is the 13th. An entry
+ * older than that window is null even when it has alike ones beside it: /pastes?open=<key> folds only the window, so a
+ * key worked out past it would open nothing. Only public rows are read for it: a private, unlisted or burn-after-read
+ * paste is never in the window, and groups() leaves out locked, pinned and AI ones. Cached with the list (api.js).
  *
  * `at` is ISO; `id` is the row's own stable id (a paste slug, a thread/post/submission id), so the
  * Network feed keys the same source item across restarts. No body is ever longer than the item shape:
@@ -17,6 +25,12 @@
  */
 const { sqlTime } = require('../http/v1');
 const forumLinks = require('../comments/forum-links');
+const alike = require('../pastes/alike');
+const store = require('../pastes/store');
+const { WINDOW } = require('../pastes/catalog');
+
+// The stored row behind a paste entry, for its alike mark; a Symbol, so it never leaves in the JSON.
+const ROW = Symbol('row');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const https = (u) => { try { const x = new URL(String(u)); return x.protocol === 'https:' ? x.href.slice(0, 2000) : null; } catch { return null; } };
@@ -83,7 +97,7 @@ function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) 
     }
 
     async function pastes(since, limit) {
-        const rows = await db.prepare(`SELECT p.slug, p.title, p.content, p.origin, p.type, p.screenshot_url, p.views, p.likes, p.created_at,
+        const rows = await db.prepare(`SELECT p.id, p.slug, p.title, p.content, p.origin, p.type, p.screenshot_url, p.views, p.likes, p.created_at,
                 p.owner_subject,
                 ct.comment_count,
                 (SELECT s2.slug || '/' || t2.slug FROM post_pastes pp JOIN posts o ON o.id = pp.post_id
@@ -111,8 +125,24 @@ function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) 
                 at: iso(p.created_at), kind: pic ? 'pic' : 'paste',
                 picture_url: https(p.screenshot_url), media_ratio: null,
                 counts: counts({ views: p.views, likes: p.likes, comments: p.comment_count }),
+                alike: null,
+                [ROW]: p,
             };
         });
+    }
+
+    /** Each paste entry of a page gets its alike mark, worked out over the newest window alone: the rows /pastes folds, so
+     *  the same key and count, and a key that /pastes?open=<key> opens. A paste the window does not hold (an older one)
+     *  is null: grouped beside other older ones it would name a group no list shows (review of #819). */
+    async function markAlike(items) {
+        const entries = items.filter((i) => i[ROW]);
+        if (!entries.length) return;
+        const { rows: window } = await store.listPastes(db, { limit: WINDOW, offset: 0, type: 'paste', origin: 'people' });
+        const groups = alike.groups(window);
+        for (const i of entries) {
+            const g = groups.get(i[ROW].id);
+            i.alike = g ? { key: g.key, count: g.count } : null;
+        }
     }
 
     async function threads(since, limit) {
@@ -174,10 +204,12 @@ function createActivity({ db, config = {}, fetchImpl = globalThis.fetch } = {}) 
         const from = Number.isFinite(at) ? new Date(at).toISOString().replace('T', ' ').slice(0, 19) : sqlTime(Date.now() - 30 * 86400000);
         const max = Math.min(Math.max(parseInt(limit, 10) || 500, 1), 1000);
         const [a, b, c, d] = await Promise.all([pastes(from, max), threads(from, max), posts(from, max), submissions(from, max)]);
-        return [...a, ...b, ...c, ...d]
+        const page = [...a, ...b, ...c, ...d]
             .filter((i) => i.at && i.url)
             .sort((x, y) => Date.parse(y.at) - Date.parse(x.at))
             .slice(0, max);
+        await markAlike(page);
+        return page;
     }
 
     return { list };

@@ -16,6 +16,7 @@
  * text paste at all ("0 pastes in the latest 200" beside 59 on the newest page).
  */
 const source = require('./source');
+const alike = require('./alike');
 const crypto = require('crypto');
 
 const WINDOW = 200;             // page cap for one window query
@@ -113,6 +114,12 @@ async function languages() {
     return [...counts.entries()].map(([language, count]) => ({ language, count })).sort((a, b) => b.count - a.count || a.language.localeCompare(b.language));
 }
 
+// What to list when the address names no type: text pastes (people's default), images for the language "image", and all
+// of them from streams (the moment pastes from streams are screenshots with a caption). A link drops `type` only where it
+// is this default (render/pages.js pagerHref; community.js mirrors it), so an explicit "Pastes" from streams stays one.
+function defaultType(from, lang) {
+    return lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes';
+}
 function normalizeBrowseQuery(query = {}) {
     const q = String(query.q || '').trim().slice(0, 120);
     const sort = query.sort === 'views' ? 'views' : 'new';
@@ -120,9 +127,7 @@ function normalizeBrowseQuery(query = {}) {
     const page = Math.max(1, Math.min(parseInt(query.page, 10) || 1, 500));
     // Whose: people's pastes (the default), the moment pastes from streams, or both.
     const from = ['people', 'streams', 'all'].includes(query.from) ? query.from : 'people';
-    // What to list: text pastes (people's default), images (screenshots) or all of them. The moment pastes from streams
-    // are screenshots with a caption, so their default is all.
-    const type = ['all', 'pastes', 'images'].includes(query.type) ? query.type : (lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes');
+    const type = ['all', 'pastes', 'images'].includes(query.type) ? query.type : defaultType(from, lang);
     return { q, sort, lang: type === 'images' && lang === 'image' ? '' : lang, page, type, from };
 }
 const _ofType = (type) => (p) => (type === 'all' ? true : type === 'images' ? p.type === 'screenshot' : p.type !== 'screenshot');
@@ -132,16 +137,45 @@ const _ofType = (type) => (p) => (type === 'all' ? true : type === 'images' ? p.
  * Newest with no language filter pages straight through the store (its total is exact); the views
  * sort and the language filter are answered from the recent window.
  */
-async function browse(query = {}, ctx = {}) {
+async function browse(query = {}, ctx = {}, view = {}) {
     const { q, sort, lang, page, type, from } = normalizeBrowseQuery(query);
     const origin = FROM[from] ? { origin: FROM[from] } : {};
     const offset = (page - 1) * PER_PAGE;
-    let pastes, total, windowed = false;
+    let pastes, total, windowed = false, foldable = false, hidden = 0;
 
-    if (sort === 'new' && !lang && type === 'pastes') {
+    // The window never throws (an unavailable store yields the stale list or []): an empty one is asked of the store
+    // itself below, so a store that fails answers an error page, as it did before, never "0 pastes".
+    const head = sort === 'new' && !lang && type === 'pastes' && !q && from !== 'streams' && view.fold ? await windowOf({ type: 'paste', from }) : [];
+    if (head.length) {
+        // The newest, folded (./alike.js), a page of cards at a time: a group is formed over the latest WINDOW (its newest
+        // card stands where that paste is, the rest stay behind it on every page), and each page still holds PER_PAGE
+        // cards. Past the window the store's own pages follow, never folded, so no paste shows twice or goes missing.
+        const folded = alike.fold(head, view);
+        const cards = folded.filter((p) => !p.alike_in).length;
+        hidden = head.length - cards;
+        pastes = alike.firstCards(folded, PER_PAGE, offset);
+        total = head.length;
+        const shown = pastes.filter((p) => !p.alike_in).length;
+        if (head.length >= WINDOW) {
+            // The store's pages after the window are read FROM THE WINDOW'S LAST PASTE ON (list order, `before`), never by
+            // a place counted from the top: the window is up to LOCAL_TTL_MS old, and a paste saved since (the API create
+            // does not reset it) would push the live place by one and show the window's last paste again on page 9.
+            const last = head[head.length - 1];
+            const out = await source.listPastes({
+                limit: Math.max(1, PER_PAGE - shown), offset: Math.max(0, offset - cards), type: 'paste', ...origin,
+                before: `${last.pinned ? 1 : 0}:${last.id}:${last.created_at}`,
+            }, ctx);
+            total = head.length + (Number(out && out.total) || 0);
+            if (shown < PER_PAGE) pastes = pastes.concat(_textOnlyPublic(out && out.pastes).map(({ alike: _, ...p }) => p));
+        }
+        foldable = true;
+    } else if (sort === 'new' && !lang && type === 'pastes') {
         const out = await source.listPastes({ limit: PER_PAGE, offset, search: q || undefined, type: 'paste', ...origin }, ctx);
         pastes = _textOnlyPublic(out && out.pastes);
         total = Number(out && out.total) || pastes.length;
+        // Not folded: a search, the streams lens (each moment paste from a stream is its own card), or "Show every paste"
+        // (foldable: the page offers to stack them again).
+        foldable = !q && from !== 'streams';
     } else {
         let rows;
         if (q) {
@@ -160,11 +194,11 @@ async function browse(query = {}, ctx = {}) {
         pastes = rows.slice(offset, offset + PER_PAGE);
         windowed = true;
     }
-    const pages = Math.max(1, Math.ceil(total / PER_PAGE));
-    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW };
+    const pages = Math.max(1, Math.ceil((total - hidden) / PER_PAGE));
+    return { pastes, total, page, pages, perPage: PER_PAGE, q, sort, lang, type, from, windowed, windowSize: WINDOW, foldable, folded: hidden > 0 };
 }
 
 /** For tests and a hot reload after a write. */
 function reset() { _windows.clear(); }
 
-module.exports = { recent, recentOf, latest, trending, related, languages, browse, normalizeBrowseQuery, reset, PER_PAGE, WINDOW };
+module.exports = { recent, recentOf, latest, trending, related, languages, browse, normalizeBrowseQuery, defaultType, reset, PER_PAGE, WINDOW };
