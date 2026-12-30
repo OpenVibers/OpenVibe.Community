@@ -112,6 +112,7 @@ function threadPage({ accessId, page, user, after = null, sort = 'top', replyId 
     <h1>Comments on ${esc(label)}</h1>
     <p class="muted">${num(thread.comment_count)} ${thread.comment_count === 1 ? 'comment' : 'comments'} · one thread, shown here and on ${esc(product)}${src ? ` · <a href="${esc(src)}">Open the ${esc(what)} on ${esc(product)}</a>` : ''}</p>
   </header>
+  ${require('./achievement').render(page.achievement)}
   ${panel}
 </article>`;
     return renderPage({
@@ -122,7 +123,7 @@ function threadPage({ accessId, page, user, after = null, sort = 'top', replyId 
         robots: 'noindex,nofollow',
         active: 'comments',
         footerVariant: 'compact',
-        scripts: ['ov-thread.js'],
+        scripts: ['ov-thread.js', ...(page.achievement ? ['ov-home.js'] : [])],
         body: `${body}<script src="${asset('js/inline-comments.js')}" defer></script>`, styles: ['kit.css', 'thread.css', 'thread-inline.css'],
     });
 }

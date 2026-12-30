@@ -4,11 +4,21 @@
  * community.index_document.upserted|deleted): one document per public forum thread (a public, open
  * space and an open thread) and per public paste, published through Community's outbox (../events.js)
  * in a transaction with the push record, and a tombstone once it is deleted, made private, unlisted or
- * members-only, or burns after reading. Search takes them through its '*.index_document.*' subscription.
+ * members-only, or burns after reading (an Around OpenVibe thread also once its feed item stops being
+ * public). Search takes them through its '*.index_document.*' subscription.
  *
- *   scan()     every minute: every thread (a space's visibility has no timestamp, and there are few),
- *              and the pastes changed or deleted since the previous scan
- *   refresh()  hourly: every paste, and a tombstone for any sent paste that no longer exists
+ *   scan()     every minute: the threads changed since the previous scan (threads.changed_at, stamped by the
+ *              database when a thread, its posts, its space or its category change: migrations/0053), the
+ *              Around OpenVibe threads Search holds (their item's audience lives in Network), and the
+ *              pastes changed or deleted since the previous scan
+ *   refresh()  hourly: every thread and every paste, read in id-ordered pages, and a tombstone for any sent
+ *              thread or paste that no longer exists
+ *
+ * One pass runs at a time: a scan or refresh that finds one still running returns at once, and the next
+ * scan's window starts where the last finished one ended, so nothing is skipped. A document whose attempt failed (an
+ * error while it was read or sent, or Network unavailable for an Around thread, which is taken out of Search meanwhile)
+ * is read again by every following scan until one succeeds, whatever that scan's window: a failure costs a minute,
+ * not the hour until the refresh.
  *
  * A document is sent only when what Search should hold changed (search_doc_pushes keeps a hash and the
  * revision, which grows by one with every document or tombstone). NSFW pastes and crossposts are
@@ -17,9 +27,19 @@
 const crypto = require('crypto');
 const config = require('../config');
 const events = require('../events');
+const { aroundThreadState } = require('../comments/forum-links');
 
 const SCAN_MS = 60 * 1000;
 const REFRESH_MS = 60 * 60 * 1000;
+// A scan's window reaches back this far before the previous one ended, for a write whose statement time is earlier
+// than its commit (or a database clock a little behind this one); re-reading it costs a hash compare.
+const OVERLAP_MS = 2 * 60 * 1000;
+const PAGE = 500;
+// At most this many documents of a type wait for the next scan's retry; beyond it the hourly refresh reads them anyway.
+const RETRY_MAX = 10000;
+// What pasteDocument, pasteDocId and canonicalSlug read, and no more: a locked paste's text is never loaded.
+const PASTE_COLUMNS = `id, slug, public_id, type, title, CASE WHEN locked THEN NULL ELSE content END AS content, language, visibility,
+    burn_after_read, deleted_at, locked, is_nsfw, ai_summary, ai_tags, views, likes, origin, created_at, updated_at`;
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A Search document id starts with a letter or digit (search.index-document@1): a paste whose slug starts
 // with '-' or '_' is indexed as paste_<row id> instead.
@@ -55,15 +75,21 @@ function pasteTitle(p, shot) {
 const hashOf = (doc) => crypto.createHash('sha256').update(JSON.stringify(doc)).digest('hex').slice(0, 32);
 const sqlTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 
-function createSearchDocuments({ db }) {
-    const stats = { sent: 0, tombstones: 0, unchanged: 0, lastError: null, lastScanAt: null };
+function createSearchDocuments({ db, fetchImpl = globalThis.fetch, pageSize = PAGE }) {
+    const stats = { sent: 0, tombstones: 0, unchanged: 0, busy: 0, lastError: null, lastScanAt: null };
     let lastScan = null;
+    let busy = false;
+    // Documents whose last attempt failed, read again by the next scan: thread key → thread id, paste document id.
+    const retry = { thread: new Map(), paste: new Set() };
     let timers = [];
 
     // search_doc_pushes is in migrations/0001_initial.sql.
     const enabled = () => !!events.status().enabled;
 
-    /** The document for one thread, `{ deleted: true }` when Search must not hold it. */
+    /**
+     * The document for one thread, `{ deleted: true }` when Search must not hold it (with `unavailable: true` when that
+     * is only because Network could not be asked about an Around thread's item: hidden meanwhile, asked again soon).
+     */
     async function threadDocument(threadId) {
         const t = await db.prepare(`SELECT t.*, s.slug AS space_slug, s.name AS space_name, s.visibility AS space_visibility,
                                      s.members_only_owner AS space_members_only, c.slug AS category_slug
@@ -71,6 +97,10 @@ function createSearchDocuments({ db }) {
                               WHERE t.id = ?`).get(threadId);
         if (!t || t.deleted_at || t.space_visibility !== 'public' || t.space_members_only || t.members_only_owner
             || /^(live|pics):/.test(t.external_key || '')) return { deleted: true };
+        // An Around OpenVibe thread is held only while Network still lists its feed item as public.
+        const around = await aroundThreadState(t.space_slug, t.external_key, fetchImpl);
+        if (around === 'unavailable') return { deleted: true, unavailable: true };
+        if (around !== 'public') return { deleted: true };
         const posts = await db.prepare('SELECT body_markdown, is_opening FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY is_opening DESC, id ASC').all(t.id);
         const opening = posts.find((p) => p.is_opening);
         const facets = { space: t.space_slug, kind: t.kind || 'discussion', replies: Number(t.reply_count) || 0, score: Number(t.score) || 0 };
@@ -136,7 +166,13 @@ function createSearchDocuments({ db }) {
         return 'sent';
     }
 
-    const publishThread = async (threadId) => await send('thread', String(threadId), await threadDocument(threadId));
+    /** Send one thread's document: send's answer, and whether Network could not be asked about its item. */
+    async function sendThread(threadId) {
+        const doc = await threadDocument(threadId);
+        // A tombstone carries only type, id and revision: `unavailable` never leaves this module.
+        return { result: await send('thread', String(threadId), doc.deleted ? { deleted: true } : doc), unavailable: !!doc.unavailable };
+    }
+    const publishThread = async (threadId) => (await sendThread(threadId)).result;
     async function publishPaste(row) {
         if (!row || !SLUG_RE.test(String(row.slug || ''))) return 'skipped';
         return await send('paste', pasteDocId(row), pasteDocument(row));
@@ -148,31 +184,97 @@ function createSearchDocuments({ db }) {
     }
     const guard = async (fn) => { try { await fn(); } catch (err) { stats.lastError = err.message; } };
 
+    /** A paste's document by its document id: read from its row now, a tombstone when there is none it could be. */
+    async function publishPasteDoc(docId) {
+        const byId = /^paste_(\d+)$/.exec(docId);
+        const row = await db.prepare(`SELECT ${PASTE_COLUMNS} FROM pastes WHERE ${byId ? 'id' : 'slug'} = ?`).get(byId ? Number(byId[1]) : docId);
+        if (row && pasteDocId(row) === docId && SLUG_RE.test(String(row.slug || ''))) return await publishPaste(row);
+        return await send('paste', docId, { deleted: true });
+    }
+
+    /** One thread's attempt in a pass: a failure is kept for the next scan, a success clears it. */
+    async function attemptThread(threadId) {
+        const key = String(threadId);
+        let again = true;
+        try { again = (await sendThread(threadId)).unavailable; } catch (err) { stats.lastError = err.message; }
+        if (!again) retry.thread.delete(key);
+        else if (retry.thread.has(key) || retry.thread.size < RETRY_MAX) retry.thread.set(key, threadId);
+    }
+    /** One paste's attempt in a pass (its document id, and how to send it): a failure is kept for the next scan. */
+    async function attemptPaste(docId, fn) {
+        try { await fn(); retry.paste.delete(docId); return; } catch (err) { stats.lastError = err.message; }
+        if (retry.paste.size < RETRY_MAX) retry.paste.add(docId);
+    }
+
+    /** Run one pass at a time; a pass that finds another running returns null. */
+    async function exclusive(fn) {
+        if (busy) { stats.busy++; return null; }
+        busy = true;
+        try { return await fn(); } finally { busy = false; }
+    }
+
+    /** Every row of a table in id-ordered pages, `pageSize` at a time. */
+    async function eachPage(sql, fn) {
+        let last = 0;
+        for (;;) {
+            const rows = await db.prepare(`${sql} WHERE id > ? ORDER BY id LIMIT ${Number(pageSize)}`).all(last);
+            for (const r of rows) await fn(r);
+            if (rows.length < pageSize) return;
+            last = rows[rows.length - 1].id;
+        }
+    }
+
+    /**
+     * Each document of `type` Search holds that the pass did not see: its row is read again now (it may have been
+     * made after the pass went by it) and sent as it is, a tombstone when it is gone.
+     */
+    async function sweep(type, seen) {
+        for (const r of await db.prepare('SELECT id FROM search_doc_pushes WHERE type = ? AND deleted = 0').all(type)) {
+            if (seen.has(r.id)) continue;
+            if (type === 'thread') { await attemptThread(r.id); continue; }
+            // An id Search could never accept (sent before paste_<id> existed): nothing to remove there.
+            if (!DOC_ID_RE.test(r.id)) { await db.prepare("DELETE FROM search_doc_pushes WHERE type = 'paste' AND id = ?").run(r.id); continue; }
+            await attemptPaste(r.id, async () => await publishPasteDoc(r.id));
+        }
+    }
+
     async function scan({ now = Date.now() } = {}) {
         if (!enabled()) return 0;
-        const from = lastScan || sqlTime(now - 10 * 60 * 1000);
-        const to = sqlTime(now);
-        const threads = await db.prepare('SELECT id FROM threads').all();
-        for (const t of threads) await guard(async () => await publishThread(t.id));
-        const pastes = await db.prepare('SELECT * FROM pastes WHERE (updated_at >= @from AND updated_at < @to) OR (deleted_at >= @from AND deleted_at < @to) OR (created_at >= @from AND created_at < @to)').all({ from, to });
-        for (const p of pastes) await guard(async () => await publishPaste(p));
-        lastScan = to;
-        stats.lastScanAt = new Date(now).toISOString();
-        return threads.length + pastes.length;
+        return await exclusive(async () => {
+            const from = sqlTime(lastScan === null ? now - 10 * 60 * 1000 : Math.min(lastScan, now) - OVERLAP_MS);
+            // Up to the end of this second: a row stamped later in it is read again by the next scan's reach back.
+            const to = sqlTime(now + 1000);
+            const threads = await db.prepare(`SELECT id FROM threads WHERE changed_at >= @from AND changed_at < @to
+                UNION SELECT t.id FROM threads t JOIN spaces s ON s.id = t.space_id
+                    JOIN search_doc_pushes d ON d.type = 'thread' AND d.id = CAST(t.id AS text) AND d.deleted = 0
+                    WHERE s.slug = 'around'`).all({ from, to });
+            // And every document a previous pass failed on, which this window may no longer reach.
+            const threadIds = new Map(threads.map((t) => [String(t.id), t.id]));
+            for (const [key, id] of retry.thread) if (!threadIds.has(key)) threadIds.set(key, id);
+            for (const id of threadIds.values()) await attemptThread(id);
+            const pastes = await db.prepare(`SELECT ${PASTE_COLUMNS} FROM pastes WHERE (updated_at >= @from AND updated_at < @to) OR (deleted_at >= @from AND deleted_at < @to) OR (created_at >= @from AND created_at < @to)`).all({ from, to });
+            const pasteIds = new Set();
+            for (const p of pastes) { pasteIds.add(pasteDocId(p)); await attemptPaste(pasteDocId(p), async () => await publishPaste(p)); }
+            const again = [...retry.paste].filter((id) => !pasteIds.has(id));
+            for (const id of again) await attemptPaste(id, async () => await publishPasteDoc(id));
+            lastScan = now;
+            stats.lastScanAt = new Date(now).toISOString();
+            return threadIds.size + pastes.length + again.length;
+        });
     }
 
     async function refresh() {
         if (!enabled()) return 0;
-        const rows = await db.prepare('SELECT * FROM pastes').all();
-        const seen = new Set();
-        for (const p of rows) { seen.add(pasteDocId(p)); await guard(async () => await publishPaste(p)); }
-        for (const r of await db.prepare("SELECT id FROM search_doc_pushes WHERE type = 'paste' AND deleted = 0").all()) {
-            if (seen.has(r.id)) continue;
-            // An id Search could never accept (sent before paste_<id> existed): nothing to remove there.
-            if (!DOC_ID_RE.test(r.id)) await db.prepare("DELETE FROM search_doc_pushes WHERE type = 'paste' AND id = ?").run(r.id);
-            else await guard(async () => await send('paste', r.id, { deleted: true }));
-        }
-        return rows.length;
+        return await exclusive(async () => {
+            let n = 0;
+            const threads = new Set();
+            await eachPage('SELECT id FROM threads', async (t) => { n++; threads.add(String(t.id)); await attemptThread(t.id); });
+            await sweep('thread', threads);
+            const pastes = new Set();
+            await eachPage(`SELECT ${PASTE_COLUMNS} FROM pastes`, async (p) => { n++; pastes.add(pasteDocId(p)); await attemptPaste(pasteDocId(p), async () => await publishPaste(p)); });
+            await sweep('paste', pastes);
+            return n;
+        });
     }
 
     function start() {
@@ -188,7 +290,7 @@ function createSearchDocuments({ db }) {
     }
     function stop() { for (const t of timers) { clearTimeout(t); clearInterval(t); } timers = []; }
 
-    return { threadDocument, pasteDocument, publishThread, publishPaste, removePaste, scan, refresh, start, stop, stats: () => ({ ...stats }) };
+    return { threadDocument, pasteDocument, publishThread, publishPaste, removePaste, scan, refresh, start, stop, stats: () => ({ ...stats, retrying: retry.thread.size + retry.paste.size }) };
 }
 
 module.exports = { createSearchDocuments };

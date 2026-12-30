@@ -9,8 +9,24 @@
  * after it keep their numbering; a deleted thread disappears from every listing.
  */
 
+const crypto = require('node:crypto');
 const SORTS = ['hot', 'new', 'top', 'active'];
 const { RESERVED_THREAD_SLUGS } = require('./paths');
+
+const THREAD_ID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** A shared thread id (common.thread-reference@1): thr_ + 26 Crockford base32 characters. */
+function mintThreadId() {
+    return `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ID_CHARS[b & 31]).join('')}`;
+}
+
+/** A shared thread id no forum thread holds yet. */
+async function uniqueThreadId(db) {
+    for (;;) {
+        const id = mintThreadId();
+        if (!await db.prepare('SELECT 1 AS found FROM threads WHERE thread_id = ?').get(id)) return id;
+    }
+}
 
 // ── Spaces ───────────────────────────────────────────────────
 
@@ -27,16 +43,27 @@ async function listSpaces(db, visibilities) {
 
 /**
  * The newest live post in each space (the board index's "Last post"), members-only threads never.
- * → Map spaceId → { thread_slug, thread_title, author_subject, origin, created_at }
+ * `keep` (spaceId → async (row) → boolean) checks a space's rows one by one: the newest post of each of its 50 most
+ * recently active threads, the first kept one wins (none kept: no last post).
+ * → Map spaceId → { thread_slug, thread_title, external_key, author_subject, origin, created_at }
  */
-async function lastPosts(db, spaceIds) {
+async function lastPosts(db, spaceIds, keep = new Map()) {
     const out = new Map();
-    const q = db.prepare(`SELECT t.slug AS thread_slug, t.title AS thread_title, p.author_subject, p.origin, p.created_at, p.id AS post_id
+    const q = db.prepare(`SELECT t.slug AS thread_slug, t.title AS thread_title, t.external_key, p.author_subject, p.origin, p.created_at, p.id AS post_id
                           FROM posts p JOIN threads t ON t.id = p.thread_id
                           WHERE t.space_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND t.members_only_owner IS NULL
                             AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%'))
                           ORDER BY p.id DESC LIMIT 1`);
-    for (const id of spaceIds) { const r = await q.get(id); if (r) out.set(id, r); }
+    const each = db.prepare(`SELECT t.slug AS thread_slug, t.title AS thread_title, t.external_key, p.author_subject, p.origin, p.created_at, p.id AS post_id
+                          FROM threads t JOIN LATERAL (SELECT * FROM posts p WHERE p.thread_id = t.id AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1) p ON TRUE
+                          WHERE t.space_id = ? AND t.deleted_at IS NULL AND t.members_only_owner IS NULL
+                            AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%'))
+                          ORDER BY p.id DESC LIMIT 50`);
+    for (const id of spaceIds) {
+        const check = keep.get(id);
+        if (!check) { const r = await q.get(id); if (r) out.set(id, r); continue; }
+        for (const r of await each.all(id)) if (await check(r)) { out.set(id, r); break; }
+    }
     return out;
 }
 
@@ -116,9 +143,10 @@ async function getThreadBySlug(db, spaceId, slug) {
 async function createThread(db, { space_id, title, author_subject = null, origin = 'user', body_markdown, members_only_owner = null, kind = 'discussion', status = null, category_id = null, external_key = null, crosspost_of = null, content_labels = null, via_name = null, via_by = null }) {
     return await db.tx(async () => {
         const slug = await uniqueSlug(db, space_id, slugify(title));
+        const threadRef = await uniqueThreadId(db);
         // content_labels: the column's default (none) unless the author labelled the thread as they posted it.
-        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels, via_name, via_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb), ?, ?) RETURNING id')
-            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null, via_name, via_by);
+        const info = await db.prepare('INSERT INTO threads (space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels, thread_id, via_name, via_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?::jsonb, \'{"labels": [], "suggested": []}\'::jsonb), ?, ?, ?) RETURNING id')
+            .run(space_id, slug, title, author_subject, origin, members_only_owner, kind, status, category_id, external_key, crosspost_of, content_labels ? JSON.stringify(content_labels) : null, threadRef, via_name, via_by);
         const threadId = info.lastInsertRowid;
         const p = await db.prepare('INSERT INTO posts (thread_id, author_subject, origin, is_opening, body_markdown, via_name, via_by) VALUES (?, ?, ?, 1, ?, ?, ?) RETURNING id')
             .run(threadId, author_subject, origin, body_markdown, via_name, via_by);
@@ -208,24 +236,24 @@ async function getThreadByKey(db, spaceId, key) {
 }
 
 /** Latest threads across spaces of the given visibilities (sitemap, feeds); members-only ones never. */
-async function recentThreads(db, { visibilities = ['public'], limit = 50, spaceSlug = null } = {}) {
+async function recentThreads(db, { visibilities = ['public'], limit = 50, offset = 0, spaceSlug = null } = {}) {
     return await db.prepare(`SELECT t.*, s.slug AS space_slug, s.name AS space_name FROM threads t JOIN spaces s ON s.id = t.space_id
                        WHERE t.deleted_at IS NULL AND s.visibility IN (${visibilities.map(() => '?').join(', ')}) AND (?::text IS NULL OR s.slug = ?)
                          AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
                          AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%'))
-                       ORDER BY t.created_at DESC, t.id DESC LIMIT ?`).all(...visibilities, spaceSlug, spaceSlug, limit);
+                       ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(...visibilities, spaceSlug, spaceSlug, limit, offset);
 }
 
 /** The threads with the most live replies since `since` (YYYY-MM-DD HH:MM:SS, UTC), public forum only. */
-async function hotThisWeek(db, { since, limit = 6 } = {}) {
-    return await db.prepare(`SELECT t.id, t.slug, t.title, s.slug AS space_slug, t.content_labels, COUNT(p.id) AS replies, MAX(t.last_activity_at) AS last_at
+async function hotThisWeek(db, { since, limit = 6, offset = 0 } = {}) {
+    return await db.prepare(`SELECT t.id, t.slug, t.title, s.slug AS space_slug, t.external_key, t.content_labels, COUNT(p.id) AS replies, MAX(t.last_activity_at) AS last_at
                        FROM threads t JOIN spaces s ON s.id = t.space_id
                        JOIN posts p ON p.thread_id = t.id AND p.is_opening = 0 AND p.deleted_at IS NULL AND p.created_at >= ?
                        WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL
                          AND s.visibility = 'public' AND s.members_only_owner IS NULL
                          AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%'))
-                       GROUP BY t.id, t.slug, t.title, s.slug, t.content_labels
-                       ORDER BY replies DESC, last_at DESC, t.id DESC LIMIT ?`).all(since, limit);
+                       GROUP BY t.id, t.slug, t.title, s.slug, t.external_key, t.content_labels
+                       ORDER BY replies DESC, last_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(since, limit, offset);
 }
 
 async function setThreadFlags(db, id, { pinned, locked }) {
@@ -252,7 +280,8 @@ async function setSpaceMembersOnly(db, id, owner) {
 }
 
 async function softDeleteThread(db, id) {
-    return (await db.prepare('UPDATE threads SET deleted_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(id)).changes;
+    // deleted_by_person: making its paste public again (or an Undo of the paste's delete) must not bring it back.
+    return (await db.prepare('UPDATE threads SET deleted_at = ov_now(), deleted_by_person = true WHERE id = ? AND deleted_at IS NULL').run(id)).changes;
 }
 
 /** Threads a subject opened since `sinceSql` (a datetime modifier, e.g. '-1 day'); deleted ones count. */
@@ -394,7 +423,7 @@ async function recentPosts(db, threadId, limit = 50) {
 }
 
 module.exports = { hidePostForUndo, getUndoablePost, unhidePost,
-    SORTS, slugify,
+    SORTS, slugify, mintThreadId, uniqueThreadId,
     listSpaces, getSpace, getSpaceById,
     getThread, getThreadBySlug, createThread, listThreads, recentThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
     listCategories, getCategory, getCategoryById, upsertCategory, deleteCategory, setThreadCategory, setThreadStatus, getThreadByKey,

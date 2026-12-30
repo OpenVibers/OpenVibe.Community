@@ -10,7 +10,7 @@ const ovServe = require('openvibe-shared/serve');
 const ld = require('./jsonld');
 const { renderPage, asset, SITE_NAME, DEFAULT_OG_IMAGE } = require('./layout');
 const frame = require('openvibe-shared/frame');
-const { viewAttrs } = require('./view-attrs');
+const { viewAttrs, viewCount, pasteCounted } = require('./view-attrs');
 const { pasteRef, openRefFor } = require('../views/refs');
 const showcase = require('openvibe-shared/showcase');
 const kit = require('openvibe-shared/kit');
@@ -18,6 +18,7 @@ const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = r
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
 const { pasteIndexable } = require('../pastes/indexable');
+const { defaultType } = require('../pastes/catalog');
 
 /**
  * A picture's caption with its addresses as links (12-12, the owner's phone on a paste: "Caught live on @alex's stream —
@@ -113,7 +114,9 @@ function authorName(p) { return p.display_name || p.username || 'Anonymous'; }
 function avatarUrl(p, size = 96) {
     if (!p) return null;
     if (p.avatar_url) return /^https?:\/\//i.test(p.avatar_url) ? p.avatar_url : `${config.liveUrl}${p.avatar_url.startsWith('/') ? '' : '/'}${p.avatar_url}`;
-    return p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=${size}` : null;
+    const subject = wearerOf(p);
+    return subject ? `${config.networkUrl}/avatar/u/${subject}?s=${size}`
+        : p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=${size}` : null;
 }
 // A person's Network subject: their name then wears what they wear (openvibe-shared items.js, loaded by community.js).
 // 12-16, the owner: "users are still missing their hats/equips/name effects … that needs to applies to user's names
@@ -145,7 +148,9 @@ function authorHtml(p, { link = true } = {}) {
     const avatarSrc = p.avatar_url ? (/^https?:\/\//i.test(p.avatar_url) ? p.avatar_url : `${config.liveUrl}${p.avatar_url.startsWith('/') ? '' : '/'}${p.avatar_url}`) : null;
     // No picture on the paste's own record: the network's avatar address answers for any account (the person's
     // picture, or a generated initial), so an author looks the same here as on every other OpenVibe site.
-    const netAvatar = !avatarSrc && p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=44` : null;
+    const subject = wearerOf(p);
+    const netAvatar = !avatarSrc ? (subject ? `${config.networkUrl}/avatar/u/${subject}?s=44`
+        : p.username ? `${config.networkUrl}/avatar/${encodeURIComponent(p.username)}?s=44` : null) : null;
     const avatar = (avatarSrc || netAvatar)
         ? `<img class="avatar" src="${esc(mediaW(avatarSrc || netAvatar, 96))}" alt="" loading="lazy" width="22" height="22">`
         : `<span class="avatar avatar-letter" aria-hidden="true">${initial}</span>`;
@@ -164,7 +169,9 @@ function pagerHref(state, page) {
     if (state.q) q.set('q', state.q);
     if (state.sort && state.sort !== 'new') q.set('sort', state.sort);
     if (state.lang) q.set('lang', state.lang);
-    if (state.type && state.type !== 'pastes') q.set('type', state.type);
+    // A type is left out only where the server would read it back the same (catalog.defaultType): "Pastes" from streams,
+    // or with the language "image", is said, or the next page would list every type or the images.
+    if (state.type && (state.type !== 'pastes' || defaultType(state.from || 'people', state.lang || '') !== 'pastes')) q.set('type', state.type);
     if (state.from && state.from !== 'people') q.set('from', state.from);
     if (page > 1) q.set('page', String(page));
     const s = q.toString();
@@ -172,34 +179,46 @@ function pagerHref(state, page) {
 }
 
 // ── Paste card (grid item) ───────────────────────────────────
-function pasteCard(p, { eager = false } = {}) {
+// The newest of near-identical pastes (pastes/alike.js) stands for them: "N more like this" opens the rest in place,
+// a plain link (no script) back to the same list with ?open=<key>; open, the link folds them again.
+function alikeLink(p, base) {
+    if (!p.alike_more || !p.alike || !/^[0-9a-f]{16}$/.test(p.alike.key)) return '';
+    const key = p.alike.key;
+    const href = p.alike_open ? `${base}#alike-${key}` : `${base}${base.includes('?') ? '&' : '?'}open=${key}#alike-${key}`;
+    return `<a class="cm-alike" href="${esc(href)}"${p.alike_open ? ' aria-expanded="true"' : ''}>${p.alike_open ? 'Show less' : `${esc(num(p.alike_more))} more like this`}</a>`;
+}
+const alikeId = (p) => (p.alike_more && p.alike && /^[0-9a-f]{16}$/.test(p.alike.key) ? ` id="alike-${p.alike.key}"` : '');
+
+function pasteCard(p, { eager = false, base = '/pastes' } = {}) {
     const isShot = p.type === 'screenshot';
     const locked = !!p.locked;
     const preview = locked
         ? `<div class="card-locked"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> Locked — OpenVibe can’t read what’s inside</div>`
         : isShot
             ? (p.screenshot_url ? `<div class="card-shot">${screenshotImg(p, { eager })}</div>` : '')
-            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 220))}${String(p.content || '').length > 220 ? '…' : ''}</pre>`;
+            : `<pre class="card-code" aria-hidden="true">${esc(String(p.content || '').slice(0, 300))}${String(p.content || '').length > 300 ? '…' : ''}</pre>`;
     const flags = `${p.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned"></i> ' : ''}${p.burn_after_read ? '<i class="ovg-fill" data-ov-icon="fire" title="Burns after reading"></i> ' : ''}${locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked"></i> ' : ''}${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}`;
-    return `<article class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p)}>
+    const counted = pasteCounted(p);
+    return `<article${alikeId(p)} class="card${p.is_nsfw ? ' card-nsfw' : ''}${locked ? ' card-is-locked' : ''}"${viewAttrs('paste', p.slug, p, counted)}>
   <a class="card-link" href="/p/${esc(pastePathSlug(p))}">
     ${preview}
     <h3 class="card-title">${flags}${esc(p.title || (locked ? 'A locked paste' : 'Untitled'))}</h3>
   </a>
   <div class="card-meta">
     ${authorHtml(p)}
-    <span class="card-right">${langBadge(p)}<span class="stat" title="Views"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> ${num(p.views)}</span>${timeTag(p.created_at)}</span>
+    <span class="card-right">${langBadge(p)}${viewCount('paste', p.slug, p, counted)}${timeTag(p.created_at)}</span>
   </div>
+  ${alikeLink(p, base)}
 </article>`;
 }
-function cardGrid(pastes, empty = null) {
+function cardGrid(pastes, empty = null, base = '/pastes') {
     if (!pastes || !pastes.length) {
         const e = empty || { title: 'Nothing here yet', text: 'No pastes here yet.' };
         return kit.empty({ icon: e.icon || 'grid', title: e.title, text: e.text, action: e.action || null });
     }
     // The first picture in the grid is the one above the fold: it loads at high priority, the rest stay lazy.
     const firstShot = pastes.findIndex((p) => p.type === 'screenshot' && p.screenshot_url && !p.locked);
-    return `<div class="grid">${pastes.map((p, i) => pasteCard(p, { eager: i === firstShot })).join('\n')}</div>`;
+    return `<div class="grid">${pastes.map((p, i) => pasteCard(p, { eager: i === firstShot, base })).join('\n')}</div>`;
 }
 
 // ── Home ─────────────────────────────────────────────────────
@@ -257,18 +276,23 @@ function pasteKitCard(p, { eager = false } = {}) {
         corner: isShot ? '' : languageLabel(p.language || 'text'),
         preview: !isShot && !p.is_nsfw ? `${String(p.content || '')}${p.more_like_it ? `\n and ${p.more_like_it} more like it` : ''}` : '',
         who: authorName(p), whoHtml: wearName(p, authorName(p)), avatar: avatarUrl(p, 68) || '',
-        count: [Number(p.views) || 0, Number(p.views) === 1 ? 'view' : 'views'], when: p.created_at || null,
+        when: p.created_at || null,
     });
     // kit.card's own picture is one plain <img> before the avatar; give it both card widths, the
     // shape the card draws and the LCP hint. Its markup is pinned with the shared version.
-    const attrs = viewAttrs('paste', p.slug, p);
-    const tagged = attrs ? card.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`) : card;
+    // The views stand between who and when in its meta line (ov-views.js fills the place); none for a paste that is not public.
+    const counted = pasteCounted(p);
+    const attrs = viewAttrs('paste', p.slug, p, counted);
+    const place = viewCount('paste', p.slug, p, counted);
+    const more = alikeLink(p, '/');
+    const linked = more ? card.replace(/^<article\b/, `<article${alikeId(p)}`).replace(/<\/article>$/, `${more}</article>`) : card;
+    const tagged = attrs ? linked.replace(/^(<[a-zA-Z][\w-]*[^>]*?)(\/?>)/, `$1${attrs}$2`).replace(/(<p class="ovk-card-meta">(?:(?!<\/p>).)*?)(<time\b|<\/p>)/, `$1${place}$2`) : linked;
     return image ? tagged.replace(/<img\b[^>]*>/, screenshotImg(p, { eager, sizes: '(max-width: 620px) 80vw, 300px' })) : tagged;
 }
 
 /** A section's head in the rails' look (room.css): its heading and the one link to the whole list. */
 function shelfHead(id, title, more) {
-    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}">${esc(more.label)}${kit.icon('chevron')}</a></div>`;
+    return `<div class="ovk-rail-head"><h2 id="${esc(id)}">${esc(title)}</h2><a class="ovk-rail-more" href="${esc(more.href)}"><span>${esc(more.label)}</span>${kit.icon('chevron')}</a></div>`;
 }
 
 /** The kinds of paste as quick filters under the newest: the most viewed, then the languages people use most. Each is
@@ -396,8 +420,8 @@ function whatIsHappening(roadmap, activity) {
 
 function homePage({ latest, fromStreams = [], languages, user, spaces = [], roadmap = [], activity = [], counts = {} }) {
     const body = showcase.hero({
-        title: 'Share it with a link.', accent: 'Talk about it here.',
-        lede: 'Paste code, logs, configs or a screenshot and get a short link that works anywhere. No account needed to read or share.',
+        title: 'Share code, logs or screenshots with a short link,', accent: 'and discuss them in one place.',
+        lede: 'Paste a file from your clipboard or a terminal and get a short link that works anywhere. No account needed to read or share.',
         // Two, side by side on a phone: the paste itself, then the list (signed in: your own; See all opens everyone's).
         actions: [
             { label: 'Start a paste', href: '/new', primary: true, icon: 'ov:paste' },
@@ -443,6 +467,21 @@ function updatesPage() {
 }
 
 // ── Browse ───────────────────────────────────────────────────
+// "Show every paste": the list without near-identical pastes stacked, remembered in a cookie (pastes/alike.js every).
+function everySwitch(state, base) {
+    if (!state || (!state.every && !state.folded)) return '';
+    const href = `${base}${base.includes('?') ? '&' : '?'}every=${state.every ? 0 : 1}`;
+    return ` · <a class="cm-every" href="${esc(href)}">${state.every ? 'Stack pastes that are alike' : 'Show every paste'}</a>`;
+}
+// The pastes' filters: each says its own name ("From: People"); one row on a computer, and on a phone (with the script,
+// community.js) the search beside one Filters button that opens them in the kit's sheet and says how many are set.
+function filtersSet({ sort, lang, type = 'pastes', from = 'people' }) {
+    return (from !== 'people') + (type !== 'pastes') + (sort === 'views') + !!lang;
+}
+function filtersButton(set) {
+    return `<button type="button" class="ovk-icon-btn filters-open" data-ovk-sheet="#pastes-filters" aria-label="Filters${set ? `, ${set} set` : ''}" title="Filters" data-badge="${set || ''}">${kit.icon('filter')}</button>`;
+}
+const pick = (name, field, options, value) => `<label class="pick"><span class="pick-name">${esc(name)}:</span><select name="${esc(field)}" data-ov-title="${esc(name)}">${options.map(([v, l]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
 function browsePage(result, languages) {
     const { pastes, total, page, pages, q, sort, lang, type = 'pastes', from = 'people', windowed, windowSize } = result;
     const titleBits = [];
@@ -451,8 +490,9 @@ function browsePage(result, languages) {
     titleBits.push(sort === 'views' ? 'most viewed' : 'newest');
     const title = `Pastes — ${titleBits.join(', ')}${page > 1 ? ` (page ${page})` : ''}`;
     const canonical = pagerHref({ q, sort, lang, type, from }, page);
+    const set = filtersSet({ sort, lang, type, from });
     const opt = (id, label) => `<option value="${esc(id)}"${id === (lang || '') ? ' selected' : ''}>${esc(label)}</option>`;
-    const langOptions = [opt('', 'All languages')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
+    const langOptions = [opt('', 'All')].concat((languages || []).map((l) => opt(l.language, `${languageLabel(l.language)} (${l.count})`)));
     if (lang && !(languages || []).some((l) => l.language === lang)) langOptions.push(opt(lang, languageLabel(lang)));
 
     const pager = pages > 1 ? `<nav class="pager" aria-label="Pages">
@@ -464,19 +504,21 @@ function browsePage(result, languages) {
     const body = `
 <header class="page-head">
   <h1>Pastes</h1>
-  <p class="muted">${num(total)} ${total === 1 ? 'paste' : 'pastes'}${from === 'streams' ? ' from streams, written up by OpenVibe.AI' : from === 'people' ? ' by people' : ''}${windowed ? ` in the latest ${windowSize}` : ''}${q ? ` matching “${esc(q)}”` : ''}</p>
+  <p class="muted">${num(total)} ${total === 1 ? 'paste' : 'pastes'}${from === 'streams' ? ' from streams, written up by OpenVibe.AI' : from === 'people' ? ' by people' : ''}${windowed ? ` in the latest ${windowSize}` : ''}${q ? ` matching “${esc(q)}”` : ''}${everySwitch(result.alike, pagerHref({ q, sort, lang, type, from }, page))}</p>
 </header>
 <form class="filters" method="get" action="/pastes" role="search" data-browse>
   <label class="search"><i class="ovg-fill" data-ov-icon="search" aria-hidden="true"></i><input type="search" name="q" value="${esc(q)}" placeholder="Search titles and content" aria-label="Search pastes"></label>
-  <label>From <select name="from"><option value="people"${from === 'people' ? ' selected' : ''}>People</option><option value="streams"${from === 'streams' ? ' selected' : ''}>Streams (AI)</option><option value="all"${from === 'all' ? ' selected' : ''}>Everyone</option></select></label>
-  <label>Show <select name="type"><option value="pastes"${type === 'pastes' ? ' selected' : ''}>Pastes</option><option value="images"${type === 'images' ? ' selected' : ''}>Images</option><option value="all"${type === 'all' ? ' selected' : ''}>All</option></select></label>
-  <label>Sort <select name="sort"><option value="new"${sort === 'new' ? ' selected' : ''}>Newest</option><option value="views"${sort === 'views' ? ' selected' : ''}>Most viewed</option></select></label>
-  <label>Language <select name="lang">${langOptions.join('')}</select></label>
-  <button class="btn" type="submit">Apply</button>
-  ${(q || lang || sort !== 'new' || from !== 'people') ? `<a class="btn btn-ghost" href="/pastes">Clear</a>` : ''}
+  ${filtersButton(set)}
+  ${kit.sheet({ id: 'pastes-filters', title: 'Filters', body: `
+  ${pick('From', 'from', [['people', 'People'], ['streams', 'Streams (AI)'], ['all', 'Everyone']], from)}
+  ${pick('Show', 'type', [['pastes', 'Pastes'], ['images', 'Images'], ['all', 'All']], type)}
+  ${pick('Sort', 'sort', [['new', 'Newest'], ['views', 'Most viewed']], sort)}
+  <label class="pick"><span class="pick-name">Language:</span><select name="lang" data-ov-title="Language">${langOptions.join('')}</select></label>
+  <button class="btn filters-apply" type="submit">Apply</button>
+  <a class="btn btn-ghost filters-clear" href="/pastes"${q || set ? '' : ' hidden'}>Clear</a>` }).replace('<dialog class="ovk-sheet"', '<dialog class="ovk-sheet filters-sheet"')}
 </form>
 <section id="results" data-results>
-  ${cardGrid(pastes, q ? { title: 'No matches', text: 'No pastes match that search.', action: { href: '/pastes', label: 'See all pastes', icon: 'grid' } } : { title: 'No pastes yet', text: 'No paste has been shared here yet.', action: { href: '/new', label: 'Make a paste', icon: 'plus' } })}
+  ${cardGrid(pastes, q ? { title: 'No matches', text: 'No pastes match that search.', action: { href: '/pastes', label: 'See all pastes', icon: 'grid' } } : { title: 'No pastes yet', text: 'No paste has been shared here yet.', action: { href: '/new', label: 'Make a paste', icon: 'plus' } }, canonical)}
   ${pager}
 </section>`;
     return renderPage({
@@ -515,7 +557,7 @@ function withoutTitle(content, title) {
     return m && bare(m[1]) && bare(m[1]) === bare(title) ? text.slice(m[0].length) : text;
 }
 
-function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null }) {
+function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null }) {
     const isShot = p.type === 'screenshot';
     // A locked paste (Locker design 2026-11-06, the pilot): Community holds an envelope and never the plaintext. The
     // title is here only if its owner chose to show it; the page opens the envelope in the browser.
@@ -523,8 +565,12 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const pageSlug = p.canonical_slug || canonicalSlug(p);
     const title = p.title || (locked ? 'A locked paste' : isShot ? 'Screenshot' : 'Untitled paste');
     const description = pasteDescription(p);
-    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL.
-    const shot = isShot ? screenshotSrc(p) : null;
+    // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL. A burning
+    // screenshot's first reader has a one-time address for it (?read=…, in screenshot_url), which loads it once.
+    const readTicket = (String(p.screenshot_url || '').match(/[?&]read=([A-Za-z0-9_-]+)$/) || [])[1];
+    const shot = isShot ? `${screenshotSrc(p)}${readTicket ? `?read=${readTicket}` : ''}` : null;
+    // Its picture is never a link preview's, and is shown once: no link to open it again.
+    const burns = !!p.burn_after_read;
     // A paste made from a forum post (plan §AB.36): every picture of that post, and the post it came from.
     const meta = (() => {
         const raw = p.metadata;
@@ -532,7 +578,21 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
         if (typeof raw === 'object') return raw;
         try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : null; } catch { return null; }
     })();
-    const morePictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url).slice(1) : [];
+    const postPictures = Array.isArray(meta && meta.pictures) ? meta.pictures.filter((x) => x && x.url) : [];
+    const morePictures = postPictures.slice(1);
+    // Each picture of a post's paste is read by its own description, never by the title (plan 115): the title may be the
+    // post's words or another picture's description. AI's says it is AI's, a person's or an unsaid (older) one is as
+    // written, and a picture without one gets a neutral name. A paste that did not come from a post keeps its title.
+    const pictureAlt = (x, i) => {
+        const text = String((x && x.alt) == null ? '' : x.alt).replace(/\s+/g, ' ').trim();
+        if (text) return x.alt_source === 'ai' ? `AI description: ${text}` : text;
+        return `${postPictures.length > 1 ? `Picture ${i + 1} of ${postPictures.length}` : 'Picture'}, no description`;
+    };
+    const shotAlt = postPictures.length ? pictureAlt(postPictures[0], 0) : title;
+    const aiPictures = postPictures.filter((x) => x && x.alt_source === 'ai' && String(x.alt || '').trim());
+    const aiNote = aiPictures.length
+        ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${aiPictures.length === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>`
+        : '';
     const fromPost = meta && meta.source_post && meta.source_post.url ? meta.source_post : null;
     // Specific people and Only me get a generic link preview, even for someone allowed to read them:
     // a crawler or a chat client must never learn the title, the description or the picture. A locked paste always
@@ -542,7 +602,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     const metaTitle = locked ? 'A locked paste on OpenVibe Community' : restricted ? 'A paste on OpenVibe Community' : title;
     const metaDescription = locked ? 'A locked paste on OpenVibe Community. Only the people it is locked for can read it.'
         : restricted ? 'A paste shared with specific people on OpenVibe Community.' : description;
-    const metaImage = lockedMeta ? undefined : (shot || undefined);
+    const metaImage = lockedMeta || burns ? undefined : (shot || undefined);
     // Pastes name their owner by Network subject; the projection cache supplies the display fields.
     const isOwner = !!(user && (p.is_owner === true
         || (p.owner_subject && user.subject_id && p.owner_subject === user.subject_id)
@@ -555,6 +615,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     // older (Shared's 18+ gate, ov-labels.js + ov-gate.js, 4.418.0; the answer counts on every site). Its author sees it.
     const adultGate = p.is_nsfw && !locked ? ` data-ov-labels="18+" data-ov-labels-opened${p.owner_subject && /^[A-Za-z0-9_-]{1,80}$/.test(String(p.owner_subject)) ? ` data-ov-labels-owner="${esc(p.owner_subject)}"` : ''}` : '';
     let bodyBlock;
+    let pasteMentions = [];
     if (locked) {
         // The card ov-locker.js draws: a link lock opens with the key after #, a password with its password, a people
         // lock with the reader's own locker. The plaintext is written here, on the device, and nowhere else.
@@ -562,12 +623,13 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <p class="muted">Opening on your device…</p>
   </div>`;
     } else if (isShot) {
+        const img = `<img src="${esc(shot)}" alt="${esc(shotAlt)}">`;
         bodyBlock = `<figure class="shot${p.is_nsfw ? ' nsfw' : ''}">
-    <a href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="${esc(title)}"></a>
+    ${burns && !isOwner ? img : `<a href="${esc(shot)}" target="_blank" rel="noopener">${img}</a>`}
     ${p.content ? `<figcaption>${captionHtml(p.content)}</figcaption>` : ''}
-  </figure>${morePictures.map((x) => `<figure class="shot">
-    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.alt || title)}" loading="lazy"></a>
-  </figure>`).join('')}`;
+  </figure>${morePictures.map((x, i) => `<figure class="shot">
+    <a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(pictureAlt(x, i + 1))}" loading="lazy"></a>
+  </figure>`).join('')}${aiNote}`;
     } else {
         const gutter = Array.from({ length: hl.lines }, (_, i) => i + 1).join('\n');
         // It scrolls (long lines, long pastes), so keyboard users must be able to reach and scroll it: a labelled region
@@ -577,8 +639,20 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     <pre class="code"><code class="hljs language-${esc(hl.language)}" id="paste-content">${hl.html}</code></pre>
   </div>`;
         // A Markdown paste is a document: shown formatted (the same safe renderer as forum posts), its source a click
-        // away. Copy, Raw and Download still give the source.
-        bodyBlock = isDoc ? `<div class="md paste-doc">${renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true })}</div>
+        // away. Copy, Raw and Download still give the source. The term linker runs over the rendered document (plan
+        // link graph, piece 5): headings, code, quotes, existing links and captions stay untouched.
+        let docHtml = isDoc ? renderMarkdown(withoutTitle(p.content, title), { headingShift: 1, document: true }) : '';
+        if (isDoc && terms && terms.linker) {
+            const linked = terms.linker.link(docHtml, {
+                // Its own subject is the page at either address (the canonical one and the short slug).
+                self: [...new Set([pageSlug, p.slug])].filter(Boolean).map((s) => `${terms.base}/p/${encodeURIComponent(s)}`),
+                public: pasteIndexable(p, share),
+                optOut: p.autolink === false || !!(meta && meta.autolink === false),
+            });
+            docHtml = linked.html;
+            pasteMentions = linked.mentions;
+        }
+        bodyBlock = isDoc ? `<div class="md paste-doc">${docHtml}</div>
   <details class="paste-source">
     <summary><i class="ovg-fill" data-ov-icon="code" aria-hidden="true"></i> Markdown source <span class="muted small">${num(hl.lines)} lines</span></summary>
     ${code}
@@ -592,18 +666,20 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>` : `<div class="actions">
     ${!isShot ? `<button type="button" class="btn btn-sm btn-primary" data-copy-content="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="copy" aria-hidden="true"></i> Copy</button>` : ''}
-    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
-    <a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>
+    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
+    ${isShot && burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>`}
     ${!isShot ? `<a class="btn btn-sm" href="/new?fork=${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="branch" aria-hidden="true"></i> Fork</a>` : ''}
     <button type="button" class="btn btn-sm" data-ov-share-sheet data-title="${esc(title)}" data-kind="paste" data-id="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="nodes" aria-hidden="true"></i> Share</button>
     ${!restricted && p.visibility === 'public' && !p.burn_after_read ? `<a class="btn btn-sm" href="${esc(comments && comments.thread.forum_url || '#comments')}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Discuss in the forum</a>` : ''}
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>`;
 
+    // Counted (the page's open, its impression) and its number shown only when everyone may see it.
+    const counted = pasteCounted(p, share);
     const offer = share && share.transfer ? `<div id="paste-offer" data-transfer="${esc(share.transfer.id)}" data-username="${esc(p.username || '')}" data-display-name="${esc(p.display_name || '')}" data-expires="${esc(share.transfer.expires_at || '')}" data-keep-access="${share.transfer.keep_access ? '1' : '0'}"></div>` : '';
     const body = `
 ${offer}
-<article class="paste" itemscope itemtype="https://schema.org/${isShot ? 'ImageObject' : 'Article'}"${viewAttrs('paste', p.slug, p)}>
+<article class="paste" itemscope itemtype="https://schema.org/${isShot ? 'ImageObject' : 'Article'}"${viewAttrs('paste', p.slug, p, counted)}>
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <a href="/pastes">Pastes</a> <i data-ov-icon="chevron" aria-hidden="true"></i> <span aria-current="page">${esc(ld.clean(title, 60))}</span></nav>
   <header class="paste-head">
     <h1 itemprop="headline">${p.is_nsfw ? '<span class="badge badge-nsfw">18+</span> ' : ''}${esc(title)}</h1>
@@ -611,7 +687,7 @@ ${offer}
       ${authorHtml(p)}
       ${locked ? '' : `<span class="sep">·</span>${langBadge(p)}`}
       <span class="sep">·</span><time datetime="${esc(ld.isoDate(p.created_at) || '')}" itemprop="datePublished">${esc(fmtDate(p.created_at))}</time>
-      <span class="sep">·</span><span class="stat" title="Views"><i class="ovg-fill" data-ov-icon="eye" aria-hidden="true"></i> ${num(p.views)} views</span>
+      ${viewCount('paste', p.slug, p, counted, { before: '<span class="sep">·</span>' })}
       ${!isShot && !locked && hl ? `<span class="sep">·</span><span class="stat">${num(hl.lines)} ${hl.lines === 1 ? 'line' : 'lines'}</span>` : ''}
       ${locked ? `<span class="sep">·</span><span class="badge badge-lock"><i class="ovg-fill" data-ov-icon="lock" aria-hidden="true"></i> locked</span>` : ''}
       ${share && share.audience && share.audience !== 'public' ? `<span class="sep">·</span><span class="badge badge-vis"><i class="ovg-fill" data-ov-icon="${share.audience === 'private' ? 'lock' : share.audience === 'people' ? 'members' : 'eye-off'}" aria-hidden="true"></i> ${esc(share.audience === 'link' ? 'anyone with the link' : share.audience === 'people' ? 'specific people' : 'only me')}</span>` : ''}
@@ -632,7 +708,7 @@ ${p.burn_after_read ? '' : `<section class="section">
   ${require('./comments').commentPanel({ page: comments, user, base: `/p/${pageSlug}`, action: `/p/${pageSlug}/comments`, sort: commentSort, replyId, expandedId, expandedReplies, undoId })}
 </section>`}
 ${!locked && related && related.length ? `<section class="section" id="related">
-  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}">Browse <i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
+  <div class="section-head"><h2>More like this</h2><a class="more" href="${!isShot && p.language && p.language !== 'text' ? `/pastes?lang=${encodeURIComponent(p.language)}` : '/pastes'}"><span>Browse</span><i class="ovg-fill" data-ov-icon="arrow-right" aria-hidden="true"></i></a></div>
   ${cardGrid(related, { title: 'No related pastes yet', text: 'Related pastes appear here when this one is linked with others.' })}
 </section>` : ''}
 ${!locked && p.visibility === 'public' && p.title ? `<section class="section cm-related" data-ov-related data-q="${esc(p.title)}" data-site="openvibe.community" data-limit="6"></section>` : ''}
@@ -689,7 +765,7 @@ window.addEventListener('DOMContentLoaded', function () {
         title: metaTitle,
         description: metaDescription,
         canonicalPath: `/p/${pageSlug}`,
-        openView: openRefFor(pasteRef(p), p.owner_subject),
+        openView: counted ? openRefFor(pasteRef(p), p.owner_subject) : null,
         agentLayer: true,   // the public page has a Markdown twin (server/agent-pages.js)
         // 12-15: a public paste a person wrote is found in search, as the FAQ promises (server/pastes/indexable.js);
         // unlisted, people-only, private, locked, 18+, burn-after-read, profile pictures and the AI's moment pastes are
@@ -704,7 +780,11 @@ window.addEventListener('DOMContentLoaded', function () {
         historyTitle: title,
         footerVariant: 'compact',
         jsonLd: lockedMeta ? [] : [
-            ld.pasteLd(p, { description, image: shot || DEFAULT_OG_IMAGE }),
+            (() => {
+                const pasteLd = ld.pasteLd(p, { description, image: (!burns && shot) || DEFAULT_OG_IMAGE });
+                if (pasteMentions.length) pasteLd.mentions = terms.linker.jsonLd(pasteMentions);
+                return pasteLd;
+            })(),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Pastes', url: '/pastes' }, { name: title, url: `/p/${pageSlug}` }]),
         ],
         styles: ['kit.css', 'thread.css', 'thread-inline.css'], scripts: ['ov-thread.js'],
@@ -713,7 +793,15 @@ window.addEventListener('DOMContentLoaded', function () {
 }
 
 // ── New paste ────────────────────────────────────────────────
-function newPage({ user, values = {}, error = null, fork = null }) {
+/** The same text (or picture) sent again: open the one already there, or make another with this form's settings. It
+ * wears the shared picker's duplicate row (ov-upload.css and kit.css, both on this page), as the script's notice does. */
+function dupNotice(text, url) {
+    return `<div class="ov-upload__duplicate-actions" role="status" data-dup-notice data-dup-for="text"><p class="ov-upload__duplicate-note">${esc(text)}</p>
+    <a class="ovk-btn ovk-btn--quiet" href="${esc(url)}">Open it</a>
+    <button class="ovk-btn ovk-btn--primary" type="submit" name="keep_both" value="1">Create another</button></div>`;
+}
+
+function newPage({ user, values = {}, error = null, fork = null, duplicate = null }) {
     const v = { title: '', language: 'auto', content: '', visibility: 'public', ...values };
     if (fork) { v.title = v.title || `Fork of ${fork.title || 'paste'}`; v.content = v.content || fork.content || ''; v.language = fork.language || v.language; }
     // Signed out, Private and Lock it do not exist; a failed post can still come back asking for one.
@@ -767,6 +855,7 @@ function newPage({ user, values = {}, error = null, fork = null }) {
 </header>
 ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
 <form class="paste-form" method="post" action="/new" data-new-paste data-lock-network="${esc(config.networkUrl)}"${user ? ` data-subject="${esc(user.subject_id || '')}"` : ''}>
+${duplicate ? dupNotice('You already pasted this.', duplicate.url) : ''}
   <div class="tabs pf-modes" role="tablist" aria-label="What to paste">
     <button type="button" class="tab active" data-tab="text" role="tab" aria-selected="true">${kit.icon('code')} Text or code</button>
     <button type="button" class="tab" data-tab="image" role="tab" aria-selected="false" hidden>${kit.icon('image')} Screenshot</button>
@@ -805,6 +894,7 @@ ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
   <section class="ovk-section pf-options" aria-labelledby="pf-options-h">
     <h2 id="pf-options-h">Options</h2>
     ${kit.switchRow({ name: 'burn_after_read', icon: 'flame', title: 'Burn after reading', line: 'Gone once it is opened', checked: !!v.burn_after_read })}
+    ${user ? '<p class="muted small pf-burn-note" data-lock-burn-note hidden>A locked paste stays until you delete it, so it cannot burn after reading.</p>' : ''}
     ${kit.switchRow({ name: 'is_nsfw', icon: 'eye-off', title: 'Mark as 18+', line: 'Adults only: hidden until a person says they are 18 or older', checked: !!v.is_nsfw })}
     ${lock}
   </section>
@@ -903,5 +993,13 @@ function errorPage({ status = 500, title = 'Something went wrong', message = '',
     return renderPage({ title, description: message || title, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
 }
 
-module.exports = { looksDrawn,
+/** What a link preview or a crawler gets for a paste that burns after reading: nothing of it, and the read stays. */
+function burnPreviewPage() {
+    const title = 'A paste that burns after reading';
+    const text = 'Open the link in your browser to read it. It can be read once.';
+    const body = kit.gone({ title, text, icon: 'fire', actions: [{ href: '/', label: 'Home', icon: 'home' }] });
+    return renderPage({ title, description: text, canonicalPath: '/', robots: 'noindex,nofollow', footerVariant: 'compact', styles: ['kit.css'], body });
+}
+
+module.exports = { looksDrawn, burnPreviewPage,
     captionHtml, homePage, updatesPage, browsePage, pastePage, gatePage, newPage, myPage, errorPage, pasteCard, cardGrid, timeAgo, timeTag, fmtDate, num, authorHtml, avatarUrl, mediaW, wearName, nameAttr };

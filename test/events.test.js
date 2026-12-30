@@ -38,6 +38,37 @@ const comments = require('../server/comments/store');
         assert.strictEqual(evs[2].visibility, 'internal', 'an unlisted paste is not a public event');
         assert.strictEqual(evs[2].payload.url, null);
         assert.deepStrictEqual(evs[0].actor, { type: 'user', id: USR });
+        assert.strictEqual(evs[3].visibility, 'internal', 'the delete of a paste made unlisted is not a public event');
+    });
+
+    await check('community.paste.deleted is internal for a link-only or burn paste and public for a public one, Undo or not', async () => {
+        const { createPasteService } = require('../server/pastes/service');
+        const svc = createPasteService({ db });
+        const owner = { kind: 'user', subject: USR };
+        const mk = (slug, visibility, burn = 0) => pastes.insertPaste(db, { slug, owner_subject: USR, origin: 'user', type: 'paste', title: 't', content: 'x', language: 'text', visibility, burn_after_read: burn });
+        await mk('link-only-delete-1', 'unlisted');
+        await mk('public-delete-1', 'public');
+        await mk('private-delete-1', 'private');
+        const burn = await mk('burn-delete-1', 'public', 1);
+        const before = (await queued()).length;
+        const r = await svc.remove(owner, 'link-only-delete-1');   // the owner's delete, with Undo
+        assert.ok(r.undo, 'the owner\'s delete can be undone');
+        await svc.remove(owner, 'public-delete-1');
+        await svc.remove(owner, 'private-delete-1');
+        await pastes.softDelete(db, burn.id);
+        await svc.restore(owner, 'link-only-delete-1');
+        const evs = (await queued()).slice(before);
+        evs.forEach(ok);
+        const del = (slug) => evs.find((e) => e.event_type === 'community.paste.deleted' && e.payload.paste_id === slug);
+        assert.strictEqual(del('link-only-delete-1').visibility, 'internal');
+        assert.strictEqual(del('public-delete-1').visibility, 'public');
+        assert.strictEqual(del('private-delete-1').visibility, 'internal');
+        assert.strictEqual(del('burn-delete-1').visibility, 'internal', 'a public burn paste\'s slug is its key too');
+        const back = evs.filter((e) => e.event_type === 'community.paste.created' && e.payload.paste_id === 'link-only-delete-1');
+        assert.ok(back.length >= 1 && back.every((e) => e.visibility === 'internal' && e.payload.url === null), 'the paste back from Undo is not public either');
+        const made = (await queued()).find((e) => e.event_type === 'community.paste.created' && e.payload.paste_id === 'burn-delete-1');
+        assert.strictEqual(made.visibility, 'internal', 'creating a burn paste is not a public event');
+        assert.strictEqual(made.payload.url, null);
     });
 
     await check('a write that fails queues nothing (the event is in its transaction)', async () => {

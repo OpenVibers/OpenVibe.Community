@@ -37,7 +37,23 @@ const { check, done } = require('./helpers/app');
         assert.ok(txt.includes('labelled as AI-generated'));
     });
 
-    await check('llms-full.txt keeps opening posts past 4,000 characters', async () => {
+    await check('llms.txt names the command line and agent discovery links', () => {
+        const { sections } = discovery.llmsSections();
+        const api = sections.find((s) => s.title === 'API');
+        const urls = api.links.map((l) => l.url);
+        for (const url of ['https://openvibe.community/openapi.json', 'https://openvibe.community/.well-known/agent.json',
+            'https://openvibe.community/.well-known/mcp.json', 'https://openvibe.network/agents']) {
+            assert.ok(urls.includes(url), `API section links ${url}`);
+        }
+        const cli = discovery.commandLine();
+        assert.ok(cli.startsWith('## Command line\n'));
+        assert.ok(cli.includes('curl -fsS "https://openvibe.community/api/pastes?limit=5" | jq \'.pastes | map({slug, title})\''));
+        assert.ok(cli.includes('curl -fsS "https://openvibe.community/api/v1/spaces" | jq \'.spaces | map(.slug)\''));
+        assert.ok(cli.includes('curl -fsS "https://openvibe.community/api/v1/spaces/general/threads?limit=5" | jq \'.threads | map({slug, title})\''));
+        assert.ok(cli.includes('-H "Accept: text/markdown" "https://openvibe.community/"'));
+    });
+
+    await check('llms-full.txt keeps opening posts past 4,000 characters and puts recipes first', async () => {
         const latest = catalog.latest;
         catalog.latest = async () => [];
         discovery.useForum({ recentPublic: async () => [{
@@ -46,8 +62,11 @@ const { check, done } = require('./helpers/app');
         }] });
         try {
             const sections = await discovery.llmsFullSections();
-            assert.ok(sections[1].pages[0].text.endsWith('THREAD_END'));
-            assert.ok(sections[1].pages[0].text.length > 4000);
+            assert.strictEqual(sections[0].title, 'Command line');
+            assert.ok(sections[0].pages[0].text.includes('curl -fsS "https://openvibe.community/api/pastes?limit=5" | jq'));
+            const threads = sections.find((s) => s.title === 'Latest threads');
+            assert.ok(threads.pages[0].text.endsWith('THREAD_END'));
+            assert.ok(threads.pages[0].text.length > 4000);
         } finally {
             discovery.useForum(null);
             catalog.latest = latest;

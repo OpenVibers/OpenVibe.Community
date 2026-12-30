@@ -155,13 +155,19 @@
         var failed = queue.items.some(function (i) { return i.state === 'failed'; });
         if (busy || failed) { e.preventDefault(); say(busy ? 'Wait for the images to finish uploading.' : 'Retry or remove the image that failed.'); return; }
         form.querySelectorAll('input[data-attachment-id]').forEach(function (n) { n.remove(); });
-        queue.items.slice(0, 4).forEach(function (i) {
-          var id = done.get(i.file);
-          if (i.state !== 'done' || !id) return;
+        // Images a refused post kept (ticked boxes the server drew) count toward the 4 with the new ones. Over 4, the
+        // post waits for the person to choose (untick a kept one or remove a new one); none is dropped unseen.
+        var kept = form.querySelectorAll('input[data-attachment-kept]:checked').length;
+        var ready = queue.items.filter(function (i) { return i.state === 'done' && done.get(i.file); });
+        if (kept + ready.length > 4) {
+          e.preventDefault();
+          say('Up to 4 images go with a post; this one has ' + (kept + ready.length) + '. ' + (kept ? 'Untick a kept image or remove a new one.' : 'Remove one.'));
+          return;
+        }
+        ready.forEach(function (i) {
           var input = document.createElement('input'); input.type = 'hidden'; input.name = 'attachments';
-          input.value = id; input.setAttribute('data-attachment-id', ''); form.appendChild(input);
+          input.value = done.get(i.file); input.setAttribute('data-attachment-id', ''); form.appendChild(input);
         });
-        if (queue.items.length > 4) say('The first 4 images go with this post.');
       }, { signal: signal, capture: true });
       say('Up to 4 images. Each is uploaded before you post.');
     });
@@ -192,9 +198,13 @@
     var browseForm = $('form[data-browse]');
     if (browseForm && window.fetch && history.pushState) {
       var results = $('[data-results]');
+      // Only the last list asked for is shown: a slower answer to an earlier change neither replaces it nor moves the address.
+      var asked = 0;
       function load(url, push) {
+        var turn = ++asked;
         results.classList.add('loading');
         fetch(url, { headers: { Accept: 'text/html' }, credentials: 'same-origin' }).then(function (r) { return r.text(); }).then(function (html) {
+          if (turn !== asked) return;
           var doc = new DOMParser().parseFromString(html, 'text/html');
           var next = doc.querySelector('[data-results]');
           if (next) results.innerHTML = next.innerHTML;
@@ -202,12 +212,62 @@
           document.title = doc.title;
           if (push) history.pushState({ browse: url }, '', url);
           results.classList.remove('loading');
-        }).catch(function () { location.href = url; });
+        }).catch(function () { if (turn === asked) location.href = url; });
       }
-      browseForm.addEventListener('submit', function (e) { e.preventDefault(); var qs = new URLSearchParams(new FormData(browseForm)); ['sort', 'lang', 'q', 'from'].forEach(function (k) { if (!qs.get(k) || (k === 'sort' && qs.get(k) === 'new') || (k === 'from' && qs.get(k) === 'people')) qs.delete(k); }); var s = qs.toString(); load('/pastes' + (s ? '?' + s : ''), true); }, { signal });
-      $$('select', browseForm).forEach(function (sel) { sel.addEventListener('change', function () { browseForm.requestSubmit ? browseForm.requestSubmit() : browseForm.dispatchEvent(new Event('submit', { cancelable: true })); }, { signal }); });
+      // The filters apply as they change (no Apply), the sheet stays open until it is closed, and the address is the
+      // state: the Filters button's count, Clear and the controls follow it, on Back too.
+      var DEFAULTS = { q: '', from: 'people', type: 'pastes', sort: 'new', lang: '' };
+      var sheet = $('#pastes-filters'), openBtn = $('.filters-open', browseForm), clear = $('.filters-clear', browseForm);
+      browseForm.setAttribute('data-live', '');
+      var field = function (k) { return browseForm.elements[k]; };
+      var said = function () {
+        var set = ['from', 'type', 'sort', 'lang'].filter(function (k) { return field(k) && field(k).value !== DEFAULTS[k]; }).length;
+        if (openBtn) { openBtn.setAttribute('data-badge', set ? String(set) : ''); openBtn.setAttribute('aria-label', set ? 'Filters, ' + set + ' set' : 'Filters'); }
+        if (clear) clear.hidden = !set && !(field('q') && field('q').value);
+      };
+      // An address is read as the server reads it (server/pastes/catalog.js normalizeBrowseQuery): no type is Pastes, but
+      // All from streams and Images with the language "image" (which then lists every language).
+      var defaultType = function (from, lang) { return lang === 'image' ? 'images' : from === 'streams' ? 'all' : 'pastes'; };
+      var resolve = function (qs) {
+        var from = ['people', 'streams', 'all'].indexOf(qs.get('from')) >= 0 ? qs.get('from') : 'people';
+        var lang = String(qs.get('lang') || '').trim().toLowerCase().replace(/[^a-z0-9+#.-]/g, '').slice(0, 32);
+        var type = ['all', 'pastes', 'images'].indexOf(qs.get('type')) >= 0 ? qs.get('type') : defaultType(from, lang);
+        return { q: String(qs.get('q') || '').trim(), from: from, type: type, sort: qs.get('sort') === 'views' ? 'views' : 'new', lang: type === 'images' && lang === 'image' ? '' : lang };
+      };
+      var last;
+      var show = function (state, keys) {
+        last = state;
+        keys.forEach(function (k) { var el = field(k); if (!el) return; el.value = state[k]; if (el.value !== state[k]) el.value = DEFAULTS[k]; });
+        said();
+      };
+      var fromAddress = function (search) { show(resolve(new URLSearchParams(search)), Object.keys(DEFAULTS)); };
+      var apply = function () { if (browseForm.requestSubmit) browseForm.requestSubmit(); else browseForm.dispatchEvent(new Event('submit', { cancelable: true })); };
+      // The address keeps a type unless it is the one the server would take without it (catalog.js defaultType).
+      browseForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var qs = new URLSearchParams(new FormData(browseForm)), state = resolve(qs);
+        Object.keys(DEFAULTS).forEach(function (k) { if (qs.has(k)) qs.set(k, state[k]); });
+        Object.keys(DEFAULTS).forEach(function (k) { if (k === 'type' ? state.type === defaultType(state.from, state.lang) : !qs.get(k) || qs.get(k) === DEFAULTS[k]) qs.delete(k); });
+        show(state, ['from', 'type', 'sort', 'lang']);
+        var s = qs.toString(); load('/pastes' + (s ? '?' + s : ''), true);
+      }, { signal });
+      // Show at its default follows From and Language to theirs (People: Pastes, Streams: All, Image: Images), as the
+      // server's own default does; a Show someone chose stays.
+      $$('select', browseForm).forEach(function (sel) {
+        sel.addEventListener('change', function () {
+          var type = field('type');
+          if ((sel.name === 'from' || sel.name === 'lang') && type && field('from') && field('lang') && type.value === defaultType(last.from, last.lang)) type.value = defaultType(field('from').value, field('lang').value);
+          apply();
+        }, { signal });
+      });
+      if (clear) clear.addEventListener('click', function (e) { e.preventDefault(); fromAddress(''); apply(); }, { signal });
+      // A tap on a filter's name opens its list, as a tap on its value does.
+      $$('.pick', browseForm).forEach(function (p) { p.addEventListener('click', function (e) { var b = p.querySelector('.ov-sel'); if (b && !(e.target.closest && e.target.closest('.ov-sel'))) { e.preventDefault(); b.click(); } }, { signal }); });
+      // Grown past a phone, the filters stand in the row again: an open sheet closes.
+      if (sheet && window.matchMedia) { var wide = window.matchMedia('(min-width: 641px)'); if (wide.addEventListener) wide.addEventListener('change', function () { if (wide.matches && sheet.open) sheet.close(); }, { signal }); }
+      show(resolve(new URLSearchParams(new FormData(browseForm))), []);
       results.addEventListener('click', function (e) { var a = e.target.closest ? e.target.closest('.pager a') : null; if (!a) return; e.preventDefault(); load(a.getAttribute('href'), true); window.scrollTo({ top: results.offsetTop - 80, behavior: 'smooth' }); }, { signal });
-      window.addEventListener('popstate', function (e) { if (e.state && e.state.browse) load(e.state.browse, false); else if (location.pathname === '/pastes') load(location.pathname + location.search, false); }, { signal });
+      window.addEventListener('popstate', function (e) { if (location.pathname !== '/pastes') return; fromAddress(location.search); load(e.state && e.state.browse ? e.state.browse : location.pathname + location.search, false); }, { signal });
     }
 
     // ── New paste: tabs + API submit (text → JSON, screenshot → multipart) ──
@@ -215,6 +275,14 @@
     if (form && window.fetch && window.FormData) {
       var status = $('[data-status]', form);
       var tabs = $$('.tab', form); var mode = 'text';
+      // Which draft is on the form: it moves on whenever the mode, the text or the picture changes, so a "You already
+      // pasted this" notice (and its Create another) only ever speaks for the draft that was sent, never for a new one.
+      var draft = 0;
+      var again = null;
+      function draftChanged() {
+        draft++; again = null;
+        var notice = $('[data-dup-notice]', form); if (notice) notice.remove();
+      }
       tabs.forEach(function (t) { t.hidden = false; });
       var lockSection = $('[data-lock-it]', form);
       var visField = $('[data-vis-field]', form);
@@ -232,7 +300,7 @@
       var shotPicker = shotRoot && window.OVUpload ? window.OVUpload.picker(shotRoot, {
         label: 'Choose an image', accept: 'image/png,image/jpeg,image/webp,image/gif',
         onFile: function (f, row) {
-          shotFile = f;
+          shotFile = f; draftChanged();
           shotDuplicate = null; shotKeepBoth = false; shotChecking = false;
           if (shotProgress) shotProgress.hidden = true;
           if (!form.elements.title.value) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
@@ -248,13 +316,14 @@
             }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { shotChecking = false; });
           }
         },
-        onRemove: function () { shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
+        onRemove: function () { draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
       }) : null;
       function sayShot(text, bad) { if (!shotStatus) return; shotStatus.textContent = text || ''; shotStatus.className = 'form-status' + (bad ? ' error' : ''); }
       var LOCK_AUDIENCE = { people: 'For the people on the list', password: 'Anyone with the password', link: 'Anyone with the link' };
       var syncLock = null;
       var lockOn = function () { return !!(form.elements.lock_it && form.elements.lock_it.checked); };
       function setMode(m) {
+        if (m !== mode) draftChanged();
         mode = m;
         tabs.forEach(function (t) { var on = t.getAttribute('data-tab') === m; t.classList.toggle('active', on); t.setAttribute('aria-selected', on ? 'true' : 'false'); });
         $$('[data-pane]', form).forEach(function (p) { p.hidden = p.getAttribute('data-pane') !== m; });
@@ -269,6 +338,8 @@
       if (lockSection) {
         lockSection.hidden = false;
         var lockBody = $('[data-lock-body]', form);
+        var burnNote = $('[data-lock-burn-note]', form);
+        var burnBeforeLock = false;
         syncLock = function () {
           var on = lockOn() && mode === 'text';
           if (lockBody) lockBody.hidden = !on;
@@ -277,12 +348,18 @@
           var kind = (form.querySelector('input[name="lock_kind"]:checked') || {}).value || 'people';
           visibilityInputs.forEach(function (i) { i.disabled = on; });
           if (visField) visField.hidden = on;
+          // A locked paste is kept until its owner deletes it (the server refuses one that burns), so Burn after reading
+          // is turned off and greyed out while Lock it is on, with a line saying so, and comes back as it was after.
+          var burn = form.elements.burn_after_read;
+          if (burn && on && !burn.disabled) { burnBeforeLock = burn.checked; burn.checked = false; burn.disabled = true; }
+          else if (burn && !on && burn.disabled) { burn.disabled = false; burn.checked = burnBeforeLock; }
+          if (burnNote) burnNote.hidden = !on;
           if (audienceLine) audienceLine.hidden = !on;
           if (audienceText) audienceText.textContent = LOCK_AUDIENCE[kind] || kind;
           if (!on) return;
           $$('[data-lock-for]', form).forEach(function (d) { d.hidden = d.getAttribute('data-lock-for') !== kind; });
         };
-        form.elements.lock_it.addEventListener('change', syncLock);
+        form.elements.lock_it.addEventListener('change', function () { draftChanged(); syncLock(); });
         $$('input[name="lock_kind"]', form).forEach(function (r) { r.addEventListener('change', syncLock); });
         syncLock();
       }
@@ -317,6 +394,7 @@
         var r = new FileReader();
         r.onload = function () {
           contentBox.value = String(r.result || '');
+          draftChanged();
           if (!form.elements.title.value.trim()) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
           setMode('text');
           growBox();
@@ -329,6 +407,7 @@
         if (/^image\//.test(f.type)) { takeFile(f); return; }
         if (/^text\//.test(f.type) || /\.(txt|log|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|sh|bash|zsh|yml|yaml|toml|ini|sql|css|scss|html?|xml|diff|patch|go|rs|php|rb|java|kt|swift|c|cpp|cs|lua|pl|r|conf|nginx)$/i.test(f.name)) readText(f);
       }
+      if (contentBox) contentBox.addEventListener('input', draftChanged, { signal });
       if (contentBox && gutterBox) {
         growBox();
         contentBox.addEventListener('input', growBox, { signal });
@@ -409,6 +488,8 @@
           locked: true, title: String(el.title.value || ''), show_title: !!(el.show_title && el.show_title.checked),
           is_nsfw: !!el.is_nsfw.checked,
         };
+        // Sent as it stands, so a burn that is somehow still on is refused out loud, never dropped.
+        if (el.burn_after_read && el.burn_after_read.checked) body.burn_after_read = true;
         var sealed;
         if (kind === 'people') {
           var names = String(el.lock_people.value || '').split(/[\s,;]+/).map(function (n) { return n.trim().replace(/^@+/, ''); }).filter(Boolean);
@@ -456,8 +537,45 @@
         location.href = (href || '/p/' + encodeURIComponent(slug)) + (sealed.linkKey ? '#k=' + sealed.linkKey : '');
       }
 
+      // The same text (or picture) sent again comes back as the paste already there, made with its own settings: say so
+      // and let the person open it or make another with this form's settings, never open it as if it were this one.
+      // The notice is bound to the draft that was sent (its mode and its draft number); a change to the draft removes it.
+      function sayDuplicate(out, sentMode, sentDraft) {
+        var old = $('[data-dup-notice]', form); if (old) old.remove();
+        var box = document.createElement('div');
+        box.className = 'ov-upload__duplicate-actions'; box.setAttribute('role', 'status'); box.setAttribute('data-dup-notice', '');
+        box.setAttribute('data-dup-for', sentMode);
+        var line = document.createElement('p'); line.className = 'ov-upload__duplicate-note';
+        line.textContent = sentMode === 'image' ? 'You already uploaded this image.' : 'You already pasted this.';
+        var open = document.createElement('a');
+        open.className = 'ovk-btn ovk-btn--quiet'; open.textContent = 'Open it';
+        open.href = (out && (out.url || (out.paste && out.paste.url))) || '/p/' + encodeURIComponent(out.slug || (out.paste && out.paste.slug) || '');
+        var another = document.createElement('button');
+        another.type = 'button'; another.className = 'ovk-btn ovk-btn--primary'; another.textContent = 'Create another';
+        another.addEventListener('click', function () {
+          box.remove();
+          if (draft !== sentDraft || mode !== sentMode) return;
+          again = { mode: sentMode, draft: sentDraft };
+          if (form.requestSubmit) form.requestSubmit(); else form.dispatchEvent(new Event('submit', { cancelable: true }));
+        });
+        box.appendChild(line); box.appendChild(open); box.appendChild(another);
+        form.insertBefore(box, form.firstChild);
+        status.className = 'form-status'; status.textContent = line.textContent;
+        box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        open.focus({ preventScroll: true });
+      }
+
       form.addEventListener('submit', function (e) {
         e.preventDefault();
+        // Create another, from this script's notice or the page's own (the form posted without a script, which sends
+        // keep_both by its button), counts only for the draft it was shown for: the notice is gone once the draft changes.
+        var sentMode = mode, sentDraft = draft;
+        var keep = !!(again && again.mode === mode && again.draft === draft);
+        again = null;
+        var notice = $('[data-dup-notice]', form);
+        if (e.submitter && e.submitter.name === 'keep_both' && notice && notice.contains(e.submitter) && (notice.getAttribute('data-dup-for') || 'text') === mode) keep = true;
+        if (notice) notice.remove();
+        if (keep && mode === 'image') shotKeepBoth = true;
         var btn = $('button[type="submit"]', form); btn.disabled = true; status.className = 'form-status';
         var el = form.elements; var p;
         if (lockOn() && mode === 'text') {
@@ -490,13 +608,24 @@
           fd.append('screenshot', shotFile);
           fd.append('title', common.title || 'Screenshot'); fd.append('description', el.description.value); fd.append('visibility', common.visibility);
           if (shotKeepBoth) fd.append('keep_both', '1');
+          if (common.burn_after_read) fd.append('burn_after_read', '1');
           if (common.is_nsfw) fd.append('is_nsfw', '1');
           p = uploadScreenshot(fd);
         } else {
           status.textContent = 'Creating…';
-          p = api('/api/pastes', { method: 'POST', json: Object.assign({ content: el.content.value, language: el.language.value }, common) });
+          var text = Object.assign({ content: el.content.value, language: el.language.value }, common);
+          if (keep) text.keep_both = true;
+          p = api('/api/pastes', { method: 'POST', json: text });
         }
         p.then(function (out) {
+          if (out && out.duplicate) {
+            btn.disabled = false;
+            if (sentMode === 'image') { if (shotProgress) shotProgress.hidden = true; sayShot(''); }
+            // The draft changed while the answer was on its way: the notice would speak for the wrong one, so none.
+            if (sentDraft !== draft) { status.className = 'form-status'; status.textContent = ''; return; }
+            sayDuplicate(out, sentMode, sentDraft);
+            return;
+          }
           var href = out && (out.url || (out.paste && out.paste.url));
           var slug = out && (out.slug || (out.paste && out.paste.slug));
           if (!href && !slug) throw new Error('No paste came back');
@@ -505,7 +634,7 @@
         }).catch(function (err) {
           btn.disabled = false;
           var message = err.status === 429 && err.data && err.data.cooldown ? 'Slow down — try again in ' + err.data.cooldown + 's.' : err.message;
-          if (mode === 'image') { if (shotMeter) shotMeter.update({ state: 'failed', message: message }); sayShot(message, true); }
+          if (sentMode === 'image') { if (shotMeter) shotMeter.update({ state: 'failed', message: message }); sayShot(message, true); }
           else { status.className = 'form-status error'; status.textContent = message; }
         });
       }, { signal });
@@ -538,39 +667,15 @@
   function kitWeb() {
     var meta = document.querySelector('meta[name="ov-kit"]');
     if (!meta || window.OpenVibeKitWeb || document.getElementById('ov-kit-js')) return;
-    if (!document.querySelector('.ovk-rail, .ovk-more, [data-ovk-copy]')) return;
+    if (!document.querySelector('.ovk-rail, .ovk-more, [data-ovk-copy], [data-ovk-sheet]')) return;
     var s = document.createElement('script');
     s.id = 'ov-kit-js';
     s.src = meta.getAttribute('content');
     document.head.appendChild(s);
   }
 
-  // The page's open view (views plan step 5, Task 21): the server writes the page's ref into
-  // <meta name="ov-open-view">; call window.OpenVibeViews.open once when the shared client has loaded.
-  var openedViewKey = null;
-  function openPageView() {
-    var meta = document.querySelector('meta[name="ov-open-view"]');
-    if (!meta) return;
-    var ref;
-    try { ref = JSON.parse(meta.getAttribute('content') || 'null'); } catch (e) { return; }
-    if (!ref) return;
-    var key = ref.service + ':' + ref.kind + ':' + ref.id;
-    if (openedViewKey === key) return;
-    openedViewKey = key;
-    var tries = 0;
-    (function go() {
-      if (window.OpenVibeViews && typeof window.OpenVibeViews.open === 'function') {
-        try { window.OpenVibeViews.open(ref); } catch (e) { /* counting is optional */ }
-        return;
-      }
-      if (tries++ < 40) setTimeout(go, 150);
-    })();
-  }
-
   wirePage();
   wearItems();
   kitWeb();
-  openPageView();
   document.addEventListener('ov:boost:load', function () { wirePage(); wearItems(); kitWeb(); });
-  document.addEventListener('ov:boost:load', function () { openedViewKey = null; openPageView(); });
 })();

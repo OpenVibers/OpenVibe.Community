@@ -12,6 +12,8 @@
  */
 const crypto = require('crypto');
 const { newPublicId, publicIdOfRef, canonicalSlug } = require('./url');
+const preview = require('./preview');
+const alike = require('./alike');
 
 // ── Slugs (the same adjective-noun-number style OpenVibe.Media has always minted) ──
 const SLUG_ADJECTIVES = [
@@ -168,15 +170,45 @@ async function canonicalForRef(db, ref) {
     return canonicalSlug(row);
 }
 
+/**
+ * Of these slugs, the ones whose paste everyone may see right now: live, public, not burn-after-read, not 18+, not
+ * locked, not held by the unsafe-image review. Read from the rows themselves, never from a copy elsewhere: Search
+ * learns of a change of audience a moment later (sharing.js), and until then a hit still names a paste that is no
+ * longer public, whose slug is then its key (canonicalForRef).
+ */
+async function publicNow(db, slugs) {
+    const list = [...new Set((slugs || []).map((x) => String(x == null ? '' : x)).filter(Boolean))].slice(0, 100);
+    if (!list.length) return new Set();
+    const rows = await db.prepare(`SELECT slug, visibility, burn_after_read, is_nsfw, locked, review_status, review_category FROM pastes
+            WHERE slug IN (${list.map(() => '?').join(',')}) AND deleted_at IS NULL`).all(...list);
+    const { reviewHidden } = require('./review');
+    return new Set((rows || []).filter((r) => r.visibility === 'public' && !Number(r.burn_after_read) && !Number(r.is_nsfw)
+        && !Number(r.locked) && !reviewHidden(r)).map((r) => String(r.slug)));
+}
+
 const INSERT_COLUMNS = ['slug', 'public_id', 'owner_subject', 'origin', 'type', 'title', 'content', 'language', 'visibility',
     'screenshot_url', 'media_ref', 'stream_ref', 'metadata', 'content_hash', 'source_hash', 'burn_after_read', 'forked_from', 'pinned', 'is_nsfw',
-    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown'];
+    'ai_summary', 'ai_tags', 'ai_analyzed_at', 'locked', 'lock_kind', 'envelope', 'title_shown', 'thread_id', 'preview_data', 'alike_key'];
+
+// Shared thread ids (common.thread-reference@1, plan-connected-content-1219): a paste is a thread
+// (kind 'paste'), minted once on creation; a fork gets its own. 26 Crockford-base32 chars after the prefix.
+const THREAD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const mintThreadId = () => `thr_${Array.from(crypto.randomBytes(26), (b) => THREAD_ALPHABET[b & 31]).join('')}`;
+async function uniqueThreadId(db) {
+    for (;;) {
+        const id = mintThreadId();
+        if (!(await db.prepare('SELECT 1 AS found FROM pastes WHERE thread_id = ?').get(id))) return id;
+    }
+}
 
 /** Insert a new paste (fields already validated); returns the stored row. */
 async function insertPaste(db, fields) {
     // Every paste gets its public id once, even a secret one: the column is what a later public title+id
     // address is built from, and it never changes.
-    const values = { ...fields, public_id: fields.public_id || newPublicId() };
+    const values = { ...fields, public_id: fields.public_id || newPublicId(), thread_id: await uniqueThreadId(db) };
+    const initialPreview = preview.build(values);
+    values.preview_data = initialPreview ? JSON.stringify(initialPreview) : null;
+    values.alike_key = alike.keyOf(values);   // near-identical pastes stand as one card in the lists (./alike.js)
     const cols = INSERT_COLUMNS.filter((c) => values[c] !== undefined);
     return await db.tx(async () => {
         const info = await db.prepare(`INSERT INTO pastes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`)
@@ -207,6 +239,12 @@ async function updatePaste(db, id, patch, editedBy = null) {
             sets.push(`${k} = ?`);
             params.push(patch[k]);
         }
+        if (['title', 'content', 'language', 'visibility'].some((k) => patch[k] !== undefined)) {
+            sets.push('preview_data = ?');
+            const nextPreview = preview.build({ ...cur, ...patch });
+            params.push(nextPreview ? JSON.stringify(nextPreview) : null);
+        }
+        if (patch.title !== undefined || patch.content !== undefined) { sets.push('alike_key = ?'); params.push(alike.keyOf({ ...cur, ...patch })); }
         const textChanged = ['title', 'content', 'language'].some((k) => patch[k] !== undefined && patch[k] !== cur[k]);
         if (textChanged) {
             const hasCur = await db.prepare('SELECT 1 FROM paste_versions WHERE paste_id = ? AND revision = ?').get(id, cur.revision);
@@ -236,15 +274,18 @@ async function listVersions(db, pasteId) {
 
 /**
  * The owner's delete (2026-11-12): hidden everywhere at once, its words and picture kept until purgeAfter so the owner
- * can undo it (./undo.js clears it after). The thread under it is hidden and community.paste.deleted goes out now.
+ * can undo it (./undo.js clears it after). The thread under it is hidden and community.paste.deleted goes out now
+ * (internal unless the paste was public: Undo brings it back with the same slug and audience).
  */
 async function hideForUndo(db, id, purgeAfter) {
     return await db.tx(async () => {
         const cur = await getById(db, id);
-        const n = (await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), purge_after = ?, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL`).run(purgeAfter, id)).changes;
-        if (n && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
-        if (n && cur) await require('../events').pasteDeleted(cur.slug);   // community.paste.deleted
-        return n;
+        // RETURNING: the audience as the delete found it (a visibility change that landed after the read above counts).
+        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), purge_after = ?, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL
+                       RETURNING slug, visibility, burn_after_read`).get(purgeAfter, id);
+        if (gone && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
+        if (gone && cur) await require('../events').pasteDeleted(gone);   // community.paste.deleted, internal unless it was public
+        return gone ? 1 : 0;
     });
 }
 
@@ -253,12 +294,24 @@ async function getUndoable(db, slug, now) {
     return await db.prepare(`SELECT * FROM pastes WHERE slug = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after > ?`).get(String(slug), now) || null;
 }
 
-/** Undo: the paste is back as it was, with its thread. */
+const AUDIENCE_VISIBILITY = { public: 'public', link: 'unlisted', people: 'private', private: 'private' };
+
+/**
+ * Undo: the paste is back as it was. The share row is the authority on its audience, and a change made in the share
+ * sheet while the paste was deleted could not reach pastes.visibility (sharing.js skips a deleted row), so it is
+ * applied now, as sharing.js's onAudienceChange would have. Its Pastes board thread comes back only if the paste is then public (as updatePaste decides).
+ */
 async function unhide(db, id) {
     return await db.tx(async () => {
         const n = (await db.prepare(`UPDATE pastes SET deleted_at = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL`).run(id)).changes;
-        const back = n ? await getById(db, id) : null;
-        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, true);
+        let back = n ? await getById(db, id) : null;
+        const share = back ? await db.prepare("SELECT audience FROM shares WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").get(back.slug) : null;
+        const wanted = share && AUDIENCE_VISIBILITY[share.audience];
+        if (wanted && wanted !== back.visibility) {
+            await db.prepare('UPDATE pastes SET visibility = ?, hand_audience = ? WHERE id = ?').run(wanted, share.audience, id);
+            back = await getById(db, id);
+        }
+        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read);
         return back;
     });
 }
@@ -267,11 +320,12 @@ async function unhide(db, id) {
 async function softDelete(db, id) {
     return await db.tx(async () => {
         const cur = await getById(db, id);
-        const n = (await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL,
-                       ai_summary = NULL, ai_tags = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL`).run(id)).changes;
-        if (n && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
-        if (n && cur) await require('../events').pasteDeleted(cur.slug);   // community.paste.deleted
-        return n;
+        const gone = await db.prepare(`UPDATE pastes SET deleted_at = ov_now(), content = NULL, screenshot_url = NULL, metadata = NULL, alike_key = '',
+                       ai_summary = NULL, ai_tags = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL
+                       RETURNING slug, visibility, burn_after_read`).get(id);
+        if (gone && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, false);
+        if (gone && cur) await require('../events').pasteDeleted(gone);   // community.paste.deleted, internal unless it was public
+        return gone ? 1 : 0;
     });
 }
 
@@ -287,6 +341,9 @@ async function softDelete(db, id) {
  *   opts.since            created at or after this 'YYYY-MM-DD HH:MM:SS' (UTC) moment
  *   opts.pinnedFirst      pinned pastes lead the list (default true); feeds that merge this list
  *                         with others by date or score turn it off so the order is the sort alone
+ *   opts.before           { pinned, createdAt, id }: only what comes AFTER that row in the newest-first order (the
+ *                         last paste of a page already read), whatever was added or removed since; with the same
+ *                         pinnedFirst as that read
  * Returns { rows, total }.
  */
 async function listPastes(db, opts = {}) {
@@ -312,6 +369,16 @@ async function listPastes(db, opts = {}) {
     }
     // datetime() on both sides: imported rows may carry ISO text, which must compare by time.
     if (opts.since) { where.push('datetime(created_at) >= datetime(?)'); params.push(opts.since); }
+    // After the row of a page already read, in ORDER BY's own terms (the raw text of created_at, then id): a list read
+    // in pieces never repeats a paste when newer ones arrive between the pieces.
+    if (opts.before) {
+        const b = opts.before;
+        if (opts.pinnedFirst === false) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); params.push(b.createdAt, b.createdAt, b.id); }
+        else {
+            where.push('(pinned < ? OR (pinned = ? AND (created_at < ? OR (created_at = ? AND id < ?))))');
+            params.push(b.pinned ? 1 : 0, b.pinned ? 1 : 0, b.createdAt, b.createdAt, b.id);
+        }
+    }
     const dir = opts.sort === 'oldest' ? 'ASC' : 'DESC';
     const pinned = opts.pinnedFirst === false ? '' : 'pinned DESC, ';
     const order = opts.sort === 'top'
@@ -359,8 +426,34 @@ async function incrementCopies(db, pasteId) {
 
 /** Burn-after-read pastes keep a literal every-read counter. Returns the new count. */
 async function bumpViews(db, pasteId) {
-    await db.prepare('UPDATE pastes SET views = views + 1 WHERE id = ?').run(pasteId);
-    return (await db.prepare('SELECT views FROM pastes WHERE id = ?').get(pasteId)).views;
+    // One statement: two reads at once never both see the first count.
+    return Number((await db.prepare('UPDATE pastes SET views = views + 1 WHERE id = ? RETURNING views').get(pasteId)).views);
+}
+
+/**
+ * One read of a burn-after-read paste, in one statement: counts it and, when it is the first read and `hash` is given,
+ * holds the picture for that reader. Two reads at once never both see the first count, and the later one always sees
+ * the hold the first one made (it is not read from a row fetched before). → { views, burn_hold, burn_hold_at }, or
+ * null when the paste is already gone.
+ */
+async function readBurn(db, pasteId, hash, atMs) {
+    const r = await db.prepare(`UPDATE pastes SET views = views + 1,
+            burn_hold = CASE WHEN views = 0 AND burn_hold IS NULL THEN ? ELSE burn_hold END,
+            burn_hold_at = CASE WHEN views = 0 AND burn_hold IS NULL THEN ? ELSE burn_hold_at END
+        WHERE id = ? AND deleted_at IS NULL RETURNING views, burn_hold, burn_hold_at`).get(hash || null, hash ? atMs : null, pasteId);
+    return r ? { views: Number(r.views), burn_hold: r.burn_hold || null, burn_hold_at: r.burn_hold_at == null ? null : Number(r.burn_hold_at) } : null;
+}
+
+/** Takes the held picture once: true for exactly one caller, and only while the hold is younger than `sinceMs`. */
+async function takeBurnRead(db, pasteId, hash, sinceMs, visibility) {
+    const r = await db.prepare(`UPDATE pastes SET burn_hold = NULL WHERE id = ? AND burn_hold = ? AND burn_hold_at >= ? AND deleted_at IS NULL
+                                AND burn_after_read = 1 AND visibility = ? RETURNING id`).get(pasteId, hash, sinceMs, visibility);
+    return !!r;
+}
+
+/** A burning screenshot removed by its one read (its page then says "already read", not "not found"). */
+async function burnedScreenshot(db, slug) {
+    return !!await db.prepare("SELECT 1 FROM pastes WHERE slug = ? AND deleted_at IS NOT NULL AND type = 'screenshot' AND burn_after_read = 1 AND views > 0").get(String(slug));
 }
 
 /**
@@ -392,8 +485,11 @@ async function pruneVisits(db, days = 30) {
     return (await db.prepare("DELETE FROM paste_visits WHERE last_at < datetime('now', ?)").run(`-${days} days`)).changes;
 }
 
-async function setAi(db, pasteId, summary, tags) {
-    await db.prepare('UPDATE pastes SET ai_summary = ?, ai_tags = ?, ai_analyzed_at = ov_now() WHERE id = ?').run(summary, tags, pasteId);
+async function setAi(db, pasteId, summary, tags, bestLines) {
+    const row = await getById(db, pasteId);
+    const suggested = Array.isArray(bestLines) ? preview.build(row, bestLines) : null;
+    const nextPreview = suggested ? JSON.stringify(suggested) : row.preview_data;
+    await db.prepare('UPDATE pastes SET ai_summary = ?, ai_tags = ?, ai_analyzed_at = ov_now(), preview_data = ? WHERE id = ?').run(summary, tags, nextPreview, pasteId);
     return await getById(db, pasteId);
 }
 
@@ -514,10 +610,10 @@ async function mapSet(db, system, type, id, targetType, targetId) {
         .run(String(system), String(type), String(id), String(targetType), String(targetId));
 }
 
-module.exports = { ensurePublicId, getByPublicId, canonicalForRef, canonicalSlug, publicIdOfRef,
+module.exports = { ensurePublicId, getByPublicId, canonicalForRef, publicNow, canonicalSlug, publicIdOfRef,
     generateSlug, slugTaken, retireSlug, sanitizeTitle, detectLanguage,
     getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes,
-    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, recordVisit, pruneVisits,
+    countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, readBurn, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,
     setAi, setScreenshot, setVisibility, stats, statSeries, listForks, deleteAllForks,
     getProjections, upsertProjection, subjectsByUsername,
     mapGet, mapSet,

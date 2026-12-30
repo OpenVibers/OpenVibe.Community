@@ -91,6 +91,20 @@ const { pasteRef, threadRef, postRef } = require('../server/views/refs');
     for (let i = 12; i < 15; i++) assert.strictEqual('views_real' in owned[i], false, 'the 13th..15th own refs keep public only');
     assert.strictEqual('views_real' in owned[15], false, 'someone else\'s item never carries real');
 
+    // A row another request decorated (a cached catalog row the owner was shown) keeps no real numbers for the next
+    // reader: anonymous or someone else, they go; only the owner's own request puts them back.
+    const shared = owned[0];
+    assert.ok(shared.views_real && shared.counts.real, 'the owner\'s request set real numbers on the row');
+    const publicBefore = shared.counts.views;
+    await media.decorate([shared], { refOf: pasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: null });
+    assert.strictEqual('views_real' in shared, false, 'anonymous: the owner\'s real numbers are gone from the row');
+    assert.strictEqual('real' in shared.counts, false, 'and from its counts');
+    assert.strictEqual(shared.counts.views, publicBefore, 'the public number stays');
+    await media.decorate([shared], { refOf: pasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: viewer });
+    assert.strictEqual(shared.views_real.people, 100, 'the owner gets them again');
+    await media.decorate([shared], { refOf: pasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: other });
+    assert.strictEqual('views_real' in shared, false, 'someone else: gone again');
+
     // No service credentials: public still works, no real numbers.
     const noAuth = createMediaViews({ config: { mediaInternalUrl: 'https://media.test', networkInternalUrl: 'https://network.test', oauth: {} }, fetchImpl, now: () => clock, ttlMs: 60_000 });
     const solo = [{ slug: 'solo', owner_subject: viewer, views: 3 }];

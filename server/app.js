@@ -13,7 +13,7 @@
  *   GET /p/:slug/raw    raw text       /api/v1/pulse/*         Pulse (pulse/api.js)
  *   GET /p/:slug/screenshot → image    /api/v1/relay/*         Discord relay admin (relay/api.js)
  *   GET /p/:slug/download              GET /api/health, /api/ready, /release.json, /metrics (loopback)
- *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /forum/feed.xml
+ *   GET|POST /new       create         GET /robots.txt, /llms.txt, /llms-full.txt, /sitemap.xml, /feed.xml, /feed.atom, /feed.json, /forum/feed.xml
  *   GET /my             signed-in user's pastes                /auth/login|callback|logout|me|refresh
  *   GET /forum …        spaces, threads, posts (forum/routes.js)    POST /release-metrics (open tabs' update reports)
  *   GET /s …            301/308 to /forum (old forum links)
@@ -26,6 +26,7 @@
  * Community itself is the only authority for: the native API (pastes/api.js), pages, raw text
  * and screenshots all come from the store.
  */
+const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
@@ -35,11 +36,14 @@ const { isInternalCaller } = require('./http/internal-caller');
 
 const config = require('./config');
 const catalog = require('./pastes/catalog');
+const alike = require('./pastes/alike');
 const source = require('./pastes/source');
 const discovery = require('./discovery');
 const pages = require('./render/pages');
 const { createMediaViews } = require('./views/media-views');
+const { createLinker: createTermsLinker } = require('openvibe-shared/ov-terms-linker');
 const { pasteRef: viewPasteRef } = require('./views/refs');
+const { pasteCounted } = require('./render/view-attrs');
 const { assetVersion, SITE_NAME, DEFAULT_DESCRIPTION, setRobotsHeader } = require('./render/layout');
 const { createAuthClient, createAuthRoutes } = require('./auth/routes');
 const { getDb } = require('./db');
@@ -71,11 +75,16 @@ const { pulsePage } = require('./render/pulse');
 const { feedPage } = require('./render/feed');
 const { extensionFor } = require('./render/highlight');
 const { createIndexNow } = require('openvibe-shared/indexnow');
-const { createPasteService } = require('./pastes/service');
+const analytics = require('openvibe-sdk/analytics');
+const { createPasteService, isPreview } = require('./pastes/service');
 const seo = require('openvibe-shared/seo');
 const cache = require('openvibe-shared/cache-policy');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Every prefix a router below is mounted at, so a request is labelled /api/v1/comments/:id and not /api/v1/:mount/:id.
+const ROUTER_MOUNTS = ['/auth', '/api/pastes', '/api/v1/submissions', '/api/v1/comments', '/api/v1/activity', '/api/v1/feed',
+    '/api/v1/me/status', '/api/v1/profiles', '/internal/events', '/api/v1/spaces', '/api/v1/posts', '/api/v1/space-groups',
+    '/api/v1/relay', '/api/v1/resources/control', '/api/v1/resources'];
 const SLUG_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // A card asks the screenshot proxy for one of Media's two card widths (?w=320|640&fmt=webp). The
 // format is in the URL, never negotiated: a shared cache stores by URL and ignores Vary.
@@ -110,6 +119,16 @@ async function createApp(opts = {}) {
     const metrics = require('openvibe-shared/metrics').instrument(app, { service: 'community', release: release.release });
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
     app.locals.metrics = metrics.registry;
+    // Request analytics (openvibe-sdk/analytics): before the routes, labelled with the prefixes the routers below are
+    // mounted at. Null (nothing mounted) when ANALYTICS_INGEST_URL is unset, in a drill, or half configured.
+    const traffic = analytics.forService({
+        service: 'Community', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        ingestUrl: config.analytics.ingestUrl, visitorKey: config.analytics.visitorKey, drill: config.analytics.drill,
+        mounts: ROUTER_MOUNTS,
+    });
+    if (traffic) app.use(traffic);
+    app.locals.traffic = traffic;
     // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
     app.use(require('./http/iso-times').isoJsonTimes);
 
@@ -165,12 +184,20 @@ async function createApp(opts = {}) {
     const viewers = createViewerResolver({ auth, config, network, revocations });
     // Community's public activity, read directly from its own tables for the one feed (OpenVibe.Network
     // server/feed/). Pulse reads Network's feed now; there is no local Pulse store and no collector.
-    const activity = createActivity({ db, config });
+    const activity = createActivity({ db, config, fetchImpl: opts.fetchImpl || globalThis.fetch });
     // The menu's Feed and Pulse: one proxy to Network (feed.item@1), forwarding the person's own token.
     const feedProxy = createFeedProxy({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch });
     app.locals.feedProxy = feedProxy;
     // View numbers from OpenVibe.Media (views plan step 5, Task 21): public counts cached 60 s; the creator's own items get real counts only for their subject.
     const mediaViews = opts.mediaViews || createMediaViews({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    // Registry term links (plan-link-graph-1218, piece 5) through Shared's one server-side linker: it reads Network's
+    // /api/v1/terms in the background, keeps the last good matcher and never blocks a render. Community only says which
+    // pages are public prose, their own subject and their opt-out. Off in a restore drill; opts.terms injects one in tests.
+    const terms = opts.terms || createTermsLinker({
+        url: config.networkInternalUrl || config.networkUrl, site: 'community',
+        fetch: opts.fetchImpl || globalThis.fetch, log: opts.termsLog || console, drill: !!(config.analytics && config.analytics.drill),
+    });
+    app.locals.terms = terms;
     // The old write hooks the forum, pastes and status call after a change. They are no-ops now: the one
     // feed reads Community's public activity directly (server/activity/service.js), so there is nothing
     // to record a second time. Kept while their callers are still named pulse.* (they are removed with
@@ -311,6 +338,9 @@ async function createApp(opts = {}) {
     // Submissions (clips, art, ideas, reports for review): their own table, not tied to the forum.
     const submissions = createSubmissionService({ db, network, pulse, indexnow, config, limits: opts.submissionLimits });
     discovery.useForum(forum);
+    // "Use my public posts for AI training" (server/identity/ai-training.js): null while COMMUNITY_AI_TRAINING is off.
+    const aiTraining = opts.aiTraining !== undefined ? opts.aiTraining : require('./identity/ai-training').createCommunityAiTraining({ config, fetchImpl: opts.fetchImpl || globalThis.fetch });
+    discovery.useAiTraining(aiTraining);
     Object.assign(app.locals, { db, network, pulse, relay, relayInbound, vip, forum, comments, submissions, indexnow, sharing });
     if (opts.startRelay !== false) relay.start();
 
@@ -327,6 +357,9 @@ async function createApp(opts = {}) {
         if (opts.startPasteHashWorker !== false) app.locals.pasteHashTimer = require('./pastes/content-hash').start({ db, media: mediaObjects, screenshots: pasteMedia });
         // What an owner deleted is cleared once its ten minutes of Undo pass (pastes/undo.js).
         if (opts.startPasteUndoSweep !== false) app.locals.pasteUndoTimer = require('./pastes/undo').start({ db, media: pasteMedia });
+        if (opts.startPastePreviewBackfill !== false) app.locals.pastePreviewTimer = require('./pastes/preview').start(db);
+        // The near-identical key of pastes saved before it existed, newest first, a page at a time (pastes/alike.js).
+        if (opts.startPasteAlikeBackfill !== false) app.locals.pasteAlikeTimer = alike.start(db);
         // The same for a comment its author deleted: cleared once its two minutes of Undo pass (comments/undo.js).
         if (opts.startCommentUndoSweep !== false) app.locals.commentUndoTimer = require('./comments/undo').start({ db, media: mediaObjects });
         // The sweep on demand (tests and operators): what passed its undo window by `now` is cleared now.
@@ -355,6 +388,12 @@ async function createApp(opts = {}) {
     // GET /openapi.json: the API document, generated from the table the /api routers mount (server/openapi.js).
     // Mounted before them, because each router ends with a 404 for anything it does not serve.
     require('./openapi').mount(app);
+    // ── The one feed (openvibe-shared/feed-source): Community's newest public things at
+    // GET /api/v1/feed/public, before the /api/ limiter and the /api/v1/feed proxy below (exact route first).
+    {
+        const { createCommunityFeed, FEED_PATH } = require('./activity/feed-source');
+        app.get(FEED_PATH, createCommunityFeed({ activity, config }));
+    }
     // Per address for people and bots; a neighbour service's direct call is not counted (server/http/internal-caller.js).
     app.use('/api/', rateLimit({ windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false, skip: (req) => isInternalCaller(req) }));
     app.use('/api/pastes', require('./pastes/api').createPastesApi({ service: app.locals.pastes, viewers, anonWriteLimiter, limits }));
@@ -369,6 +408,9 @@ async function createApp(opts = {}) {
         message: { error: 'Too many requests — try again later' },
     });
     const cors = v1.cors(config.apiCorsOrigins);
+    // The shared feed on Pulse and the front page asks its card actions here (frameBase '/api/v1'): the ones Community
+    // does not answer itself (opening a card's comments, the wall, the composer, Actor) go on to Network's frame.
+    require('./feed/frame').createFramePassOn({ config, fetchImpl: opts.feedFetch || opts.fetchImpl || globalThis.fetch }).mount(app);
     app.use('/api/v1/comments', cors, createCommentsApi({ service: comments, viewers, anonWriteLimiter, resolveLimiter, limits }));
     // The menu's wall and Feed on every OpenVibe site read these: public reads from any origin, writes from the listed ones.
     const readCors = v1.publicReadCors(config.apiCorsOrigins);
@@ -383,7 +425,7 @@ async function createApp(opts = {}) {
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
     app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
-    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
+    const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
@@ -463,8 +505,13 @@ async function createApp(opts = {}) {
         .send(seo.robotsTxt({ sitemaps: [`${config.baseUrl}/sitemap.xml`], disallow: discovery.ROBOTS_DISALLOW })
             + `# Agent manifest: ${config.baseUrl}/.well-known/agent.json\n`));
     const { sections: llmsSections, optional: llmsOptional } = discovery.llmsSections();
-    app.get('/llms.txt', (_req, res) => res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
-        .send(seo.llmsTxt({ name: SITE_NAME, summary: discovery.SUMMARY, details: `${discovery.CONTENT_LABELS}\n\n${discovery.API_ROUTES}`, markdown: true, base: config.baseUrl, sections: llmsSections, optional: llmsOptional })));
+    app.get('/llms.txt', (_req, res) => {
+        const llms = seo.llmsTxt({ name: SITE_NAME, summary: discovery.SUMMARY, details: `${discovery.CONTENT_LABELS}\n\n${discovery.API_ROUTES}`, markdown: true, base: config.baseUrl, sections: llmsSections, optional: llmsOptional });
+        const body = llms.includes('\n## Optional\n')
+            ? llms.replace('\n## Optional\n', `\n${discovery.commandLine()}\n\n## Optional\n`)
+            : `${llms}\n${discovery.commandLine()}`;
+        res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(body);
+    });
     app.get('/llms-full.txt', wrap(async (_req, res) => res.type('text/plain').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }))
         .send(seo.llmsFull({ site: SITE_NAME, summary: discovery.SUMMARY, base: config.baseUrl, sections: await discovery.llmsFullSections(), maxBytes: 512 * 1024 }))));
     // The sharing page people and agents are sent to (llms.txt's "Sharing a paste"): Markdown, one source. The .md
@@ -480,9 +527,31 @@ async function createApp(opts = {}) {
         try { rows = await discovery.sitemapRows(); } catch { return res.status(503).end(); }
         res.type('application/xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 })).send(seo.sitemapXml(rows));
     });
-    app.get('/feed.xml', wrap(async (_req, res) => res.type('application/rss+xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 900 }))
-        .send(seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
-            language: 'en', selfUrl: `${config.baseUrl}/feed.xml`, items: await discovery.pasteFeedItems() }, { format: 'rss' }))));
+    // The newest public pastes as RSS, Atom and JSON Feed through openvibe-shared/seo.feedXml. Public cache, ETag and 304.
+    const sendPasteFeed = async (req, res, format) => {
+        const selfUrl = `${config.baseUrl}${format === 'rss' ? '/feed.xml' : format === 'atom' ? '/feed.atom' : '/feed.json'}`;
+        const listed = await discovery.pasteFeedItems();
+        // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable row-id
+        // urn as the item id (never the stored slug) while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
+        const items = format === 'json'
+            ? listed.map(({ content, jsonText, stableId, ...it }) => ({
+                ...it,
+                ...(jsonText !== undefined ? { description: jsonText } : {}),
+                ...(stableId ? { guid: stableId } : {}),
+            }))
+            : listed;
+        const updated = items.reduce((max, it) => { const d = it.updated || it.published; const t = d ? Date.parse(d) : NaN; return Number.isFinite(t) && (!max || t > Date.parse(max)) ? new Date(t).toISOString() : max; }, null) || '1970-01-01T00:00:00.000Z';
+        const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
+            language: 'en', publisher: { name: SITE_NAME, url: `${String(config.baseUrl).replace(/\/+$/, '')}/` }, updated, selfUrl, items }, { format });
+        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        res.type(format === 'rss' ? 'application/rss+xml' : format === 'atom' ? 'application/atom+xml' : 'application/feed+json').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        const inm = req.headers && req.headers['if-none-match'];
+        if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
+        return res.send(xml);
+    };
+    app.get('/feed.xml', wrap((req, res) => sendPasteFeed(req, res, 'rss')));
+    app.get('/feed.atom', wrap((req, res) => sendPasteFeed(req, res, 'atom')));
+    app.get('/feed.json', wrap((req, res) => sendPasteFeed(req, res, 'json')));
     // GET /<key>.txt — the IndexNow key file (only when a key is configured; it serves itself).
     if (indexnow.enabled) app.use(indexnow.keyFile);
     // /.well-known/security.txt (RFC 9116, SEO-30). Contact, Expires and Canonical are required; Canonical is
@@ -502,7 +571,7 @@ async function createApp(opts = {}) {
     // ── Pages ────────────────────────────────────────────────
     // Pages are for browsers: the viewer (subject, staff) is resolved here too.
     const withUser = viewers.middleware({ services: false });
-    const ctxOf = (req) => ({ token: req.token, ip: req.ip, userAgent: req.get('user-agent') || '', viewer: req.viewer });
+    const ctxOf = (req) => ({ token: req.token, ip: req.ip, userAgent: req.get('user-agent') || '', method: req.method, viewer: req.viewer });
     const html = (res, body, status = 200) => {
         setRobotsHeader(res, body);
         return res.status(status).type('html').set('Cache-Control', PAGE_CACHE).send(body);
@@ -574,11 +643,18 @@ async function createApp(opts = {}) {
     // The public pages the agent layer twins, built once here and used by both the HTML routes and
     // server/agent-pages.js. A twin passes the anonymous viewer and noView: it must never carry a
     // signed-in person's view, count a page view or consume a burn-after-read paste.
-    async function homeView(user, extra = {}) {
+    const ownCopies = (rows) => (Array.isArray(rows) ? rows.map((p) => (p && typeof p === 'object' ? { ...p } : p)) : rows);
+    async function homeView(user, extra = {}, { open = '', every = false } = {}) {
         // People's pastes lead; OpenVibe.AI's moment pastes from streams have their own rail. The most viewed are a quick
         // filter there (/pastes?sort=views), not a shelf of their own.
-        const [latest, fromStreams, languages, extras] = await Promise.all([catalog.latest(12, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(48, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
         const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        // Near-identical pastes stand as one card with "N more like this" (pastes/alike.js); an open group shows in place.
+        const folded = alike.fold(cachedLatest, { viewerSubject, open, every });
+        const shown = alike.firstCards(folded, 12);
+        // The catalog's rows are shared by every request in its cache window: views (and an owner's real numbers) go
+        // on this request's own copies, never on the rows another reader is given.
+        const latest = ownCopies(shown), fromStreams = ownCopies(cachedStreams);
         const [a, b] = await Promise.all([
             mediaViews.decorate(latest, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
             mediaViews.decorate(fromStreams, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject }),
@@ -587,9 +663,14 @@ async function createApp(opts = {}) {
         return pages.homePage({ latest, fromStreams, languages, user, ...extras });
     }
 
-    async function browseView(query, user = null, extra = {}) {
-        const [result, languages] = await Promise.all([catalog.browse(query), catalog.languages()]);
+    async function browseView(query, user = null, extra = {}, { every = false } = {}) {
+        const viewerSubject = user && user.subject_id ? user.subject_id : null;
+        // Pastes alike stand as one card (pastes/alike.js), and each page is still a full page of cards (catalog.browse).
+        const view = { fold: !every, viewerSubject, open: alike.openOf(query) };
+        const [result, languages] = await Promise.all([catalog.browse(query, {}, view), catalog.languages()]);
         if (result && Array.isArray(result.pastes)) {
+            if (result.foldable) result.alike = { every, folded: !!result.folded || result.pastes.some((p) => p.alike_more) };
+            result.pastes = ownCopies(result.pastes);   // the catalog's cached rows are everyone's (homeView)
             const d = await mediaViews.decorate(result.pastes, { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
             if (d.hasReal) extra.hasReal = true;
         }
@@ -626,8 +707,8 @@ async function createApp(opts = {}) {
             return res.redirect(301, `/p/${encodeURIComponent(canonical)}.md${q}`);
         });
         app.use((req, res, next) => {
-            // The manifest exactly: the rest of /.well-known/ (security.txt) belongs to the app.
-            if (req.path === '/.well-known/agent.json') return agentRouter(req, res, next);
+            // The manifest and MCP card exactly: the rest of /.well-known/ (security.txt) belongs to the app.
+            if (['/.well-known/agent.json', '/.well-known/mcp.json', '/.well-known/mcp'].includes(req.path)) return agentRouter(req, res, next);
             if (String(req.path || '').endsWith('.md') || (req.query && req.query.format === 'markdown')
                 || req.accepts(['html', 'text/markdown']) === 'text/markdown') return agentRouter(req, res, next);
             return next();
@@ -637,7 +718,7 @@ async function createApp(opts = {}) {
     app.get('/', withUser, wrap(async (req, res) => {
         twinLink(res, '/');
         const homeExtra = {};
-        const homeBody = await homeView(req.user, homeExtra);
+        const homeBody = await homeView(req.user, homeExtra, { open: alike.openOf(req.query), every: alike.every(req, res, { secure: config.cookies.secure }) });
         if (homeExtra.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, homeBody);
     }));
@@ -653,7 +734,12 @@ async function createApp(opts = {}) {
         if (!q) return html(res, searchPage({ q, type }));
         try {
             const out = await searchQuery.search({ q, type, cursor: String(req.query.cursor || '') });
-            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor }));
+            // A paste hit's id is its slug, the key of a paste that is not public. Search hears of a change of audience a
+            // moment later, so the hit is checked against the paste as it is now before its slug goes into the page.
+            const hits = (out.results || []).filter((r) => r && r.type === 'paste').map((r) => r.id);
+            // Not answered: no hit is known public, so none carries its slug (the hits themselves are still listed).
+            const publicSlugs = hits.length ? await require('./pastes/store').publicNow(db, hits).catch(() => new Set()) : new Set();
+            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor, publicSlugs }));
         } catch (err) {
             if (!err || !err.unavailable) throw err;
             console.warn('[Search] /search:', err.message);
@@ -664,7 +750,7 @@ async function createApp(opts = {}) {
     app.get('/pastes', withUser, wrap(async (req, res) => {
         twinLink(res, req.originalUrl);
         const browseExtra = {};
-        const browseBody = await browseView(req.query, req.user, browseExtra);
+        const browseBody = await browseView(req.query, req.user, browseExtra, { every: alike.every(req, res, { secure: config.cookies.secure }) });
         if (browseExtra.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, browseBody);
     }));
@@ -692,7 +778,14 @@ async function createApp(opts = {}) {
     /** The paste page's body, or the error page it answers with; the HTML route and the twin share it. */
     async function pasteView(slug, query, { viewer, user, ctx, twin = false } = {}) {
         if (!SLUG_RE.test(slug)) return { status: 404, body: pages.errorPage({ status: 404, title: 'Paste not found', message: 'That link does not point at a paste.' }) };
-        // A twin is not a person reading: never consume a burn-after-read paste for one.
+        // A twin is not a person reading: never consume a burn-after-read paste for one. Nor a link preview, a crawler
+        // or a HEAD request: it gets a page that says nothing of the paste, and the read stays for the person.
+        if (!twin && isPreview(ctx)) {
+            // Asked as this viewer: a paste they may not see answers below exactly as it does to a person.
+            let burns = null;
+            try { burns = await app.locals.pastes.burnsAfterReading(viewer, slug); } catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
+            if (burns) return { status: 200, body: pages.burnPreviewPage() };
+        }
         if (twin) {
             let row = await db.prepare('SELECT burn_after_read FROM pastes WHERE slug = ?').get(slug);
             if (!row) {
@@ -719,8 +812,13 @@ async function createApp(opts = {}) {
             throw err;
         }
         const share = await app.locals.pastes.shareState(viewer, paste);
-        const related = await catalog.related(paste, 6);
-        const pasteViews = await mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null });
+        // "More like this" comes from the catalog's cached rows, which are everyone's: its cards get Media's public numbers
+        // on this request's own copies (homeView), and only the public ones, never anyone's real numbers.
+        const related = ownCopies(await catalog.related(paste, 6));
+        const [pasteViews] = await Promise.all([
+            mediaViews.decorate([paste], { refOf: viewPasteRef, ownerOf: (p) => p.owner_subject, viewerSubject: user && user.subject_id ? user.subject_id : null }),
+            mediaViews.decorate(related, { refOf: (p) => (pasteCounted(p) ? viewPasteRef(p) : null) }),
+        ]);
         // Its comments are the paste's typed thread (community/paste/<slug>), the one /c/:accessId and the
         // comments API show, sorted (?sort=old|new) and paged (?after=<last comment id>) as there; null while
         // nobody has commented. The comment service applies the paste's visibility again.
@@ -739,9 +837,11 @@ async function createApp(opts = {}) {
                 cursor = page.next_cursor;
             } while (cursor);
         }
+        const canonicalSlug = paste.canonical_slug || paste.slug;
+        const termLink = { linker: terms, base: String(config.baseUrl).replace(/\/+$/, '') };
         return {
-            status: 200, slug: paste.slug, canonical: paste.canonical_slug || paste.slug, hasReal: pasteViews.hasReal,
-            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share,
+            status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
+            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink,
                 undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
         };
     }
@@ -762,6 +862,15 @@ async function createApp(opts = {}) {
         html(res, out.body, out.status);
     }));
 
+    /** A comment form's paste that is not there, has burned or burns after reading (it takes no comments): its page. */
+    const pasteLookFailed = (res, err) => {
+        if (!err || err.name !== 'PasteError' || ![404, 409, 410].includes(err.status)) return false;
+        if (err.status === 410) html(res, pages.errorPage({ status: 410, title: 'This paste has burned', message: 'It was set to burn after reading, and it has been read.' }), 410);
+        else if (err.status === 409) html(res, pages.errorPage({ status: 409, title: 'No comments here', message: 'This paste burns after reading, so it takes no comments.' }), 409);
+        else html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
+        return true;
+    };
+
     // No-JS comment form: signed in, the cookie (SameSite=Lax) and no Origin from another site, as on /c/:accessId.
     // The thread opens on the first comment; the comment service decides the rest (visibility, lock, blocks, limits).
     app.post('/p/:slug/comments', withUser, express.urlencoded({ extended: false, limit: '64kb' }), commentForm.parse, wrap(async (req, res, next) => {
@@ -772,8 +881,9 @@ async function createApp(opts = {}) {
         try {
             if (!SLUG_RE.test(slug)) throw new v1.ApiError(404, 'ref.not_found', 'No such paste');
             // The URL may be the canonical title+id form; the comment thread is keyed by the paste's stored
-            // slug, so resolve the paste first and keep the stable ref.
-            const found = await source.getPaste(slug, { ...ctxOf(req), noView: true });
+            // slug, so resolve the paste first and keep the stable ref. Only a look: a burn-after-read paste takes no
+            // comments, and this form never spends its read (409, or 410 once read).
+            const found = await source.getPaste(slug, { ...ctxOf(req), noView: true, look: true });
             const stable = found.slug;
             back = `/p/${encodeURIComponent(found.canonical_slug || stable)}`;
             if (!req.viewer || !req.viewer.subject) return res.redirect(303, `/auth/login?next=${encodeURIComponent(back)}`);
@@ -783,6 +893,7 @@ async function createApp(opts = {}) {
             return res.redirect(303, `${back}#comment-${out.comment.id}`);
         } catch (err) {
             if (!(err instanceof v1.ApiError) && !(err && err.name === 'PasteError')) return next(err);
+            if (pasteLookFailed(res, err)) return;
             if (err.status === 401) return res.redirect(303, `/auth/login?next=${encodeURIComponent(back)}`);
             if (err.status === 404) return html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
             return html(res, pages.errorPage({ status: err.status, title: err.status === 429 ? 'Slow down' : 'That did not work', message: err.message }), err.status);
@@ -792,24 +903,24 @@ async function createApp(opts = {}) {
     app.post('/p/:slug/comments/delete', withUser, express.urlencoded({ extended: false, limit: '4kb' }), wrap(async (req, res, next) => {
         if (req.get('origin') && req.get('origin') !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
         try {
-            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
+            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true, look: true });
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
             const out = await comments.remove(req.viewer, id, pasteRef(found.slug));
             const at = `/p/${encodeURIComponent(found.canonical_slug || found.slug)}`;
             return res.redirect(303, out && out.undo ? `${at}?deleted=${id}#comments` : `${at}#comments`);
-        } catch (err) { return next(err); }
+        } catch (err) { if (!pasteLookFailed(res, err)) next(err); }
     }));
     // Undo a comment's delete (plan §U.2): its author, for two minutes, from the bar the delete left.
     app.post('/p/:slug/comments/restore', withUser, express.urlencoded({ extended: false, limit: '4kb' }), wrap(async (req, res, next) => {
         if (req.get('origin') && req.get('origin') !== config.baseUrl) return html(res, pages.errorPage({ status: 403, title: 'Not allowed', message: 'That form was sent from another site.' }), 403);
         try {
-            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true });
+            const found = await source.getPaste(req.params.slug, { ...ctxOf(req), noView: true, look: true });
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw new v1.ApiError(400, 'comment.invalid', 'Invalid comment');
             await comments.restore(req.viewer, id);
             return res.redirect(303, `/p/${encodeURIComponent(found.canonical_slug || found.slug)}#comments`);
-        } catch (err) { return next(err); }
+        } catch (err) { if (!pasteLookFailed(res, err)) next(err); }
     }));
 
     // Raw text is served here, the screenshot link is the stored Media URL.
@@ -817,6 +928,8 @@ async function createApp(opts = {}) {
     app.get('/p/:slug/raw', withUser, async (req, res) => {
         if (!SLUG_RE.test(req.params.slug)) return notFound(res);
         try {
+            // A HEAD request carries no body, so it is never a burn paste's read (the download link's rule).
+            if (req.method === 'HEAD' && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
             const out = await app.locals.pastes.raw(req.viewer, req.params.slug, ctxOf(req));
             if (out.redirect) return res.redirect(302, out.redirect);
             res.set('X-Content-Type-Options', 'nosniff').set('Cache-Control', cache.htmlHeaders({ private: true }));
@@ -837,6 +950,7 @@ async function createApp(opts = {}) {
     const shotsKept = new Map();
     let shotsKeptBytes = 0;
     const SHOTS_KEPT_MAX = 48 * 1024 * 1024;
+    const SHOT_CACHE = 'public, max-age=300, must-revalidate';
     const keepShot = (key, got) => {
         if (!got || !got.body || got.body.length > 4 * 1024 * 1024 || shotsKept.has(key)) return;
         shotsKept.set(key, got);
@@ -852,23 +966,36 @@ async function createApp(opts = {}) {
         const variant = screenshotVariant(req.query);
         if (variant && variant.error) return res.status(400).type('text/plain').set('X-Content-Type-Options', 'nosniff').send(variant.error);
         try {
-            await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug);
+            const ticket = /^[A-Za-z0-9_-]{16,64}$/.test(String(req.query.read || '')) ? String(req.query.read) : null;
+            // A link preview or a crawler never spends a burning screenshot, and never sees it.
+            if (isPreview(ctxOf(req)) && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
+            const read = await app.locals.pastes.screenshotUrl(req.viewer, req.params.slug, { ticket });
             const row = await db.prepare('SELECT media_ref, screenshot_url, visibility, burn_after_read, locked FROM pastes WHERE (slug = ? OR public_id = ?) AND deleted_at IS NULL').get(req.params.slug, require('./pastes/url').publicIdOfRef(req.params.slug) || '');
+            // Its reader's other load took the picture after this one was checked: it was read, not missing.
+            if (!row && read.take) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             if (!row) return notFound(res);
-            // A public paste's screenshot never changes under this URL, so it is cached like any other
-            // content-addressed asset: the home page shows six of them and each is several hundred KB,
-            // and re-downloading every one on every visit was most of the home page's 4 MB. Anything
-            // whose audience is a person (private, burn-after-read, locked) stays private and uncached.
+            // A public paste's screenshot is kept by browsers for five minutes, then asked about again with its tag (taken
+            // from the stored picture, so a censored, replaced or hidden picture is fetched or refused anew, never shown
+            // from a cache for long). An unchanged one answers 304 without touching Media: the home page shows six, each
+            // several hundred KB. Anything whose audience is a person (private, burn-after-read, locked) stays private
+            // and uncached.
             const shared = row.visibility === 'public' && !Number(row.burn_after_read) && !row.locked;
             const key = shared && (row.media_ref || row.screenshot_url) ? `${row.media_ref || row.screenshot_url}|${variant ? `${variant.w}:${variant.fmt}` : ''}` : null;
+            const tag = key ? `"s-${crypto.createHash('sha256').update(key).digest('base64url').slice(0, 27)}"` : null;
+            if (tag && String(req.get('if-none-match') || '').split(',').map((x) => x.trim().replace(/^W\//, '')).includes(tag)) {
+                return res.status(304).set('Cache-Control', SHOT_CACHE).set('ETag', tag).set('X-Content-Type-Options', 'nosniff').end();
+            }
             let got = key ? shotsKept.get(key) : null;
             if (!got) {
                 got = await app.locals.pasteMedia.bytes(row, variant);
                 if (key) keepShot(key, got);
             }
             if (!got) return notFound(res);
+            // The first reader's held picture: it is theirs once, and the paste goes with it.
+            if (read.take && !await read.take()) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
             res.set('X-Content-Type-Options', 'nosniff')
-                .set('Cache-Control', shared ? cache.assetHeaders('screenshot.png', { hashed: true }) : cache.htmlHeaders({ private: true }));
+                .set('Cache-Control', tag ? SHOT_CACHE : cache.htmlHeaders({ private: true }));
+            if (tag) res.set('ETag', tag);
             res.type(got.type || 'application/octet-stream').send(got.body);
         } catch (err) {
             if (err.status === 410) return res.status(410).type('text/plain').set('X-Content-Type-Options', 'nosniff').send('This paste has been burned after reading.');
@@ -882,7 +1009,15 @@ async function createApp(opts = {}) {
         const { slug } = req.params;
         if (!SLUG_RE.test(slug)) return res.status(404).type('text/plain').send('Not found');
         let paste;
-        try { paste = await source.getPaste(slug, { ...ctxOf(req), noView: true }); }
+        try {
+            // A link preview, a crawler or a HEAD request never spends a burning screenshot here either (the screenshot's
+            // rule), and a HEAD never spends any burn paste: it carries no body, so it is never the read.
+            if (isPreview(ctxOf(req))) {
+                const burns = await app.locals.pastes.burnsAfterReading(req.viewer, slug);
+                if (burns && (burns.type === 'screenshot' || req.method === 'HEAD')) return res.status(404).type('text/plain').send('Not found');
+            }
+            paste = await source.getPaste(slug, { ...ctxOf(req), noView: true });
+        }
         catch (err) { if (err.status === 404 || err.status === 410) return res.status(err.status).type('text/plain').send('Not found'); throw err; }
         if (paste.locked) {
             try {
@@ -892,7 +1027,11 @@ async function createApp(opts = {}) {
                     .type('application/octet-stream').send(out.bytes);
             } catch (err) { if (err.status === 404) return res.status(404).type('text/plain').send('Not found'); throw err; }
         }
-        if (paste.type === 'screenshot') return res.redirect(302, `/p/${encodeURIComponent(paste.canonical_slug || slug)}/screenshot`);
+        if (paste.type === 'screenshot') {
+            // A burning screenshot's first reader keeps its one-time picture address on the way.
+            const read = String(paste.screenshot_url || '').match(/\?read=[A-Za-z0-9_-]+$/);
+            return res.redirect(302, `/p/${encodeURIComponent(paste.canonical_slug || slug)}/screenshot${read ? read[0] : ''}`);
+        }
         res.set('Content-Disposition', `attachment; filename="${slug}.${extensionFor(paste.language)}"`);
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         res.type('text/plain; charset=utf-8').send(String(paste.content || ''));
@@ -901,7 +1040,8 @@ async function createApp(opts = {}) {
     app.get('/new', withUser, wrap(async (req, res) => {
         let fork = null;
         if (req.query.fork && SLUG_RE.test(String(req.query.fork))) {
-            try { const p = await source.getPaste(String(req.query.fork), { ...ctxOf(req), noView: true }); if (p && p.type === 'paste') fork = p; } catch { /* no fork, plain form */ }
+            // A look: only a burn-after-read paste's owner gets it in the form, and nobody else's open spends its read.
+            try { const p = await source.getPaste(String(req.query.fork), { ...ctxOf(req), noView: true, look: true }); if (p && p.type === 'paste') fork = p; } catch { /* no fork, plain form */ }
         }
         html(res, pages.newPage({ user: req.user, fork }));
     }));
@@ -927,10 +1067,12 @@ async function createApp(opts = {}) {
         try {
             const out = await source.createPaste({
                 title: values.title, content: values.content, language: values.language, visibility: values.visibility,
-                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw,
+                burn_after_read: values.burn_after_read, is_nsfw: values.is_nsfw, keep_both: !!b.keep_both,
             }, ctxOf(req));
             const slug = (out && (out.slug || (out.paste && out.paste.slug))) || null;
             if (!slug) throw new Error('Paste service returned no slug');
+            // The same text again opens nothing yet: the old paste keeps its own settings, so the form stays with this one's.
+            if (out.duplicate) return html(res, pages.newPage({ user: req.user, values, duplicate: { url: out.url || `/p/${encodeURIComponent(slug)}` } }));
             catalog.reset();
             return res.redirect(303, `/p/${encodeURIComponent(slug)}`);
         } catch (err) {
@@ -940,7 +1082,7 @@ async function createApp(opts = {}) {
     }));
 
     // ── Forum and Pulse pages ────────────────────────────────
-    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews }));
+    app.use(createForumRoutes({ forum, viewers, config, fetchImpl: opts.fetchImpl || globalThis.fetch, mediaViews, aiTraining, terms }));
     app.use(createCommentPages({ comments, viewers, config }));
     app.use(createSubmissionPages({ submissions, viewers, config }));
     app.get('/pulse', viewers.middleware({ services: false }), wrap(async (req, res) => {

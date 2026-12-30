@@ -88,8 +88,14 @@ response shapes the browser clients already use, and every page, `/p/:slug/raw`,
 redirects its old paste URLs here after cutover). The list (`GET /api/pastes`) also takes
 `origin=user|ai` (people's pastes or AI output), `sort=newest|oldest|top` (`top`: views, a like
 worth five), `since=` (created at or after; ISO 8601 or `YYYY-MM-DD HH:MM:SS` UTC) and
-`pinned_first=0` (pinned pastes stay in sort order), which is how OpenVibe.Live's Content and
-Moments feeds read it.
+`pinned_first=0` (pinned pastes stay in sort order), `before=<pinned 0|1>:<id>:<created_at>` (the last paste of the page before: only what follows it in the newest-first list, however many were added since), which is how OpenVibe.Live's Content and
+Moments feeds read it. Public pastes of the last 7 days that are nearly the same (by signed-out
+people, or by one person, never `origin=ai`; three or more in the page) carry `alike: { count, key }`. Offers (a title,
+or an untitled first line, that says invite, referral or promo code or link) are alike when they name the same thing
+or carry the same outside address, whatever their wording. `count` is how
+many more are alike beside the newest, `key` names the group. A list may stand them as one card
+with "N more like this"; nothing is left out of the response, its total or its order
+(`server/pastes/alike.js`).
 
 - **People are Network subjects** (`usr_…`, `gst_…`), never service-local integers. A browser's
   owner is the JWT's `subject_id` (older tokens are resolved once through the Network and
@@ -121,7 +127,9 @@ Moments feeds read it.
   (`server/pastes/review-retry.js`, `COMMUNITY_REVIEW_RETRY_MS`, off at 0) restores it when a later review says
   `fine`. Text pastes are not reviewed. `paste.review_category`, `review_status`, `review_report_id`,
   `reviewed_at` and the requested fields are in the paste shape; the enforcement lives in `server/pastes/review.js`.
-  Tests: `test/paste-review.test.js`.
+  A hidden, quarantined or pending picture stays its owner's alone on every path: `PUT /api/pastes/:slug`, the bulk
+  action and the share sheet (`PUT /api/v1/paste/:slug/share`) refuse a public, link or people audience with 409
+  `paste.review_hidden`, and the sheet offers only private. Tests: `test/paste-review.test.js`.
 - **Addresses**: a public paste's canonical address is `/p/<title-slug>-<public_id>`. The
   `public_id` is 8 base58 characters, generated once (migration 0021; existing rows are filled by
   `scripts/backfill-paste-public-ids.js` in batches, and a read fills one lazily). The title slug is
@@ -560,7 +568,14 @@ through its own proxy (`server/feed/proxy.js`), so the menu's Feed on every site
   loading.
 - **Community's own rows**: `GET /api/v1/activity` — the public pastes, threads, replies and
   accepted submissions Network's feed reads. Only public things leave here: a private, unlisted or
-  unreviewed row is filtered in SQL.
+  unreviewed row is filtered in SQL. Each paste entry carries `alike`: `{ key, count }` when it is
+  one of a group of pastes that are nearly the same or offer the same thing (the thirteen Muse invite
+  codes: `count` 12 on each), the same key and count `/pastes` shows, so the feed can stand them as
+  one card that opens `/pastes?open=<key>#alike-<key>`; `null` when it stands alone. It is worked out
+  over the newest 200 public text pastes by people, the ones `/pastes` folds, so a poll with `since`
+  that brings one new code still counts the ones before it, and an entry older than those 200 is
+  `null` (a key worked out past them would open nothing); it is cached with the list.
+  Private, unlisted, burn-after-read and locked pastes never count toward a mark.
 - **What is left of the old Pulse**: the Events consumer (`server/pulse/consumer.js`) keeps
   Community's own state — token cutoffs, blocks, the members-only cache and the account export and
   deletion — and no longer builds feed rows.
@@ -694,7 +709,9 @@ in full (no NSFW, no burn-after-read, nothing members-only).
 Cache headers come from `openvibe-shared/cache-policy`: a static file at its current `?v=` hash
 is immutable for a year, any other static file is 5 minutes with a day of stale-while-revalidate,
 pages (rendered for the person reading them), raw and download are `private, no-store`, and
-robots/llms/sitemap are public for 1 h, `/feed.xml` 15 min and the thread feeds 5 min.
+robots/llms/sitemap are public for 1 h, `/feed.xml` 15 min and the thread feeds 5 min. A public
+screenshot (`/p/<slug>/screenshot`) is public for 5 min with `must-revalidate` and a tag taken from the
+stored picture, so a replaced or hidden picture is fetched or refused again rather than shown from a cache.
 
 ## Configuration
 
@@ -883,7 +900,7 @@ release after paste comments moved onto the typed comment threads. [Submissions]
 - Games: https://openvibe.games (OpenVibers/OpenVibe.Games)
 
 <!-- versions:start -->
-- openvibe-contracts: v0.467.0
-- openvibe-sdk: v0.216.0
-- openvibe-shared: v4.461.0
+- openvibe-contracts: v0.521.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.579.0
 <!-- versions:end -->

@@ -1,4 +1,5 @@
 'use strict';
+const { isAchievementRef } = require('../comments/achievement-refs');
 
 /**
  * Forum rules — spaces, threads and posts on top of store.js. Used by the JSON API (api.js) and
@@ -76,6 +77,8 @@ const FIRST_STATUS = { request: 'open', roadmap: 'planned' };
 const CATEGORY_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 // Attachments (WS-J task 2): images only, stored in OpenVibe.Media as med_ objects (media/objects.js).
 const ATTACH_MAX = 4;
+/** Who wrote a picture's description (attachments.alt_source): AI when the composer asked it, or the person. */
+const ALT_SOURCES = ['ai', 'person'];
 const ATTACH_BYTES = 8 * 1024 * 1024;
 const MED_ID = /^med_[0-9A-HJKMNP-TV-Z]{26}$/;
 // Pastes on posts: a card with the paste's first lines (or its screenshot). Public and unlisted pastes only.
@@ -219,12 +222,51 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const thread = await store.getThreadBySlug(db, space.id, threadSlug);
         if (!thread) fail(404, 'thread.not_found', 'No such thread');
         if (!await mappedItemPublic(thread)) fail(404, 'thread.not_found', 'No such thread');
+        // An achievement's thread follows Network's answer as it is now: refused is 404, not asked (an error) is 503.
+        const achievementRef = achievementOf(space.slug, thread.external_key);
+        if (achievementRef) await publicAchievement(achievementRef);
         // Around OpenVibe: the item must still be public in the feed (Network's word, kept a minute).
-        if (space.slug === 'around' && thread.external_key) {
-            const [service, type, ...rest] = thread.external_key.split(':');
-            if (!await forumLinks.publicFeedItem({ service, type, id: rest.join(':') }, fetchImpl)) fail(404, 'thread.not_found', 'No such thread');
-        }
+        else if (!await aroundPublic(thread, space.slug)) fail(404, 'thread.not_found', 'No such thread');
         return { space, thread };
+    }
+
+    /** The achievement ref an Around OpenVibe thread is about (its external key), or null. */
+    function achievementOf(spaceSlug, externalKey) {
+        if (spaceSlug !== 'around' || !externalKey) return null;
+        const [service, type, ...rest] = String(externalKey).split(':');
+        const ref = { service, type, id: rest.join(':') };
+        return isAchievementRef(ref) && ref.id ? ref : null;
+    }
+    /** The achievement's item while Network lists it as public now; else 404 (refused) or 503 (could not be asked). */
+    async function publicAchievement(ref) {
+        const { state, item } = await forumLinks.feedItemState(ref, fetchImpl);
+        if (state === 'unavailable') fail(503, 'achievement.unavailable', 'This achievement cannot be checked right now. Try again in a moment.');
+        if (state !== 'public') fail(404, 'thread.not_found', 'No such thread');
+        return item;
+    }
+    /** May a change to this comment be announced publicly (community.achievement.changed)? Asked right before the write. */
+    async function announceComment(commentId) {
+        const c = await commentStore.getComment(db, commentId);
+        return { itemPublic: !!c && await forumLinks.achievementPublicNow(await commentStore.getThread(db, c.thread_id), fetchImpl) };
+    }
+
+    /** An Around OpenVibe thread is shown only while its feed item is public (forum-links.js aroundThreadPublic). */
+    const aroundPublic = async (row, spaceSlug) => await forumLinks.aroundThreadPublic(spaceSlug, row.external_key, fetchImpl);
+
+    /**
+     * Up to `limit` rows of `read(limit, offset)` (rows with space_slug and external_key) left after the Around
+     * OpenVibe check, reading on while rows are dropped (five pages at most), so a list stays full.
+     */
+    async function keepAroundPublic(read, limit) {
+        const out = [];
+        for (let offset = 0, page = 0; out.length < limit && page < 5; page++) {
+            const rows = await read(limit, offset);
+            offset += rows.length;
+            const shown = await Promise.all(rows.map((r) => aroundPublic(r, r.space_slug)));
+            out.push(...rows.filter((_, i) => shown[i]));
+            if (rows.length < limit) break;
+        }
+        return out.slice(0, limit);
     }
 
     async function mappedItemPublic(thread) {
@@ -290,6 +332,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const p = mo && projections ? projections.get(mo) : null;
         return {
             id: t.id, space: space.slug, slug: t.slug, title: t.title, url: threadUrl(space, t),
+            thread: t.thread_id ? { id: t.thread_id, kind: 'forum-thread', owner: { service: 'community', type: 'forum_thread', id: String(t.id) }, views: ['forum'] } : null,
             kind: t.kind || 'discussion', status: t.status || null,
             category: t.category_id ? shapeCategory(await store.getCategoryById(db, t.category_id)) : null,
             members_only: mo ? { owner: mo, owner_username: p && p.username ? p.username : null, join_url: vip ? vip.joinUrl(mo, p && p.username) : null } : null,
@@ -305,7 +348,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         };
     }
 
-    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null, mime: a.mime, size_bytes: a.size_bytes });
+    const shapeAttachment = (a) => ({ media_id: a.media_id, url: a.url, filename: a.filename || null, alt: a.alt || null,
+        alt_source: (a.alt && ALT_SOURCES.includes(a.alt_source) && a.alt_source) || null, mime: a.mime, size_bytes: a.size_bytes });
     /** post id → [attachment], in order. */
     async function attachmentsOf(postIds) {
         const out = new Map();
@@ -337,19 +381,27 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      * or by AI when they leave it, 11-12); a picture without one is still posted, its alt left empty. An upload made through
      * /api/v1/spaces/:space/attachments is already an attachments row; a direct Media upload (the SDK's
      * posts.create path) is checked with Media's object API, where the person owns the image, and remembered
-     * here with the alt text. → rows ready for claimable()
+     * here with the alt text. `alt_source` says who wrote it ('ai' or 'person', plan 115); kept only beside an alt text,
+     * so the forum can mark an AI description as AI's. → rows ready for claimable()
      */
     async function preparePictures(w, list) {
         if (list === undefined || list === null) return [];
         const pictures = Array.isArray(list) ? list : [list];
         if (pictures.length > ATTACH_MAX) fail(400, 'pictures.too_many', `At most ${ATTACH_MAX} images per post`);
         if (!w.author && pictures.length) fail(403, 'attachments.person_only', 'Only people attach images');
+        // Who wrote a description is 'ai' or 'person', or not said. Anything else is refused on every route, as
+        // POST /api/v1/posts does, and before any picture is touched: read as "not said", an AI description ('AI',
+        // 'auto', …) would be shown as the poster's own words (plan 115).
+        if (pictures.some((p) => p && p.alt_source != null && !ALT_SOURCES.includes(p.alt_source))) {
+            fail(400, 'pictures.invalid', `alt_source is one of ${ALT_SOURCES.join(', ')}`);
+        }
         const out = [];
         for (const p of pictures) {
             const mediaId = String((p && p.media_id) || '');
             const alt = String((p && p.alt) == null ? '' : p.alt).replace(/\s+/g, ' ').trim();
             if (!MED_ID.test(mediaId)) fail(400, 'pictures.invalid', 'Every picture needs a Media media_id');
             if (alt.length > 300) fail(400, 'pictures.alt_too_long', 'Alt text is at most 300 characters');
+            const altSource = alt && ALT_SOURCES.includes(p && p.alt_source) ? p.alt_source : null;
             let row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
             if (row) {
                 if (row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
@@ -371,8 +423,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 row = await db.prepare('SELECT * FROM attachments WHERE media_id = ?').get(mediaId);
                 if (!row || row.owner_subject !== w.author || row.post_id != null) fail(400, 'pictures.invalid', 'Use pictures you uploaded for this post');
             }
-            if ((row.alt || '') !== alt) await db.prepare('UPDATE attachments SET alt = ? WHERE media_id = ?').run(alt, mediaId);
-            out.push({ ...row, alt });
+            if ((row.alt || '') !== alt || (row.alt_source || null) !== altSource) {
+                await db.prepare('UPDATE attachments SET alt = ?, alt_source = ? WHERE media_id = ?').run(alt, altSource, mediaId);
+            }
+            out.push({ ...row, alt, alt_source: altSource });
         }
         return out;
     }
@@ -394,14 +448,16 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
     async function pastesOf(postIds) {
         const out = new Map();
         if (!postIds.length) return out;
-        const rows = await db.prepare(`SELECT pp.post_id, p.slug, p.title, p.language, p.type, p.screenshot_url, p.visibility, p.content
+        const rows = await db.prepare(`SELECT pp.post_id, p.slug, p.title, p.language, p.type, p.screenshot_url, p.visibility, p.is_nsfw, p.content
                                  FROM post_pastes pp JOIN pastes p ON p.id = pp.paste_id
                                  WHERE pp.post_id IN (${postIds.map(() => '?').join(', ')}) AND p.deleted_at IS NULL AND p.visibility != 'private' AND p.burn_after_read = 0
                                  ORDER BY pp.post_id, pp.position`).all(...postIds);
         for (const r of rows) {
             const lines = String(r.content || '').split('\n');
             if (!out.has(r.post_id)) out.set(r.post_id, []);
-            out.get(r.post_id).push({ slug: r.slug, title: r.title, language: r.language || 'text', type: r.type, url: `/p/${r.slug}`, screenshot_url: r.type === 'screenshot' && r.screenshot_url ? `/p/${encodeURIComponent(r.slug)}/screenshot` : null,
+            // visibility and is_nsfw decide whether the card is counted and shows its views (render/view-attrs.js pasteCounted).
+            out.get(r.post_id).push({ slug: r.slug, title: r.title, language: r.language || 'text', type: r.type, visibility: r.visibility, is_nsfw: Number(r.is_nsfw) ? 1 : 0,
+                url: `/p/${r.slug}`, screenshot_url: r.type === 'screenshot' && r.screenshot_url ? `/p/${encodeURIComponent(r.slug)}/screenshot` : null,
                 lines: r.content ? lines.length : 0, excerpt: r.type === 'screenshot' ? null : lines.slice(0, 12).join('\n').slice(0, 1500) });
         }
         return out;
@@ -419,12 +475,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (!p || !p.is_opening || (have.get(p.id) || []).length) continue;
             const slugs = [...new Set([...String(p.body_markdown || '').matchAll(SLUG)].map((m) => m[1]))].slice(0, 2);
             for (const slug of slugs) {
-                const r = await db.prepare(`SELECT slug, title, language, type, screenshot_url, visibility, content FROM pastes
+                const r = await db.prepare(`SELECT slug, title, language, type, screenshot_url, visibility, is_nsfw, content FROM pastes
                     WHERE slug = ? AND deleted_at IS NULL AND visibility != 'private' AND burn_after_read = 0`).get(slug);
                 if (!r) continue;
                 const lines = String(r.content || '').split('\n');
                 if (!out.has(p.id)) out.set(p.id, []);
-                out.get(p.id).push({ slug: r.slug, title: r.title, language: r.language || 'text', type: r.type, url: `/p/${r.slug}`,
+                out.get(p.id).push({ slug: r.slug, title: r.title, language: r.language || 'text', type: r.type, visibility: r.visibility, is_nsfw: Number(r.is_nsfw) ? 1 : 0, url: `/p/${r.slug}`,
                     screenshot_url: r.type === 'screenshot' && r.screenshot_url ? `/p/${encodeURIComponent(r.slug)}/screenshot` : null,
                     lines: r.content ? lines.length : 0, excerpt: r.type === 'screenshot' ? null : lines.slice(0, 12).join('\n').slice(0, 1500), linked: true });
             }
@@ -446,7 +502,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
      */
     async function ensurePostPaste(v, { thread, post, spaceSlug }) {
         if (!pasteService || !thread || !post) return null;
-        const pictures = await db.prepare(`SELECT media_id, url, mime, alt FROM attachments
+        const pictures = await db.prepare(`SELECT media_id, url, mime, alt, alt_source FROM attachments
             WHERE post_id = ? AND mime LIKE 'image/%' ORDER BY position, media_id`).all(post.id);
         if (!pictures.length) return null;
         const made = await db.prepare(`SELECT p.* FROM post_pastes pp JOIN pastes p ON p.id = pp.paste_id
@@ -454,7 +510,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         if (made) return { paste: made, created: false };
         const space = await store.getSpace(db, String(spaceSlug || ''));
         const audience = space && space.visibility === 'public' && !space.members_only_owner ? 'public' : 'private';
-        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '' }));
+        // Who wrote each description goes with it (plan 115), so the paste's page can say an AI one is AI's.
+        const shown = pictures.map((p) => ({ media_id: p.media_id, url: p.url, alt: p.alt || '',
+            ...(p.alt && ALT_SOURCES.includes(p.alt_source) ? { alt_source: p.alt_source } : {}) }));
         const source = {
             id: post.id,
             thread_id: thread.id,
@@ -462,10 +520,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             slug: thread.slug,
             url: `${site}${threadPath((space && space.slug) || '', thread.slug)}#post-${post.id}`,
         };
-        // The paste is named after the post: its words, or what the first picture shows. Never "Status: …":
-        // a paste is not a status, and the name is its address.
+        // The paste is named after the post: its words, or the person's own description. Never "Status: …" and
+        // never an AI description: a paste is not a status, and an AI guess is not the poster's name for it (plan 115).
         const words = String(post.body_markdown || '').replace(/\s+/g, ' ').trim();
-        const title = (words || shown[0].alt || 'A picture').slice(0, 120);
+        const firstAlt = shown[0] && shown[0].alt_source !== 'ai' ? String(shown[0].alt || '').trim() : '';
+        const title = (words || firstAlt || 'A picture').slice(0, 120);
         const paste = await pasteService.createPostPaste(v, {
             title,
             content: post.body_markdown,
@@ -544,6 +603,35 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
     }
 
     /**
+     * The paste a gated thread's opening post made (plan §AB.36: its pictures and words) becomes its owner's alone,
+     * as the thread is now its creator's members': private, with the share row closed (the share audience is the
+     * authority, server/sharing.js), so its page, picture and feed item are not public. A paste the post only
+     * attached (its own, made elsewhere) keeps its audience. Opening the thread again leaves the paste private: its
+     * owner makes it public again from the paste. `where` picks the threads: 't.id = ?' or 't.space_id = ?'.
+     */
+    async function closeGatedPastes(where, id) {
+        const rows = await db.prepare(`SELECT p.id, p.slug, p.metadata, o.id AS post_id FROM post_pastes pp
+            JOIN posts o ON o.id = pp.post_id JOIN threads t ON t.id = o.thread_id JOIN pastes p ON p.id = pp.paste_id
+            WHERE ${where} AND o.is_opening = 1 AND p.deleted_at IS NULL`).all(id);
+        const { HELD_REQUEST } = require('../pastes/review');
+        const pasteStore = require('../pastes/store');
+        let closed = 0;
+        for (const row of rows) {
+            let source = null;
+            try { source = JSON.parse(row.metadata || 'null'); } catch { source = null; }
+            if (!source || !source.source_post || Number(source.source_post.id) !== Number(row.post_id)) continue;
+            // Locked, so a share-sheet change beside this one waits and then sees the paste private.
+            const cur = await db.prepare('SELECT id FROM pastes WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(row.id);
+            if (!cur) continue;
+            await pasteStore.setVisibility(db, row.id, 'private');
+            await db.prepare(`UPDATE pastes SET hand_audience = 'private', ${HELD_REQUEST("'private'", "'private'")} WHERE id = ?`).run(row.id);
+            await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(row.slug);
+            closed++;
+        }
+        return closed;
+    }
+
+    /**
      * The paste a deleted thread made goes with it (plan §AB.36): the post, the paste and the thread are
      * one thing, so a picture the person took back is not left in the feed as a paste of its own.
      */
@@ -552,9 +640,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             JOIN pastes p ON p.id = pp.paste_id
             WHERE o.thread_id = ? AND o.is_opening = 1 AND p.deleted_at IS NULL`).all(threadId);
         for (const row of rows) {
+            // The audience as the delete finds it (locked, so a delete or visibility change beside this one waits),
+            // read before the update below makes it private.
+            const was = await db.prepare('SELECT slug, visibility, burn_after_read FROM pastes WHERE id = ? AND deleted_at IS NULL FOR UPDATE').get(row.id);
+            if (!was) continue;
             await db.prepare("UPDATE pastes SET deleted_at = ov_now(), visibility = 'private', updated_at = ov_now() WHERE id = ?").run(row.id);
             // The share row is the authority: a closed paste is nobody's but its owner's.
             await db.prepare("UPDATE shares SET audience = 'private' WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(row.slug);
+            // Consumers that indexed it drop it: community.paste.deleted, in this transaction, internal unless it was public.
+            await require('../events').pasteDeleted(was);
         }
         return rows.length;
     }
@@ -734,13 +828,29 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /** Whether images can be attached (Media and the service principal are configured). */
         attachmentsEnabled: () => !!(media && media.configured),
 
+        /**
+         * The images a refused post named that are still this person's own and on no post (at most four, in order),
+         * so the form shown again keeps them. Any other id is left out. → [attachment]
+         */
+        async keptUploads(v, list) {
+            if (!person(v) || !Array.isArray(list)) return [];
+            const out = [];
+            for (const id of [...new Set(list.map(String))].filter((x) => MED_ID.test(x)).slice(0, ATTACH_MAX)) {
+                const r = await db.prepare('SELECT * FROM attachments WHERE media_id = ? AND owner_subject = ? AND post_id IS NULL').get(id, v.subject);
+                if (r) out.push(shapeAttachment(r));
+            }
+            return out;
+        },
+
         /** Spaces this viewer can open, with thread counts (members-only ones carry members_only). */
         async listSpaces(v) {
             const vis = ['public'];
             if (person(v) || moderator(v)) vis.push('members');
             if (moderator(v)) vis.push('staff');
             const rows = await store.listSpaces(db, vis);
-            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id));
+            const around = rows.find((r) => r.slug === 'around');
+            const last = await store.lastPosts(db, rows.filter((r) => !r.members_only_owner).map((r) => r.id),
+                new Map(around ? [[around.id, (l) => aroundPublic(l, 'around')]] : []));
             const projections = await authors.projectionsFor([...rows.map((r) => r.members_only_owner), ...[...last.values()].map((l) => l.author_subject)]);
             const shaped = await Promise.all(rows.map(async (r) => {
                 const sp = await shapeSpace(r, await membersOnly(r.members_only_owner, projections));
@@ -872,10 +982,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             // ?origin=user leaves agent-made (and AI) threads out; ?origin=agent shows only agent-made ones.
             const origin = q.origin || null;
             if (origin && !['user', 'agent', 'ai'].includes(origin)) fail(400, 'thread.invalid_origin', 'origin is one of user, agent, ai');
-            const externalBoard = ['videos', 'clips', 'pictures'].includes(space.slug);
+            const externalBoard = ['videos', 'clips', 'pictures', 'around'].includes(space.slug);
             const { rows, total: storedTotal } = await store.listThreads(db, space.id, { sort, limit: externalBoard ? 1000 : perPage,
                 offset: externalBoard ? 0 : (page - 1) * perPage, now: q.now || new Date(), categoryId: category ? category.id : null, status: q.status || null, origin });
-            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) ? row : null))).filter(Boolean) : rows;
+            const visibleRows = externalBoard ? (await Promise.all(rows.map(async (row) => await mappedItemPublic(row) && await aroundPublic(row, space.slug) ? row : null))).filter(Boolean) : rows;
             const total = externalBoard ? visibleRows.length : storedTotal;
             const publicRows = externalBoard ? visibleRows.slice((page - 1) * perPage, page * perPage) : visibleRows;
             const index = await this.listSpaces(v);
@@ -1091,6 +1201,18 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             return { thread: await shapeThread(next, space, v, projections, null) };
         },
 
+        /**
+         * The achievement card over a thread's page, from the page's last lookup (the route asks it after everything
+         * else): an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
+         */
+        async achievement(v, spaceSlug, threadSlug) {
+            const { thread } = await threadFor(v, spaceSlug, threadSlug);
+            const linked = await db.prepare("SELECT ref_service, ref_type, ref_id FROM comment_threads WHERE forum_thread_id = ?").get(thread.id);
+            if (!isAchievementRef(linked)) return null;
+            const ref = { service: linked.ref_service, type: linked.ref_type, id: linked.ref_id };
+            return require('../render/achievement').cardOf(ref, await publicAchievement(ref));
+        },
+
         /** A thread with a page of its posts. ?page= */
         async getThread(v, spaceSlug, threadSlug, q = {}) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
@@ -1109,7 +1231,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const received = space.reactions !== 0 ? await reactions.receivedBy(db, authorSubjects) : new Map();
             const raterProjections = await authors.projectionsFor([...rated.values()].flatMap((l) => l.flatMap((e) => e.raters)));
             const mod = await moderates(v, space);
-            return {
+            const out = {
                 space: { ...await shapeSpace(space, await membersOnly(space.members_only_owner, projections)), ...await placeOf(space) },
                 thread: await shapeThread(thread, space, v, projections, votes),
                 posts: rows.map((p) => {
@@ -1136,6 +1258,32 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                     can_label: mod || (person(v) && thread.author_subject === v.subject),
                 },
             };
+            // The read's last word: an achievement withdrawn (404) or unanswerable (503) meanwhile discards what was read.
+            const achievementRef = achievementOf(space.slug, thread.external_key);
+            if (achievementRef) await publicAchievement(achievementRef);
+            return out;
+        },
+
+        /**
+         * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
+         * (its title is on every page), every post's author that is not deleted, and the owner of each paste a post shows.
+         * AI and Discord-relayed words name no Network person.
+         */
+        async voicesOn(out) {
+            const people = new Set();
+            const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
+            add(out && out.thread && out.thread.author && out.thread.author.subject);
+            const slugs = new Set();
+            for (const p of (out && out.posts) || []) {
+                if (p.deleted) continue;
+                add(p.author && p.author.subject);
+                for (const c of p.pastes || []) slugs.add(c.slug);
+            }
+            if (slugs.size) {
+                const rows = await db.prepare(`SELECT owner_subject FROM pastes WHERE slug IN (${[...slugs].map(() => '?').join(', ')})`).all(...slugs);
+                for (const r of rows) add(r.owner_subject);
+            }
+            return [...people];
         },
 
         /**
@@ -1166,9 +1314,10 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
                    WHERE p.deleted_at IS NULL AND t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}) AS posts,
                 (SELECT COUNT(DISTINCT p.author_subject) FROM posts p WHERE p.deleted_at IS NULL AND p.author_subject IS NOT NULL AND p.origin = 'user') AS people`).get();
-            const newest = await db.prepare(`SELECT t.title, t.slug, s.slug AS space FROM threads t JOIN spaces s ON s.id = t.space_id
+            const [newest] = await keepAroundPublic(async (limit, offset) => await db.prepare(`SELECT t.title, t.slug, t.external_key, s.slug AS space, s.slug AS space_slug
+                FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE t.deleted_at IS NULL AND t.members_only_owner IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND s.slug NOT IN ${HIDDEN}
-                ORDER BY t.created_at DESC, t.id DESC LIMIT 1`).get();
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(limit, offset), 1);
             return { topics: Number(row.topics) || 0, posts: Number(row.posts) || 0, people: Number(row.people) || 0,
                 newest: newest ? { title: newest.title, url: `/forum/${newest.space}/${newest.slug}` } : null };
         },
@@ -1194,14 +1343,18 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const listed = Array.isArray(body.attachments) ? body.attachments : (body.attachments == null ? [] : [body.attachments]);
             const images = await claimable(w, [...listed, ...pictureRows.map((x) => x.media_id)]);
             const pasteRows = await claimPastes(body.pastes);
+            // "You just posted that" means the same name and the same pictures: a picture-only post that no description of
+            // the person's names (an AI one or none) is called "Shared a picture · <minute>", and two different pictures
+            // under that name are two posts (plan 115). The same pictures twice never get here: claimable() refuses them.
+            const repeatKey = images.length ? `${title}\n${images.map((x) => x.media_id).join(',')}` : title;
             if (w.key) {
-                checkWrite(threadLimiter, w, title);
+                checkWrite(threadLimiter, w, repeatKey);
                 if (threadsPerDay > 0 && await store.countThreadsSince(db, w.author, '-1 day') >= threadsPerDay) fail(429, 'request.rate_limited', `Daily thread limit reached (${threadsPerDay}/day)`);
             }
             const { thread, post } = await store.createThread(db, { space_id: space.id, title, author_subject: w.author, origin: w.origin, body_markdown: text, members_only_owner: gate,
                 kind, status: FIRST_STATUS[kind] || null, category_id: category ? category.id : null, content_labels: labels && labels.length ? contentLabels.shape(labels) : null,
                 via_name: w.via && w.via.name, via_by: w.via && w.via.by });
-            recordWrite(threadLimiter, w, title);
+            recordWrite(threadLimiter, w, repeatKey);
             await attach(images, post.id);
             await attachPastes(pasteRows, post.id);
             if (pulse) await hook(async () => await pulse.threadCreated(thread, space, { text, picture: images[0] && images[0].url }));
@@ -1281,7 +1434,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
                 if (!mine) fail(403, 'comment.not_yours', 'Only the author can edit a comment');
                 const text = cleanBody(body.body != null ? body.body : body.body_markdown);
                 await store.editPost(db, post.id, text, v.subject || v.service || null);
-                await commentStore.editComment(db, post.comment_id, text);
+                await commentStore.editComment(db, post.comment_id, text, await announceComment(post.comment_id));
                 const next = await store.getPost(db, post.id);
                 const projections = await authors.projectionsFor([next.author_subject]);
                 pingThread(space, thread);
@@ -1311,7 +1464,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             if (post.is_opening) return await removeThread(v, thread, space, body);
             if (post.comment_id) {
                 const refs = await db.prepare('SELECT media_id FROM comment_attachments WHERE comment_id = ?').all(post.comment_id);
-                await commentStore.softDeleteComment(db, post.comment_id, v.subject || v.service || null);
+                await commentStore.softDeleteComment(db, post.comment_id, v.subject || v.service || null, await announceComment(post.comment_id));
                 if (media && typeof media.deleteObject === 'function') for (const ref of refs) {
                     try { await media.deleteObject(ref.media_id); } catch (err) { console.warn('[Forum] linked attachment cleanup failed:', err.message); }
                 }
@@ -1412,7 +1565,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /**
          * Members-only for a thread { owner: 'usr_…' | null } (or { members_only: … }). Its author gates
          * it to themselves (and opens it again); moderators name any creator. Gating takes it out of
-         * Pulse and cancels pending Discord relay deliveries.
+         * Pulse, cancels pending Discord relay deliveries, and makes the paste its opening post made private.
          */
         async setThreadMembersOnly(v, spaceSlug, threadSlug, body = {}) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
@@ -1423,7 +1576,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const requested = body.members_only !== undefined ? body.members_only : body.owner;
             const owner = gateOwner(v, requested === undefined ? null : requested, thread.author_subject, mod);
             if (!owner && thread.members_only_owner && !mod && thread.members_only_owner !== v.subject) fail(403, 'members_only.not_yours', 'Only the creator it is gated to, or a moderator, opens it again');
-            const next = await store.setThreadMembersOnly(db, thread.id, owner);
+            // The gate and its paste change together: a gated status never leaves its paste public.
+            const next = await db.tx(async () => {
+                const row = await store.setThreadMembersOnly(db, thread.id, owner);
+                if (owner) await closeGatedPastes('t.id = ?', thread.id);
+                return row;
+            });
             if (owner) await hideGated([thread.id]);
             const projections = await authors.projectionsFor([next.author_subject, next.members_only_owner]);
             pingThread(space, thread);
@@ -1454,7 +1612,11 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const space = await moderatedSpace(v, spaceSlug, 'make it members-only');
             const requested = body.members_only !== undefined ? body.members_only : body.owner;
             const owner = gateOwner(v, requested === undefined ? null : requested, null, true);
-            const next = await store.setSpaceMembersOnly(db, space.id, owner);
+            const next = await db.tx(async () => {
+                const row = await store.setSpaceMembersOnly(db, space.id, owner);
+                if (owner) await closeGatedPastes('t.space_id = ?', space.id);
+                return row;
+            });
             if (owner) await hideGated((await db.prepare('SELECT id FROM threads WHERE space_id = ?').all(space.id)).map((r) => r.id));
             pingSpace(space);
             pingSpace(next);
@@ -1463,7 +1625,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** Latest threads in public spaces, with their opening post (sitemap, feeds). */
         async recentPublic({ limit = 50, space = null } = {}) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit, spaceSlug: space });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset, spaceSlug: space }), limit);
             const opening = db.prepare('SELECT body_markdown FROM posts WHERE thread_id = ? AND is_opening = 1');
             return (await Promise.all(rows.map(async (t) => ({ ...t, opening: (await opening.get(t.id) || {}).body_markdown || '' }))));
         },
@@ -1473,7 +1635,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** The newest threads in public, open spaces, with author names, for the network menu card's fallback. */
         async newestPublic(limit = 12) {
-            const rows = await store.recentThreads(db, { visibilities: ['public'], limit });
+            const rows = await keepAroundPublic((n, offset) => store.recentThreads(db, { visibilities: ['public'], limit: n, offset }), limit);
             const projections = await authors.projectionsFor(rows.map((r) => r.author_subject));
             return rows.map((r) => ({ ...r, author: authors.author(r.author_subject, r.origin, projections) }));
         },
@@ -1481,9 +1643,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         /** The six threads with the most live replies in the last seven days, for the network menu card. */
         async hotThisWeek(limit = 6) {
             const since = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString().replace('T', ' ').slice(0, 19);
-            return (await store.hotThisWeek(db, { since, limit })).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
+            return (await keepAroundPublic((n, offset) => store.hotThisWeek(db, { since, limit: n, offset }), limit)).map((r) => ({ ...r, replies: Number(r.replies) || 0 }));
         },
     };
 }
 
-module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };
+module.exports = { createForumService, THREADS_PER_PAGE, POSTS_PER_PAGE, STATUSES, ATTACH_MAX, ALT_SOURCES, sniffImage, STYLES, REACTIONS: reactions.REACTIONS };

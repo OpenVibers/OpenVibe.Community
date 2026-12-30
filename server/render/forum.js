@@ -13,7 +13,7 @@ const { markdownToText } = require('./markdown');
 const labelsUi = require('./labels');
 const { timeTag, fmtDate, num, authorHtml, wearName, nameAttr } = require('./pages');
 const { RULES: MODERATION_RULES } = require('../forum/moderation');
-const { viewAttrs } = require('./view-attrs');
+const { viewAttrs, viewCount, threadCounted, pasteCounted } = require('./view-attrs');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
 
@@ -111,12 +111,13 @@ ${list}`;
 function threadRow(t, space) {
     const flags = `${t.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${t.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}`;
     const labels = labelsUi.inForce(t);
-    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}${viewAttrs('thread', t.id, t)}>
+    const counted = threadCounted(t, space);
+    return `<li class="thread-row${space.votes === false ? ' no-votes' : ''}"${labelsUi.attrs(labels, { owner: t.author && t.author.subject })}${viewAttrs('thread', t.id, t, counted)}>
     ${space.votes === false ? '' : `<span class="thread-score" title="Score">${num(t.score)}</span>`}
     <div class="thread-main">
       <a class="thread-title" href="/forum/${esc(space.slug)}/${esc(t.slug)}">${flags}${esc(t.title)}</a>${statusBadge(t)}${categoryBadge(t, space)}${vipBadge(t)}
       ${labelsUi.chips(labels)}
-      <p class="thread-meta">${who(t.author)} <span class="sep">·</span> ${timeTag(t.created_at)} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(t.reply_count)} ${t.reply_count === 1 ? 'reply' : 'replies'}</span>${t.reply_count ? ` <span class="sep">·</span> active ${timeTag(t.last_activity_at)}` : ''}</p>
+      <p class="thread-meta">${who(t.author)} <span class="sep">·</span> ${timeTag(t.created_at)} ${viewCount('thread', t.id, t, counted, { before: '<span class="sep">·</span>' })} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(t.reply_count)} ${t.reply_count === 1 ? 'reply' : 'replies'}</span>${t.reply_count ? ` <span class="sep">·</span> active ${timeTag(t.last_activity_at)}` : ''}</p>
     </div>
   </li>`;
 }
@@ -236,26 +237,30 @@ function modActions({ base, space, thread, viewer, categories = [] }) {
 }
 
 // ── /forum/:space/:slug ────────────────────────────────────────
-function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = false } = {}) {
+function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = false, counted = false } = {}) {
     if (p.deleted) return `<article class="post post-deleted" id="post-${p.id}"><p class="muted small">#${n} · This post was deleted.</p></article>`;
-    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p)}>
-    <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
+    return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p, counted)}>
+    <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${viewCount('post', p.id, p, counted, { before: ' <span class="sep">·</span> ', cls: 'muted small' })}${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
     <div class="md" data-ov-emotes>${p.body_html}</div>
     ${postImages(p)}
-    ${pasteCards(p)}
+    ${pasteCards(p, counted)}
     ${reactionBar(p, base, page, catalogue)}
   </article>`;
 }
-/** Pastes attached to a post: a card with the first lines (highlighted), or the screenshot. */
-function pasteCards(p) {
+/**
+ * Pastes attached to a post: a card with the first lines (highlighted), or the screenshot. `inCounted`: the post's
+ * thread may be counted (render/view-attrs.js threadCounted); only then does a public paste's card (pasteCounted: not
+ * unlisted, not 18+) carry its ref and the place for its views, so nothing in a members-only or adults' thread is counted.
+ */
+function pasteCards(p, inCounted = false) {
     const list = p.pastes || [];
     if (!list.length) return '';
     const { highlight, languageLabel } = require('./highlight');
-    return `<div class="paste-embeds">${list.map((x) => `<figure class="paste-embed">
+    return `<div class="paste-embeds">${list.map((x) => { const counted = inCounted === true && pasteCounted(x); return `<figure class="paste-embed"${viewAttrs('paste', x.slug, x, counted)}>
       <figcaption><a href="${esc(x.url)}"><i class="ovg-fill" data-ov-icon="${x.type === 'screenshot' ? 'image' : 'code'}" aria-hidden="true"></i> ${esc(x.title || 'Untitled')}</a>
-        <span class="muted small">${x.type === 'screenshot' ? 'screenshot' : `${esc(languageLabel ? languageLabel(x.language) : x.language)} · ${num(x.lines)} ${x.lines === 1 ? 'line' : 'lines'}`}${x.visibility === 'unlisted' ? ' · unlisted' : ''}</span></figcaption>
+        <span class="muted small">${x.type === 'screenshot' ? 'screenshot' : `${esc(languageLabel ? languageLabel(x.language) : x.language)} · ${num(x.lines)} ${x.lines === 1 ? 'line' : 'lines'}`}${x.visibility === 'unlisted' ? ' · unlisted' : ''}${viewCount('paste', x.slug, x, counted, { before: ' · ' })}</span></figcaption>
       ${x.type === 'screenshot' && x.screenshot_url ? `<a href="${esc(x.url)}"><img src="${esc(x.screenshot_url)}" alt="${esc(x.title || 'Screenshot')}" loading="lazy"></a>` : `<pre class="paste-embed-code"><code class="hljs">${highlight(x.excerpt || '', x.language).html}</code></pre>${x.lines > 12 ? `<a class="small" href="${esc(x.url)}">See all ${num(x.lines)} lines</a>` : ''}`}
-    </figure>`).join('')}</div>`;
+    </figure>`; }).join('')}</div>`;
 }
 
 /** Where a thread came from and where else it lives (the notes under its title). */
@@ -283,11 +288,21 @@ function crosspostBlock(c, base) {
     return from || to || form ? `<div class="crosspost">${from}${to}${form}</div>` : '';
 }
 
-/** A post's images. */
+/**
+ * A post's images. A description AI wrote (alt_source 'ai', the composer's auto caption) is said to be AI's, in the
+ * alt text a screen reader reads and in a line under the pictures, so a wrong guess is not taken for the poster's
+ * own words (plan 115).
+ */
 function postImages(p) {
-    return `${(p.attachments || []).length ? `<div class="post-images">${p.attachments.map((a) => /^image\//.test(a.mime || '')
-        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.alt || a.filename || 'Image')}" loading="lazy" decoding="async"></a>`
-        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>` : ''}`;
+    const list = p.attachments || [];
+    if (!list.length) return '';
+    const byAi = (a) => a.alt_source === 'ai' && !!a.alt;
+    const alt = (a) => (byAi(a) ? `AI description: ${a.alt}` : a.alt || a.filename || 'Image');
+    const ai = list.filter((a) => /^image\//.test(a.mime || '') && byAi(a)).length;
+    const note = ai ? `<p class="post-images-ai small muted"><span class="badge badge-ai" title="Written by AI, not by a person">AI</span> ${ai === 1 ? 'Picture description by AI. It can be wrong.' : 'Picture descriptions by AI. They can be wrong.'}</p>` : '';
+    return `<div class="post-images">${list.map((a) => /^image\//.test(a.mime || '')
+        ? `<a href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(alt(a))}" loading="lazy" decoding="async"></a>`
+        : `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.filename || 'Download file')}</a>`).join('')}</div>${note}`;
 }
 /**
  * A post's ratings (Facepunch-style): the ratings given, as buttons that take yours back or switch to them,
@@ -311,11 +326,13 @@ function reactionBar(p, base, page, catalogue = []) {
 }
 
 const pasteField = (value = '') => `<label class="field"><span>Pastes (optional: up to 4 paste links or codes, separated by spaces)</span><input type="text" name="pastes" maxlength="400" value="${esc(value || '')}" placeholder="https://openvibe.community/p/…"></label>`;
-const imageField = (on, space) => (on ? `<div class="field attachments-field"><span>Images (optional, up to 4; PNG, JPEG, GIF or WebP, 8 MB each)</span>
-<div data-attachment-upload data-space="${esc(space.slug)}"></div>
+/** The images a refused post had, ticked so the next send keeps them (untick one to leave it out; no JS needed). */
+const keptImages = (kept = []) => (kept.length ? `<p class="muted small">${kept.length === 1 ? 'Your image is still attached.' : 'Your images are still attached.'} Untick one to leave it out.</p><div class="chips">${kept.map((a) => `<label class="kept-image"><input type="checkbox" name="attachments" value="${esc(a.media_id)}" checked data-attachment-kept><img src="${esc(a.url)}" alt="${esc(a.alt || a.filename || 'Image')}" width="56" height="56" loading="lazy" decoding="async"></label>`).join('')}</div>` : '');
+const imageField = (on, space, kept = []) => (on ? `<div class="field attachments-field"><span>Images (optional, up to 4; PNG, JPEG, GIF or WebP, 8 MB each)</span>
+${keptImages(kept)}<div data-attachment-upload data-space="${esc(space.slug)}"></div>
 <p class="muted small" data-attachment-status role="status" aria-live="polite"></p>
 <noscript><p class="muted small">Choosing images needs JavaScript; the rest of this form works without it.</p></noscript>
-</div>` : '');
+</div>` : keptImages(kept));
 
 function voteForm(base, thread, viewer) {
     if (!viewer.can_vote) return `<div class="vote"><span class="vote-score" title="Score">${num(thread.score)}</span></div>`;
@@ -342,7 +359,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, reactions = [], crosspost = null, undoId = null, follow = null, openView = null }) {
+function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, kept = [], reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -352,7 +369,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
         ? `<form class="paste-form reply-form" method="post" action="${esc(base)}/reply" id="reply" data-ovc-compose data-ovc-skin="classic" data-ovc-preset="comment" data-ovc-preview="/api/forum/preview">
     ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
     <label class="field"><span class="sr-only">Reply (Markdown)</span><textarea name="body" rows="4" maxlength="40000" required placeholder="Write a reply…">${esc(draft)}</textarea></label>
-    ${imageField(attachmentsEnabled, space)}
+    ${imageField(attachmentsEnabled, space, kept)}
     ${pasteField()}
     <div class="form-actions"><button class="btn btn-primary" type="submit"><i class="ovg-fill" data-ov-icon="reply" aria-hidden="true"></i> Reply</button><span class="muted small">**bold**, *italic*, \`code\`, \`\`\` blocks, [links](https://…), &gt; quotes and lists.</span></div>
   </form>`
@@ -361,6 +378,7 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
     const modBlock = modActions({ base, space, thread, viewer, categories });
     const labels = labelsUi.inForce(thread);
     const labelBox = labelsBox(base, thread, viewer);
+    const counted = threadCounted(thread, space);
 
     const body = `
 <article class="thread">
@@ -371,23 +389,27 @@ function threadPage({ space, thread, posts, page, pages, perPage = 50, viewer, u
       <h1>${thread.pinned ? '<i class="ovg-fill" data-ov-icon="tack" title="Pinned" aria-hidden="true"></i><span class="sr-only">Pinned</span> ' : ''}${thread.locked ? '<i class="ovg-fill" data-ov-icon="lock" title="Locked" aria-hidden="true"></i><span class="sr-only">Locked</span> ' : ''}${esc(thread.title)}${vipBadge(thread)}</h1>
       ${thread.status || thread.category ? `<p class="thread-tags">${statusBadge(thread)}${categoryBadge(thread, space)}</p>` : ''}
       ${labelsUi.chips(labels)}
-      <p class="paste-meta">${who(thread.author)} <span class="sep">·</span> <time datetime="${esc(thread.created_at || '')}" data-ov-time="day">${esc(fmtDate(thread.created_at))}</time> <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(thread.reply_count)} ${thread.reply_count === 1 ? 'reply' : 'replies'}</span></p>
+      <p class="paste-meta">${who(thread.author)} <span class="sep">·</span> <time datetime="${esc(thread.created_at || '')}" data-ov-time="day">${esc(fmtDate(thread.created_at))}</time> ${viewCount('thread', thread.id, thread, counted, { standalone: true, before: '<span class="sep">·</span>' })} <span class="sep">·</span> <span class="stat"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> ${num(thread.reply_count)} ${thread.reply_count === 1 ? 'reply' : 'replies'}</span></p>
       <div class="thread-tools">${followForm(space, follow, base)}<a class="tool-btn" href="${esc(base)}/feed.xml" title="This thread's replies as an RSS feed"><i class="ovg-fill" data-ov-icon="rss" aria-hidden="true"></i><span class="tool-word">RSS</span></a>${moreMenu(crosspost, base)}${modBlock}<span class="tool-ask">${kit.askAgent({ text: `About the forum thread “${thread.title}” (${config.baseUrl}${base}): ` })}</span></div>
     </div>
   </header>
+  ${require('./achievement').render(achievement)}
   ${crosspostNotes(crosspost)}
   ${labelBox}
 ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(base)}/post/${esc(undoId)}/restore" role="status"><span>Reply deleted.</span><button type="submit" class="btn btn-sm btn-primary">Undo</button><small>You can bring it back for two minutes.</small></form>` : ''}
-  <div class="posts"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postHtml(p, first + i + 1, { base, page, catalogue: reactions, canModerate: viewer.can_moderate })).join('\n')}</div>
+  <div class="posts"${labelsUi.attrs(labels, { owner: thread.author && thread.author.subject, opened: true })}>${posts.map((p, i) => postHtml(p, first + i + 1, { base, page, catalogue: reactions, canModerate: viewer.can_moderate, counted })).join('\n')}</div>
   ${pager((n) => `${base}${n > 1 ? `?page=${n}` : ''}`, page, pages, ['Earlier', 'Later'])}
   ${page === pages ? replyBlock : `<p class="muted"><a href="${esc(base)}?page=${pages}#reply">Go to the last page to reply</a></p>`}
 </article>`;
     const description = gated ? `A thread for VIP members in ${space.name} on OpenVibe.Community.` : (ld.clean(opening ? markdownToText(opening.body_markdown, 200) : thread.title, 200) || thread.title);
+    const threadLd = gated ? null : ld.threadLd({ space, thread, posts, opening, description });
+    if (threadLd && Array.isArray(mentionsLd) && mentionsLd.length) threadLd.mentions = mentionsLd;
     return renderPage({
         title: `${thread.title}${page > 1 ? ` (page ${page})` : ''}`,
         description,
         canonicalPath: `${base}${page > 1 ? `?page=${page}` : ''}`,
         ...(openView ? { openView } : {}),
+        train,   // false: someone whose words are on this page said no to AI training (server/identity/ai-training.js)
         robots: indexable ? 'index,follow' : 'noindex,nofollow',
         ogType: 'article',
         published: thread.created_at || undefined,
@@ -397,14 +419,14 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
         historyTitle: thread.title,
         footerVariant: 'compact',
         styles: ['kit.css', ...(attachmentsEnabled ? ['ov-upload.css'] : [])],
-        scripts: ['ov-composer.js', ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
+        scripts: ['ov-composer.js', ...(achievement ? ['ov-home.js'] : []), ...(attachmentsEnabled ? ['ov-upload.js'] : [])],
         ...(labelBox ? { pageCss: ['labels.css'] } : {}),
         feeds: [
             ...(space.visibility === 'public' && !space.members_only ? [{ title: `OpenVibe.Community — ${space.name}`, href: `/forum/${space.slug}/feed.xml` }] : []),
             { title: `OpenVibe.Community — ${thread.title}`, href: `${base}/feed.xml` },
         ],
         jsonLd: [
-            ...(gated ? [] : [ld.threadLd({ space, thread, posts, opening, description })]),
+            ...(threadLd ? [threadLd] : []),
             ld.breadcrumbLd([{ name: 'Home', url: '/' }, { name: 'Forum', url: '/forum' }, { name: space.name, url: `/forum/${space.slug}` }, { name: thread.title, url: base }]),
         ],
         body,
@@ -412,7 +434,7 @@ ${undoId ? `<form class="comment-undo" id="posts" method="post" action="${esc(ba
 }
 
 // ── /forum/:space/new ────────────────────────────────────────────
-function newThreadPage({ space, user, values = {}, error = null, categories = [], attachments = false }) {
+function newThreadPage({ space, user, values = {}, error = null, categories = [], attachments = false, kept = [] }) {
     const categoryField = categories.length ? `<label class="field"><span>Category</span><select name="category"><option value="">None</option>${categories.map((c) => `<option value="${esc(c.slug)}"${values.category === c.slug ? ' selected' : ''}>${esc(c.name)}${c.description ? ` — ${esc(c.description)}` : ''}</option>`).join('')}</select></label>` : '';
     const form = user ? `<form class="paste-form" method="post" action="/forum/${esc(space.slug)}/new" data-ovc-compose data-ovc-skin="classic" data-ovc-preset="post" data-ovc-preview="/api/forum/preview" data-ovc-user="${esc(JSON.stringify({ display_name: user.display_name || user.username || 'you' }))}">
   ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
@@ -420,7 +442,7 @@ function newThreadPage({ space, user, values = {}, error = null, categories = []
   <label class="field"><span>Title</span><input type="text" name="title" minlength="3" maxlength="200" required value="${esc(values.title || '')}" placeholder="What is it about?"></label>
   ${categoryField}
   <label class="field"><span>Post (Markdown)</span><textarea name="body" rows="14" maxlength="40000" required placeholder="Say it, own it.">${esc(values.body || '')}</textarea></label>
-  ${imageField(attachments, space)}
+  ${imageField(attachments, space, kept)}
   ${pasteField(values.pastes)}
   ${labelsUi.picker({ current: values.labels || [], id: 'new-labels' })}
   <label class="check"><input type="checkbox" name="members_only" value="1"${values.members_only ? ' checked' : ''}> Only my OpenVibe.VIP members can read and reply</label>

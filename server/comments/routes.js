@@ -6,8 +6,9 @@
  *   GET  /c/:accessId     the thread, newest first (?after=<last comment id> for older ones)
  *   POST /c/:accessId     comment (signed in; the no-JS form)
  *
- * Only the unguessable access id (cth_…) opens a page — the one Community hands out on resolve and
- * owner products link to — so pages cannot be walked either. Hidden threads are 404. Form posts
+ * Only an unguessable id opens a page — the access id (cth_…), or a paste's shared thread reference
+ * (thr_…, common.thread-reference@1), which is what resolve hands out as the id of a paste's thread —
+ * so pages cannot be walked either. Hidden threads are 404. Form posts
  * carry the ov_token cookie (SameSite=Lax) and an Origin from another site is refused, as in the
  * forum.
  */
@@ -19,7 +20,7 @@ const commentForm = require('./form');
 const cache = require('openvibe-shared/cache-policy');
 const { setRobotsHeader } = require('../render/layout');
 
-const ACCESS_ID_RE = /^cth_[A-Za-z0-9_-]{22}$/;
+const ACCESS_ID_RE = /^(?:cth_[A-Za-z0-9_-]{22}|thr_[0-9A-HJKMNP-TV-Z]{26})$/;
 
 function createCommentPages({ comments, viewers, config }) {
     const router = express.Router();
@@ -56,6 +57,8 @@ function createCommentPages({ comments, viewers, config }) {
             } while (cursor);
         }
         const undoId = /^\d{1,15}$/.test(String(req.query.deleted || '')) && await comments.canRestore(req.viewer, String(req.query.deleted)) ? String(req.query.deleted) : null;
+        // Asked last: an achievement Network withdrew (404) or could not answer for (503) meanwhile withholds the page.
+        page.achievement = await comments.achievement(req.viewer, req.params.accessId);
         html(res, threadPage({ accessId: req.params.accessId, page, user: req.user, after, sort, replyId: req.query.reply, expandedId, expandedReplies, error, draft, undoId }), status);
     }
 
@@ -91,8 +94,8 @@ function createCommentPages({ comments, viewers, config }) {
             if (!ACCESS_ID_RE.test(req.params.accessId)) throw notFound();
             const id = String((req.body || {}).comment_id || '');
             if (!/^\d{1,15}$/.test(id)) throw notFound();
-            const page = await comments.get(req.viewer, req.params.accessId, { sort: 'top', limit: 1 });
-            const out = await comments.remove(req.viewer, id, page.thread.ref);
+            // The thread's ref only: an author deletes their own words even while an achievement is withdrawn.
+            const out = await comments.remove(req.viewer, id, await comments.pageRef(req.viewer, req.params.accessId));
             return res.redirect(303, out && out.undo ? `/c/${req.params.accessId}?deleted=${id}#comments` : `/c/${req.params.accessId}#comments`);
         } catch (err) { return failPage(req, res, err, next); }
     }));

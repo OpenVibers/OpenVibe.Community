@@ -39,10 +39,28 @@ const API_ROUTES = 'API routes with a variable in the path are code, not pages t
     + '- `PUT /api/v1/paste/{slug}/share` with {"audience":"people","members":[{"name":"@maticus","role":"viewer"}]}\n'
     + '- `POST /api/v1/paste/{slug}/share/transfer/{accept,decline,cancel}` with {"transfer_id":"<uuid>"} as the recipient (accept, decline) or the owner (cancel)';
 
+/** The public command line: collections people may read without sign-in, plus the home Markdown twin. */
+function commandLine() {
+    const u = String(config.baseUrl).replace(/\/+$/, '');
+    return `## Command line
+
+Public pastes, spaces, threads and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "${u}/api/pastes?limit=5" | jq '.pastes | map({slug, title})'
+curl -fsS "${u}/api/v1/spaces" | jq '.spaces | map(.slug)'
+curl -fsS "${u}/api/v1/spaces/general/threads?limit=5" | jq '.threads | map({slug, title})'
+curl -fsS -H "Accept: text/markdown" "${u}/" | head -20
+\`\`\``;
+}
+
 // The forum service (server/forum/service.js), when the app has one: threads join the sitemap,
 // the feeds and /llms-full.txt.
 let _forum = null;
 function useForum(forum) { _forum = forum || null; resetCaches(); }
+// The AI training reader (server/identity/ai-training.js), when it is on: /llms-full.txt leaves out the people who said no.
+let _aiTraining = null;
+function useAiTraining(reader) { _aiTraining = reader || null; }
 
 // ── llms.txt / llms-full.txt (llmstxt.org) ───────────────────
 function llmsSections() {
@@ -56,7 +74,12 @@ function llmsSections() {
                 { title: 'Pulse', url: `${u}/pulse`, note: 'network activity', html: true },
             ] },
             // The API is a primary entry for an agent, not something to skip.
-            { title: 'API', links: [{ title: 'OpenAPI 3.1 document', url: `${u}/openapi.json`, note: 'every /api route, with its fields' }] },
+            { title: 'API', links: [
+                { title: 'OpenAPI 3.1 document', url: `${u}/openapi.json`, note: 'every /api route, with its fields' },
+                { title: 'Agent descriptor', url: `${u}/.well-known/agent.json`, note: 'what this site tells an agent about itself' },
+                { title: 'MCP servers', url: `${u}/.well-known/mcp.json`, note: 'the OpenVibe network MCP server' },
+                { title: 'The OpenVibe network for agents', url: 'https://openvibe.network/agents', note: 'every site and tool, MCP tools and CLI recipes' },
+            ] },
             // Sharing (design 2026-11-06): one audience and a transfer, from the page or from an agent. The two
             // routes with a {slug} are code in the llms.txt details, not links (API_ROUTES).
             { title: 'Sharing a paste', links: [
@@ -77,6 +100,7 @@ function llmsSections() {
         ],
         optional: [
             { title: 'Sitemap', url: `${u}/sitemap.xml` },
+            { title: 'Feeds', url: `${u}/feed.xml`, note: `RSS, Atom (${u}/feed.atom) and JSON Feed (${u}/feed.json) for newest public posts` },
             { title: 'Latest pastes (RSS)', url: `${u}/feed.xml` },
             { title: 'Latest threads (RSS)', url: `${u}/forum/feed.xml` },
             { title: 'Full text for language models', url: `${u}/llms-full.txt` },
@@ -88,17 +112,24 @@ function llmsSections() {
 async function llmsFullSections() {
     const { markdownToText } = require('./render/markdown');
     const sections = [
+        // Recipes first so the 512 KiB truncation drops pages, never the command line.
+        { title: 'Command line', pages: [{ title: 'curl and jq recipes', url: abs('/llms.txt'), text: commandLine().replace(/^## Command line\n\n/, '') }] },
         { title: 'Content labels', pages: [{ title: 'Who wrote what', url: '/', text: CONTENT_LABELS }] },
     ];
+    const { datasetFilter } = require('./identity/ai-training');
     if (_forum) {
-        const threads = await _forum.recentPublic({ limit: 50 });
+        const recent = await _forum.recentPublic({ limit: 50 });
+        // The opening post is the thread author's words; a person who said no to AI training is left out.
+        const may = await datasetFilter(_aiTraining, recent.map((t) => t.author_subject));
+        const threads = recent.filter((t) => may(t.author_subject));
         sections.push({ title: 'Latest threads', pages: threads.map((t) => ({
             title: `${t.title} (${t.space_name})`, url: abs(threadPath(t.space_slug, t.slug)), text: markdownToText(t.opening, Infinity),
         })) });
     }
     const pastes = (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw) && !Number(p.burn_after_read) && p.type !== 'screenshot');
-    const full = await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)));
-    sections.push({ title: 'Latest pastes', pages: full.filter(Boolean).map((p) => ({
+    const found = (await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)))).filter(Boolean);
+    const mayPaste = await datasetFilter(_aiTraining, found.map((p) => p.owner_subject));
+    sections.push({ title: 'Latest pastes', pages: found.filter((p) => mayPaste(p.owner_subject)).map((p) => ({
         title: p.title || 'Untitled', url: abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`), text: String(p.content || ''),
     })) });
     sections.push({ title: 'Posting for a person', pages: [{ title: 'How agents post for a person', url: '/llms.txt',
@@ -139,12 +170,20 @@ async function sitemapRows() {
 }
 
 // ── Feed items (openvibe-shared/seo feedXml, 2.5.0 item shape) ──
-/** The latest pastes for /feed.xml. */
+/** The latest public pastes for /feed.xml and /feed.atom (newest 50). */
 async function pasteFeedItems() {
-    return (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw)).map((p) => {
+    return (await catalog.latest(50)).filter((p) => !Number(p.is_nsfw)).map((p) => {
         const url = abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`);
-        const description = p.type === 'screenshot' ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
-        return { title: p.title || 'Untitled', link: url, guid: url, description, content: description,
+        const shot = p.type === 'screenshot';
+        const description = shot ? 'A screenshot shared on OpenVibe.Community.' : clean(p.content || '', 300);
+        // JSON Feed keeps the paste's original line breaks and indentation as plain text; RSS/Atom keep the collapsed
+        // description they already served. The item identity is the immutable row id: it survives legacy public-id
+        // assignment and title/content edits, while the link carries the current canonical address. Never the stored
+        // slug: it is the access key of a link-only paste, and a paste made link-only later keeps it (server/sharing.js).
+        const raw = String(p.content || '');
+        const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
+        const stableId = p.id != null && p.id !== '' ? `urn:openvibe.community:paste:${p.id}` : null;
+        return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
             author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
     });
 }
@@ -173,4 +212,4 @@ function postFeedItems(space, thread, posts) {
 
 function resetCaches() { _sitemap = null; _sitemapAt = 0; }
 
-module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, resetCaches };
+module.exports = { ROBOTS_DISALLOW, SUMMARY, CONTENT_LABELS, API_ROUTES, commandLine, llmsSections, llmsFullSections, sitemapRows, pasteFeedItems, threadFeedItems, postFeedItems, useForum, useAiTraining, resetCaches };

@@ -1,5 +1,6 @@
 'use strict';
-const { threadRef, postRef, openRefFor } = require('../views/refs');
+const { threadRef, postRef, pasteRef, openRefFor } = require('../views/refs');
+const { threadCounted, pasteCounted } = require('../render/view-attrs');
 
 /**
  * Server-rendered forum routes (the pages are in render/forum.js, the rules in service.js):
@@ -39,8 +40,10 @@ const { ApiError } = require('../http/v1');
 const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
+const { pageTraining } = require('../identity/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 
-function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null }) {
+function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, aiTraining = null, terms = null }) {
     const router = express.Router();
     const viewOwnerOf = (item) => (item && item.author && item.author.subject) || (item && item.author_subject) || null;
     async function decorateViews(items, refOf, req) {
@@ -65,8 +68,9 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         return html(res, pages.errorPage({ status: 410, title: 'Images moved', message: 'Images are uploaded one by one before the post is sent. Reload this page and choose them again.' }), 410);
     };
     const worthUploading = (title, body) => (title == null || String(title).trim().length >= 3) && String(body || '').trim().length > 0;
-    const html = (res, body, status = 200) => {
+    const html = (res, body, status = 200, { train } = {}) => {
         setRobotsHeader(res, body);
+        if (train === false) noTraining(res);   // after setRobotsHeader, which replaces the header
         return res.status(status).type('html').set('Cache-Control', cache.htmlHeaders({ private: true })).send(body);
     };
     const login = (res, next) => res.redirect(303, `/auth/login?next=${encodeURIComponent(next)}`);
@@ -275,12 +279,13 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             try {
                 const { space } = await forum.space(req.viewer, req.params.space);
                 const { categories } = await forum.categories(req.viewer, req.params.space);
-                html(res, forumPages.newThreadPage({ space, user: req.user, values, error: err.message, categories, attachments: forum.attachmentsEnabled() }), err.status);
+                const kept = await forum.keptUploads(req.viewer, attachmentIds(req.body));
+                html(res, forumPages.newThreadPage({ space, user: req.user, values, error: err.message, categories, attachments: forum.attachmentsEnabled(), kept }), err.status);
             } catch (e) { failPage(req, res, e, next); }
         }
     }));
 
-    async function renderThread(req, res, { status = 200, error = null, draft = '' } = {}) {
+    async function renderThread(req, res, { status = 200, error = null, draft = '', kept = [] } = {}) {
         const out = await forum.getThread(req.viewer, req.params.space, req.params.slug, { page: req.query.page });
         if (out.page > out.pages) throw new ApiError(404, 'page.not_found', 'There is no page with that number.');
         if (status === 200 && await forum.recordView(out.thread.id, req.user && req.user.subject_id ? `s:${req.user.subject_id}` : `ip:${req.ip}`)) out.thread.views += 1;
@@ -292,10 +297,51 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         const follow = await forum.followState(req.viewer, req.params.space).catch(() => null);
         const threadViews = await decorateViews([out.thread], threadRef, req);
         const postViews = await decorateViews(out.posts || [], postRef, req);
+        // A public paste a post attaches or links shows Media's public number, as its card elsewhere does (the cards are
+        // this request's own, built by getThread). Only in a thread that is counted, and never anyone's real numbers.
+        if (mediaViews && threadCounted(out.thread, out.space)) {
+            const cards = (out.posts || []).flatMap((p) => (p && Array.isArray(p.pastes) ? p.pastes : [])).filter((x) => pasteCounted(x));
+            if (cards.length) await mediaViews.decorate(cards, { refOf: pasteRef });
+        }
         if (threadViews.hasReal || postViews.hasReal) res.set('Cache-Control', 'private, no-store');
-        const openView = openRefFor(threadRef(out.thread), viewOwnerOf(out.thread));
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), undoId, follow, openView };
-        html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status);
+        // Terms (plan-link-graph-1218, piece 5, Shared's ov-terms-linker): only an indexable public thread page links,
+        // after all access checks; the linker returns any other page as written and never waits on the registry. All
+        // posts share one 60-word budget so three short adjacent posts do not each get a link.
+        let mentionsLd = [];
+        const gatedThread = !!(out.space.members_only || out.thread.members_only);
+        const pageIndexable = status === 200 && !error && out.space.visibility === 'public' && !gatedThread;
+        const threadOptOut = out.thread.autolink === false || out.space.autolink === false;
+        if (terms && Array.isArray(out.posts) && out.posts.length) {
+            const basePath = `/forum/${out.space.slug}/${out.thread.slug}`;
+            const self = `${String(config.baseUrl).replace(/\/+$/, '')}${basePath}`;
+            const marker = (i) => `<i data-ov-post-sep="${i}"></i>`;
+            const linkablePost = (p) => p && !p.deleted && p.autolink !== false && typeof p.body_html === 'string' && p.body_html;
+            const combined = out.posts.map((p, i) => `${linkablePost(p) ? p.body_html : ''}${marker(i)}`).join('');
+            const linked = terms.link(combined, { self, public: pageIndexable, optOut: threadOptOut });
+            const pieces = new Map();
+            const re = /<i data-ov-post-sep="(\d+)"><\/i>/g;
+            let cursor = 0, m;
+            while ((m = re.exec(linked.html))) {
+                pieces.set(Number(m[1]), linked.html.slice(cursor, m.index));
+                cursor = m.index + m[0].length;
+            }
+            if (pieces.size === out.posts.length) {
+                out.posts = out.posts.map((p, i) => {
+                    if (!linkablePost(p)) return p;
+                    const next = pieces.has(i) ? pieces.get(i) : p.body_html;
+                    return next !== p.body_html ? { ...p, body_html: next } : p;
+                });
+            }
+            if (linked.mentions.length) mentionsLd = terms.jsonLd(linked.mentions);
+        }
+        // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
+        const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
+        // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
+        // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
+        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
+        out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
+        html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }
 
     router.get('/forum/:space/:slug', withViewer, wrap(async (req, res, next) => {
@@ -315,7 +361,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
                 // The reply form lives on the thread's last page; show it there with the error and the draft.
                 const probe = await forum.getThread(req.viewer, req.params.space, req.params.slug, {});
                 req.query.page = String(probe.pages);
-                await renderThread(req, res, { status: err.status, error: err.message, draft });
+                const kept = await forum.keptUploads(req.viewer, attachmentIds(req.body));
+                await renderThread(req, res, { status: err.status, error: err.message, draft, kept });
             } catch (e) { failPage(req, res, e, next); }
         }
     }));

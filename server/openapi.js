@@ -77,6 +77,7 @@ route('get', '/api/pastes', {
         query('type', { type: 'string', enum: ['paste', 'screenshot'] }), query('sort', str({ description: 'newest (default) or oldest' })),
         query('origin', str({ description: 'user, ai or system' })), query('search', str({ maxLength: 200 })), query('since', str(), 'Only pastes after this time'),
         query('pinned_first', { type: 'string', description: '0 or false keeps pinned pastes in place' }),
+        query('before', { type: 'string', description: 'Newest-first lists: only what follows this paste, written <pinned 0|1>:<id>:<created_at> of the last one read' }),
         query('needs_ai', { type: 'string', description: 'Services holding community.paste.moderate only: pastes with no AI pass yet' }),
         query('stream_id', { type: 'string', pattern: '^[0-9]{1,18}$', description: 'Pastes made during one OpenVibe.Live stream' }),
         query('mine', { type: 'string', description: 'With stream_id, 1: your own pastes from that stream, unlisted and private too (needs a person)' })],
@@ -165,8 +166,9 @@ route('get', '/api/pastes/by-user/{username}', {
 });
 route('get', '/api/pastes/{slug}', {
     operationId: 'getPaste', summary: 'One paste (a read counts a view)', tags: ['pastes'], security: ANONYMOUS,
+    description: 'A link preview, a crawler or a HEAD request never spends a burn-after-read paste: it gets 409 (410 once it has been read).',
     parameters: [SLUG('slug'), query('no_view', { type: 'string', enum: ['1'] }, 'Do not count this read (never for a burn-after-read paste)')],
-    responses: { 200: json('The paste and whether the caller liked it', { type: 'object', properties: { paste: ref('Paste'), liked: { type: 'boolean' } } }), ...errors([400, 404, 429]) },
+    responses: { 200: json('The paste and whether the caller liked it', { type: 'object', properties: { paste: ref('Paste'), liked: { type: 'boolean' } } }), ...errors([400, 404, 409, 410, 429]) },
 });
 route('put', '/api/pastes/{slug}', {
     operationId: 'updatePaste', summary: 'Edit a paste', tags: ['pastes'], security: PERSON, parameters: [SLUG('slug')],
@@ -422,12 +424,59 @@ route('get', '/api/v1/feed/wall', {
     parameters: [query('cursor', str()), query('limit', { type: 'integer', minimum: 1, maximum: 100 })],
     responses: { 200: json('Items and the next cursor', { type: 'object', properties: { items: arrayOf({ type: 'object' }), next_cursor: nullable('string') } }), ...errors([429]) },
 });
+// ── The shared feed's card actions (server/feed/frame.js): Pulse asks them here, Network's frame answers ──────
+const FRAME_NOTE = 'Passed on to OpenVibe.Network\'s frame (/api/frame/…) with the person\'s Bearer token only: Network\'s rules, limits, status and body.';
+route('post', '/api/v1/comments/resolve', {
+    operationId: 'frameResolveThread', summary: 'Open the comment thread under a feed card (get or create)', tags: ['feed'], security: [{}, { bearer: [] }], description: FRAME_NOTE,
+    requestBody: body({ type: 'object', required: ['ref'], properties: { ref: { type: 'object', required: ['service', 'type', 'id'], properties: { service: str(), type: str(), id: str({ maxLength: 160 }) } } } }),
+    responses: { 200: json('The thread', { type: 'object', properties: { created: { type: 'boolean' }, thread: { type: 'object' } } }), 201: json('The thread, just opened'), 502: problem, ...errors([400, 401, 403, 413, 429]) },
+});
+route('post', '/api/v1/status', {
+    operationId: 'frameStatus', summary: 'The feed composer\'s post', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    requestBody: body({ type: 'object' }), responses: { 201: json('The post'), 502: problem, ...errors([400, 401, 413, 429]) },
+});
+route('post', '/api/v1/attachments', {
+    operationId: 'frameAttachment', summary: 'One picture for the feed composer (multipart field "file")', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    requestBody: { required: true, content: { 'multipart/form-data': { schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } } } } } },
+    responses: { 201: json('The stored picture'), 502: problem, ...errors([400, 401, 413, 429]) },
+});
+route('get', '/api/v1/wall', {
+    operationId: 'frameWall', summary: 'The feed\'s wall, when the feed does not answer', tags: ['feed'], security: [{}, { bearer: [] }], description: FRAME_NOTE,
+    parameters: [query('after', str()), query('limit', { type: 'integer', minimum: 1, maximum: 50 }), query('for', { type: 'string', enum: ['me'] })],
+    responses: { 200: json('Items and the next cursor', { type: 'object', properties: { items: arrayOf({ type: 'object' }), next_cursor: nullable('string') } }), 502: problem, ...errors([401, 429]) },
+});
+route('get', '/api/v1/actor', {
+    operationId: 'frameActor', summary: 'The signed-in person\'s Actor, for the feed\'s card', tags: ['feed'], security: [{ bearer: [] }], description: FRAME_NOTE,
+    responses: { 200: json('The Actor'), 502: problem, ...errors([401, 404, 429]) },
+});
 // ── /api/v1/activity — Community's public rows for Network's collector ──────────────────────
 route('get', '/api/v1/activity', {
     operationId: 'publicActivity', summary: 'Public posts, pastes and accepted submissions, newest first', tags: ['feed'], security: ANONYMOUS,
-    description: 'The one feed (OpenVibe.Network server/feed/) polls this; only public rows leave, and nothing is stored.',
+    description: 'The one feed (OpenVibe.Network server/feed/) polls this; only public rows leave, and nothing is stored. '
+        + 'A paste entry carries `alike`: { key, count } when it is one of three or more public pastes that are nearly the same or offer the same thing '
+        + '(count: how many more beside the newest; key: the group /pastes opens at /pastes?open=<key>#alike-<key>), worked out over '
+        + 'the newest 200 public text pastes by people, the ones /pastes folds, or null when it stands alone or is older than those 200 (a key past them would open nothing). Private, unlisted, burn-after-read and locked pastes never count.',
     parameters: [query('since', str({ format: 'date-time' })), query('limit', { type: 'integer', minimum: 1, maximum: 1000, default: 500 })],
-    responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object' }), count: { type: 'integer' } } }), ...errors([429]) },
+    responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object', properties: {
+        alike: nullable('object', { description: 'Pastes only: the alike group it is in, or null', properties: {
+            key: str({ pattern: '^[0-9a-f]{16}$' }), count: { type: 'integer', minimum: 2 } } }),
+    } }), count: { type: 'integer' } } }), ...errors([429]) },
+});
+// ── /api/v1/feed/public — the same public rows as a feed source (server/activity/feed-source.js) ──
+route('get', '/api/v1/feed/public', {
+    operationId: 'publicFeedSource', summary: 'Community\'s newest public things for the one feed', tags: ['feed'], security: ANONYMOUS,
+    description: 'openvibe-shared/feed-source: the public activity list mapped to feed items, newest first. Only public rows leave. CORS *, cached 60 s, an ETag (304 on If-None-Match).',
+    parameters: [query('limit', { type: 'integer', minimum: 1, maximum: 100, default: 50 })],
+    responses: {
+        200: json('The site and its newest public items', { type: 'object', required: ['site', 'site_name', 'items', 'generated_at'], properties: {
+            site: str(), site_name: str(), generated_at: str({ format: 'date-time' }),
+            items: arrayOf({ type: 'object', required: ['id', 'type', 'kind', 'title', 'url', 'at'], properties: {
+                id: str(), type: str(), kind: str(), title: str({ maxLength: 300 }), text: str({ maxLength: 500 }), url: str(), at: str({ format: 'date-time' }),
+                picture: str(), actor: { type: 'object', properties: { subject: str(), name: str() } }, counts: { type: 'object' } } }) } }),
+        304: nothing('Not modified (If-None-Match matched the ETag)'),
+        503: json('The list is not available right now (not cached)', { type: 'object', properties: { error: str(), code: str({ enum: ['feed.unavailable'] }) } }),
+        ...errors([429]),
+    },
 });
 route('post', '/api/v1/me/status', {
     operationId: 'postStatus', summary: 'Post a public status to your profile and Pulse', tags: ['pulse'], security: PERSON,
@@ -641,11 +690,12 @@ route('delete', '/api/v1/spaces/{space}/moderators/{subject}', {
 // ── /api/v1/posts — one forum post (server/forum/api.js) ────────────────────────────────────
 route('post', '/api/v1/posts', {
     operationId: 'createPost', summary: 'Post a status with pictures and files, in the Feed at once', tags: ['posts'], security: PERSON,
-    description: 'People only. Pictures are Media objects the person owns, each with required alt text. Other files are composer attachments from Media; the post is a thread in the Status space. A post with pictures also makes one paste, which opens the post\'s thread: the answer carries the paste\'s address and the thread\'s, and a comment on the post and a comment on the paste are the same comment.',
+    description: 'People only. Pictures are Media objects the person owns, each with optional alt text and who wrote it (alt_source). Other files are composer attachments from Media; the post is a thread in the Status space. A post with pictures also makes one paste, which opens the post\'s thread: the answer carries the paste\'s address and the thread\'s, and a comment on the post and a comment on the paste are the same comment.',
     requestBody: body({ type: 'object', required: ['text'], properties: {
         text: str({ minLength: 1, maxLength: 2000 }),
-        pictures: { type: 'array', maxItems: 4, items: { type: 'object', required: ['media_id', 'alt'], properties: {
-            media_id: str({ pattern: '^med_[0-9A-HJKMNP-TV-Z]{26}$' }), alt: str({ minLength: 1, maxLength: 300 }) } } },
+        pictures: { type: 'array', maxItems: 4, items: { type: 'object', required: ['media_id'], properties: {
+            media_id: str({ pattern: '^med_[0-9A-HJKMNP-TV-Z]{26}$' }), alt: str({ maxLength: 300 }),
+            alt_source: { type: 'string', enum: ['ai', 'person'], description: 'Who wrote the alt text: ai (the composer asked AI) or person. The forum marks an AI description as AI\'s.' } } } },
         attachments: { type: 'array', maxItems: 10, items: str({ pattern: '^att_[0-9A-HJKMNP-TV-Z]{26}$' }) } } }),
     responses: { 201: json('The post, its pictures and files'), ...errors([400, 401, 409, 429, 502]) },
 });

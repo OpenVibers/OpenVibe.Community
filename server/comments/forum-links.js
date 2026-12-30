@@ -1,7 +1,9 @@
 'use strict';
+const { isAchievementRef } = require('./achievement-refs');
 
 // A forum post is a view of a comment. The comment remains the source of its text,
 // author, order and deletion state; the mapped post gives the forum its usual URLs.
+const forumStore = require('../forum/store');
 const PUBLIC_PASTE = "p.deleted_at IS NULL AND p.visibility = 'public' AND p.burn_after_read = 0";
 const BOARDS = { 'live/vod': 'videos', 'live/clip': 'clips', 'pics/picture': 'pictures' };
 
@@ -45,30 +47,81 @@ function boardOf(thread) {
     return BOARDS[`${service}/${type}`] || (service && service !== 'community' ? 'around' : null);
 }
 
-async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
+/**
+ * Network's word on one public feed item: { state: 'public', item } when it answered with this very item, 'refused' when
+ * it answered that there is no such public item (404/410, or a card for another item), 'unavailable' when it could not
+ * be asked (a timeout, an error status, an unreadable answer). An achievement's card must name the ref it was asked
+ * about (Network's card id is f:<service>:<type>:<id>), so a card for another item never stands in for it.
+ */
+async function feedItemState(ref, fetchImpl = globalThis.fetch) {
     const service = String(ref.ref_service || ref.service || ''), type = String(ref.ref_type || ref.type || ''), id = String(ref.ref_id || ref.id || '');
-    if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return null;
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return { state: 'refused', item: null };
     const key = `${service}:${type}:${id}`;
     const seen = feedSeen.get(key);
-    if (seen && Date.now() - seen.at < 60000) return seen.item;
-    let item = null;
+    // A profile picture and an achievement are read fresh each time: either can be withdrawn at any moment.
+    const achievement = isAchievementRef({ service, type });
+    const livePicture = (service === 'network' && type === 'avatar') || achievement;
+    if (!livePicture && seen && Date.now() - seen.at < 60000) return { state: seen.state, item: seen.item };
+    let item = null, state = 'unavailable';
     try {
         const q = new URLSearchParams({ service, type, id });
         const response = await fetchImpl(`${NETWORK()}/api/v1/feed/items/ref?${q}`, { redirect: 'error', signal: AbortSignal.timeout(3000), headers: { Accept: 'application/json' } });
-        if (response.ok) {
+        if (response.status === 404 || response.status === 410) state = 'refused';
+        else if (response.ok) {
             const data = await response.json();
             const it = data && data.item;
-            if (it && it.title && /^https:\/\//.test(String(it.url || ''))) {
+            state = 'refused';
+            if (it && it.title && /^https:\/\//.test(String(it.url || '')) && (!achievement || String(it.id || '') === `f:${key}`)) {
                 const site = String(it.site_name || it.site || '').replace(/[\[\]]/g, '').slice(0, 40);
                 const title = String(it.title).replace(/\s+/g, ' ').trim().slice(0, 180);
                 item = { board: 'around', id, title: site ? `[${site}] ${title}` : title, maker: String(it.by || '').slice(0, 80),
-                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url) };
+                    image: AROUND_PICTURE.test(String(it.picture || '')) ? String(it.picture) : null, url: String(it.url),
+                    card_id: it.id ? String(it.id) : null,
+                    subject: it.subject || null, at: it.at || null, kind: it.kind || null, site_name: it.site_name || null, achievements: Array.isArray(it.achievements) ? it.achievements : [] };
+                state = 'public';
             }
         }
-    } catch { item = null; }
-    feedSeen.set(key, { at: Date.now(), item });
+    } catch { item = null; state = 'unavailable'; }
+    if (!livePicture) feedSeen.set(key, { at: Date.now(), item, state });
     if (feedSeen.size > 2000) feedSeen.delete(feedSeen.keys().next().value);
-    return item;
+    return { state, item };
+}
+
+/** The item while Network lists it as public, else null (refused and unavailable alike: a failed lookup hides). */
+async function publicFeedItem(ref, fetchImpl = globalThis.fetch) {
+    return (await feedItemState(ref, fetchImpl)).item;
+}
+
+/**
+ * Whether a change to an achievement's discussion may be announced publicly now (community.achievement.changed): the
+ * thread is not hidden and Network, asked again right now, still lists the achievement as public. Anything else, a
+ * lookup that failed included, announces nothing; the change itself (an author's Undo, an edit) still happens.
+ */
+async function achievementPublicNow(thread, fetchImpl = globalThis.fetch) {
+    if (!thread || !isAchievementRef(thread) || thread.visibility === 'hidden') return false;
+    return (await feedItemState(thread, fetchImpl)).state === 'public';
+}
+
+/**
+ * Whether a forum thread may still be shown: an Around OpenVibe thread only while Network still lists its item as
+ * public (publicFeedItem, kept a minute; a failed lookup hides it); every other thread, and an around thread without
+ * an item key, is not this check's to decide. Used by the thread page, the board, the board index's last post and
+ * newest topic, the sitemap and feeds, the menu card and the Search documents alike.
+ */
+async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
+    return await aroundThreadState(spaceSlug, externalKey, fetchImpl) === 'public';
+}
+
+/**
+ * aroundThreadPublic's answer with its reason: 'public' (also every thread this check does not decide), 'refused' when
+ * Network answered that the item is not public, 'unavailable' when it could not be asked. Either of the last two hides
+ * the thread; Search's scan asks again for an unavailable one at its next minute (search/documents.js).
+ */
+async function aroundThreadState(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
+    if (spaceSlug !== 'around' || !externalKey) return 'public';
+    const [service, type, ...rest] = String(externalKey).split(':');
+    const { state, item } = await feedItemState({ service, type, id: rest.join(':') }, fetchImpl);
+    return state === 'public' && item ? 'public' : state === 'unavailable' ? 'unavailable' : 'refused';
 }
 
 async function eligiblePaste(db, thread) {
@@ -89,9 +142,10 @@ async function ensureForumThread(db, thread, external = null) {
     const key = `${thread.ref_service}:${thread.ref_type}:${thread.ref_id}`;
     const title = paste ? String(paste.title || (paste.type === 'screenshot' ? 'Screenshot' : 'Untitled paste')).slice(0, 200) : external.title;
     const slug = `item-${thread.id}`;
-    const info = await db.prepare(`INSERT INTO threads (space_id, slug, title, author_subject, origin, external_key)
-        VALUES (?, ?, ?, ?, 'system', ?) ON CONFLICT (space_id, external_key) WHERE external_key IS NOT NULL DO NOTHING RETURNING id`)
-        .run(space.id, slug, title, paste ? paste.owner_subject : null, key);
+    const threadKey = await forumStore.uniqueThreadId(db);
+    const info = await db.prepare(`INSERT INTO threads (space_id, slug, title, author_subject, origin, external_key, thread_id)
+        VALUES (?, ?, ?, ?, 'system', ?, ?) ON CONFLICT (space_id, external_key) WHERE external_key IS NOT NULL DO NOTHING RETURNING id`)
+        .run(space.id, slug, title, paste ? paste.owner_subject : null, key, threadKey);
     const row = await db.prepare('SELECT id FROM threads WHERE space_id = ? AND external_key = ?').get(space.id, key);
     if (info.changes) {
         const link = paste ? `/p/${encodeURIComponent(paste.slug)}` : external.url;
@@ -132,10 +186,19 @@ async function updatePost(db, comment) {
         .run(post.thread_id, post.thread_id);
 }
 
+/** A paste's Pastes board thread follows the paste; a thread its author or a moderator deleted stays deleted. */
 async function hidePasteThread(db, slug, visible) {
-    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN ? THEN NULL ELSE ov_now() END
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at WHEN ? THEN NULL ELSE ov_now() END
         WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
         .run(visible ? 1 : 0, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, ensureForumThread, syncComment, updatePost, hidePasteThread };
+/** The Pastes board thread follows the paste as it is when this runs: shown only while it is live and public. */
+async function followPaste(db, slug) {
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
+            WHEN EXISTS (SELECT 1 FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}) THEN NULL ELSE ov_now() END
+        WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
+        .run(slug, `community:paste:${slug}`);
+}
+
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, aroundThreadState, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };

@@ -41,10 +41,13 @@ function createProfileStatusApi({ db, baseUrl, viewers, limits }) {
     r.use(contracts.http.middleware());
     r.use(viewers.middleware());
     r.use(limits.reads('community.pulse.read'));
+    // Anyone may call this, signed in or not, so it lists only what a stranger may read: a status in a
+    // public, ungated space whose thread is not gated to a creator's members (as server/activity/service.js).
     r.get('/:subject/statuses', run(async (req) => {
         const rows = await db.prepare(`SELECT t.id, t.slug, t.created_at, p.id AS post_id, p.body_markdown AS text
             FROM threads t JOIN spaces s ON s.id = t.space_id JOIN posts p ON p.thread_id = t.id AND p.is_opening = 1
             WHERE s.slug = 'status' AND t.author_subject = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+              AND s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
             ORDER BY t.created_at DESC, t.id DESC LIMIT 20`).all(req.params.subject);
         return { statuses: rows.map((x) => ({ ...x, link: (x.text.match(HTTPS_LINK) || [])[0] || null,
             url: `${baseUrl.replace(/\/$/, '')}/forum/status/${x.slug}` })) };

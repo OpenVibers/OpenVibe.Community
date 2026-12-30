@@ -10,6 +10,7 @@
 const crypto = require('crypto');
 const ovServe = require('openvibe-shared/serve');
 const shell = require('openvibe-shared/shell');
+const seo = require('openvibe-shared/seo');
 const appIcon = require('openvibe-shared/app-icon');
 const fs = require('fs');
 const path = require('path');
@@ -19,7 +20,7 @@ const { escapeHtml } = require('./highlight');
 
 const SITE_NAME = 'OpenVibe.Community';
 const NETWORK_URL = 'https://openvibe.network';
-const DEFAULT_DESCRIPTION = 'The people of OpenVibe — a community-run, open source home for pastes, forums and threads, and submissions. Free speech within the rules.';
+const DEFAULT_DESCRIPTION = 'Free online pastebin and community forums: share code snippets, logs and screenshots by link, and talk in public threads. No account needed to read.';
 // The site's content-hashed share card (openvibe-shared/social), served from this site's own /shared copy.
 const DEFAULT_OG_IMAGE = `${config.baseUrl}${social.url('community')}`;
 
@@ -100,6 +101,7 @@ function footerInit(opts) {
                 { name: 'New paste', url: '/new' },
                 { name: 'My pastes', url: '/my' },
                 { name: 'Roadmap', url: '/forum/roadmap' },
+                { name: 'Developer API & llms.txt', url: '/llms.txt' },
                 { name: 'Source code', url: 'https://github.com/OpenVibers/OpenVibe.Community' },
             ],
         }],
@@ -107,29 +109,46 @@ function footerInit(opts) {
 }
 
 /**
+ * The item a page shows, on its <main> (openvibe-shared 4.532.0 ov-views.js): data-ov-view-open="service:kind:id" with
+ * its site and creator. Shared opens it once, again only for another item, also after a Boost swap (which copies
+ * <main>'s attributes), and stops it when the page is left. No ref, no attribute: a page that is not public opens nothing.
+ */
+function viewOpenAttrs(ref) {
+    if (!ref || !ref.service || !ref.kind || ref.id == null || ref.id === '') return '';
+    let out = ` data-ov-view-open="${escapeHtml(`${ref.service}:${ref.kind}:${ref.id}`)}"`;
+    if (ref.site) out += ` data-ov-view-site="${escapeHtml(ref.site)}"`;
+    if (ref.creator) out += ` data-ov-view-creator="${escapeHtml(ref.creator)}"`;
+    return out;
+}
+
+/**
  * @param {object} o
  *   title, description, canonicalPath, robots ('index,follow'), ogType ('website'|'article'),
  *   ogImage, imageAlt, jsonLd (array), alternates ([{ hreflang, href }]), body (main HTML), active ('home'|'pastes'|'spaces'|'pulse'|'new'|'my'),
- *   feeds ([{ title, href }] RSS alternates; default: the latest-pastes feed),
+ *   feeds ([{ title, href }] RSS alternates; default: the latest-pastes RSS and Atom feeds via seo.feedLinkTags),
  *   historyType ('page'|'paste'), historyTitle, footerVariant ('full'|'compact'), bodyClass,
  *   styles (Shared stylesheets by name, linked before community.css so this site's rules win: ['showcase.css']),
  *   pageCss (this site's own stylesheets for one page, linked after community.css: ['modlog.css']),
  *   scripts (Shared scripts by name, loaded before community.js so it can use them: ['ov-upload.js']),
- *   published/modified (ISO, for article:*), noFrame (error pages during outages)
+ *   published/modified (ISO, for article:*), noFrame (error pages during outages),
+ *   openView (the one public item the page shows, { service, kind, id, site, creator }: data-ov-view-open on <main>)
  */
 function renderPage(o) {
     const description = fitDescription((o.description || DEFAULT_DESCRIPTION).replace(/\s+/g, ' ').trim().slice(0, 300));
     const canonical = abs(o.canonicalPath || '/');
     const nav = navbarInit(o);
     const foot = footerInit(o);
-    const feeds = o.feeds || [{ title: `${SITE_NAME} — latest pastes`, href: '/feed.xml' }];
+    const feedTags = o.feeds
+        ? o.feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`)
+        : seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', title: `${SITE_NAME} — latest pastes` }).split('\n');
     const image = o.ogImage || DEFAULT_OG_IMAGE;
 
     // shell.page writes the document, the SEO head and ai-summary, the theme-loader, navbar.js/footer.js
     // with the navbar init, the noscript nav and the SSR footer; the rest of the head is this site's own.
     const html = shell.page({
+        firstPaint: true,
         name: SITE_NAME, service: 'community', lang: 'en',
-        title: o.title || `${SITE_NAME} — the people of OpenVibe`,
+        title: o.title || 'Free Pastebin & Community Forums · OpenVibe.Community',
         titleSuffix: o.title ? ` · ${SITE_NAME}` : undefined,
         siteName: SITE_NAME, description, canonical, robots: o.robots || 'index,follow',
         type: o.ogType || 'website', image, imageAlt: o.imageAlt,
@@ -137,6 +156,8 @@ function renderPage(o) {
         // The page names its Markdown twin (openvibe-shared/agent-layer) in the head; only pages whose
         // twin is mounted set o.agentLayer (the home, /pastes and a paste).
         agentLayer: !!o.agentLayer && !!canonical,
+        // false: someone whose words are on the page said no to AI training (noai, noimageai in robots).
+        ...(Object.prototype.hasOwnProperty.call(o, 'train') ? { train: o.train } : {}),
         summary: description, url: canonical, updated: o.modified,
         navbar: nav, home: '/', navLinks: nav.links.map(({ label, href }) => ({ label, href })),
         footer: { service: 'community', variant: 'auto', path: o.canonicalPath, updates: '/updates' },   // full on the front page only (Shared 4.19)
@@ -146,13 +167,12 @@ function renderPage(o) {
             appIcon.headTags({ site: 'community', iconBase: '/assets' }),
             // The shared card is 1200×630; a page's own image carries its own dimensions.
             image === DEFAULT_OG_IMAGE ? '<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">' : '',
-            ...feeds.map((f) => `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(f.title)}" href="${escapeHtml(f.href)}">`),
+            ...feedTags,
             ...(o.styles || []).map((name) => `<link rel="stylesheet" href="${ovServe.url(name)}">`),
             ...(o.inlineStyles || []).map((css) => `<style>${css}</style>`),
             `<link rel="stylesheet" href="${asset('css/community.css')}">`,
             ...(o.pageCss || []).map((name) => `<link rel="stylesheet" href="${asset(`css/${name}`)}">`),
             ...(() => { const list = [...(o.scripts || [])]; if (o.openView && !list.includes('ov-views.js')) list.unshift('ov-views.js'); return list; })().map((name) => `<script src="${ovServe.url(name)}" defer></script>`),
-            o.openView ? `<meta name="ov-open-view" content="${escapeHtml(JSON.stringify(o.openView))}">` : '',
             `<script src="${asset('js/community.js')}" defer></script>
             <script src="${asset('js/composer.js')}" defer></script>`,
             // openvibe-shared items.js + items.css: community.js loads them only on a page that shows someone.
@@ -166,7 +186,7 @@ function renderPage(o) {
         bodyClass: o.bodyClass,
         bodyAttributes: { 'data-page': o.active || 'page' },
         body: `<div id="navbar-mount"></div>
-<main id="main" class="page">
+<main id="main" class="page"${viewOpenAttrs(o.openView)}>
 ${o.body || ''}
 </main>
 <script>

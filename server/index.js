@@ -13,6 +13,7 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
     // PostgreSQL first (migrations run as the owner), then the app: its revocation cutoffs load before it serves.
     await require('./db').initDb(config);
     const app = await createApp();
+    const traffic = app.locals.traffic;   // request analytics (null when off); flushed last on stop, 1 s at most
     if (config.discordRelay.enabled) {
         const rs = await app.locals.relay.status();
         const part = (x) => (x.enabled ? 'on' : `off (${x.reason})`);
@@ -80,9 +81,12 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
             () => { if (profiles) profilesDone = profiles.stop(); },
             () => { if (searchDocs) searchDocs.stop(); },
             () => { if (reviewRetry) reviewRetry.stop(); },
+            () => { if (app.locals.pastePreviewTimer) clearInterval(app.locals.pastePreviewTimer); },
+            () => { if (app.locals.pasteAlikeTimer) clearInterval(app.locals.pasteAlikeTimer); },
         ],
         close: [
             () => within(1000, profilesDone),
+            () => app.locals.terms && app.locals.terms.close(),
             () => within(1000, app.locals.relay && app.locals.relay.stop()),
             () => within(1500, require('./events').stop()),
             async () => { if (telemetryRetention) await telemetryRetention.stop(); await telemetry.stop(); },
@@ -98,6 +102,7 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
                 if (app.locals.valkey) app.locals.valkey.close().catch(() => {});
                 return await require('./db').closeDb();
             },
+            () => traffic?.stop(),
         ],
     });
 })().catch((err) => {

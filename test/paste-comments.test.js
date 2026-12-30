@@ -123,17 +123,20 @@ const MIGRATION = path.join(__dirname, '..', 'migrations', '0004_paste_comments_
         const priv = await create({ content: 'private paste', visibility: 'private' });
         assert.strictEqual((await call(`/api/pastes/${priv}/comments`, { method: 'POST', cookie: alexJwt, json: { message: 'owner only note' } })).status, 201);
         const own = (await resolve(priv, { cookie: alexJwt })).json().thread;
-        assert.ok(own && /^cth_/.test(own.id));
-        assert.ok((await call(`/api/v1/comments/threads/${own.id}`, { cookie: alexJwt })).text.includes('owner only note'));
+        // A paste's thread is named by the paste's shared thread reference; its local access id stays.
+        assert.ok(own && /^thr_/.test(own.id) && /^cth_/.test(own.access_id), JSON.stringify(own));
+        for (const id of [own.id, own.access_id]) assert.ok((await call(`/api/v1/comments/threads/${id}`, { cookie: alexJwt })).text.includes('owner only note'));
         for (const who of [{ cookie: samJwt }, {}]) {
             const list = await call(`/api/pastes/${priv}/comments`, who);
             assert.strictEqual(list.status, 404);
             assert.ok(!list.text.includes('owner only note'));
             assert.strictEqual((await resolve(priv, who)).status, 404);
-            const leaked = await call(`/api/v1/comments/threads/${own.id}`, who);
-            assert.strictEqual(leaked.status, 404, 'even with the access id');
-            assert.ok(!leaked.text.includes('owner only note'));
-            assert.strictEqual((await call(`/c/${own.id}`, who)).status, 404);
+            for (const id of [own.id, own.access_id]) {
+                const leaked = await call(`/api/v1/comments/threads/${id}`, who);
+                assert.strictEqual(leaked.status, 404, `even with the thread's id ${id.slice(0, 4)}`);
+                assert.ok(!leaked.text.includes('owner only note'));
+                assert.strictEqual((await call(`/c/${id}`, who)).status, 404);
+            }
         }
         assert.ok((await call(`/p/${priv}`, { cookie: alexJwt })).text.includes('owner only note'), 'the owner sees them on the paste page');
         for (const who of [{ cookie: samJwt }, {}]) assert.ok(!(await call(`/p/${priv}`, who)).text.includes('owner only note'));
