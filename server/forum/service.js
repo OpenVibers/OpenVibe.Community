@@ -1630,6 +1630,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             return (await Promise.all(rows.map(async (t) => ({ ...t, opening: (await opening.get(t.id) || {}).body_markdown || '' }))));
         },
 
+        /** When anything last happened in a public thread (a new thread or a reply), or null: one indexed read. */
+        async newestPublicActivity() {
+            const [t] = await keepAroundPublic((n, offset) => store.activeThreads(db, { limit: n, offset }), 1);
+            return t ? t.last_activity_at : null;
+        },
+
         /** Public, open spaces (sitemap, feeds): members-only spaces are left out. */
         async publicSpaces() { return (await Promise.all((await store.listSpaces(db, ['public'])).filter((s) => !s.members_only_owner).map(async (s) => await shapeSpace(s)))); },
 

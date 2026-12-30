@@ -595,6 +595,17 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             return { pastes: await shapeMany(rows, v, { preview: true }), total, username: (proj && proj.username) || String(username) };
         },
 
+        /** The last change (made or edited) of any paste search engines are told about, or null; at most five short indexed reads. */
+        async newestPublicChange() {
+            for (let offset = 0; offset < 250; offset += 50) {
+                const rows = await store.recentlyChanged(db, { limit: 50, offset });
+                const p = rows.find((r) => pasteIndexable(r));
+                if (p) return [p.created_at, p.updated_at].filter(Boolean).sort().pop();
+                if (rows.length < 50) break;
+            }
+            return null;
+        },
+
         /** A fresh public text paste for discovery; reading it has no view or burn side effects. */
         async publicForDiscovery(slug) {
             const p = await store.getBySlug(db, String(slug));

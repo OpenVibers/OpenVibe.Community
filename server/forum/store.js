@@ -244,6 +244,14 @@ async function recentThreads(db, { visibilities = ['public'], limit = 50, offset
                        ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(...visibilities, spaceSlug, spaceSlug, limit, offset);
 }
 
+/** Public threads by their last activity, newest first (the sitemap's date of /forum and /pulse; index threads_last_activity). */
+async function activeThreads(db, { limit = 1, offset = 0 } = {}) {
+    return await db.prepare(`SELECT t.id, t.slug, t.external_key, t.last_activity_at, s.slug AS space_slug FROM threads t JOIN spaces s ON s.id = t.space_id
+                       WHERE t.deleted_at IS NULL AND s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
+                         AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%'))
+                       ORDER BY t.last_activity_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(limit, offset);
+}
+
 /** The threads with the most live replies since `since` (YYYY-MM-DD HH:MM:SS, UTC), public forum only. */
 async function hotThisWeek(db, { since, limit = 6, offset = 0 } = {}) {
     return await db.prepare(`SELECT t.id, t.slug, t.title, s.slug AS space_slug, t.external_key, t.content_labels, COUNT(p.id) AS replies, MAX(t.last_activity_at) AS last_at
@@ -425,7 +433,7 @@ async function recentPosts(db, threadId, limit = 50) {
 module.exports = { hidePostForUndo, getUndoablePost, unhidePost,
     SORTS, slugify, mintThreadId, uniqueThreadId,
     listSpaces, getSpace, getSpaceById,
-    getThread, getThreadBySlug, createThread, listThreads, recentThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
+    getThread, getThreadBySlug, createThread, listThreads, recentThreads, activeThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
     listCategories, getCategory, getCategoryById, upsertCategory, deleteCategory, setThreadCategory, setThreadStatus, getThreadByKey,
     lastPosts, listGroups, updateSpace, createSpace, authorStats, bumpViews,
     listModerators, moderatesSpace, addModerator, removeModerator,
