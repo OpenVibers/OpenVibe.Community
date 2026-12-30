@@ -17,18 +17,34 @@ const { pasteIndexable } = require('./pastes/indexable');
 const SITEMAP_TTL_MS = 60 * 60 * 1000;
 const SITEMAP_PASTES = 10000;   // a sitemap file holds 50,000; the newest ten thousand public pastes are plenty
 
-/** The public pastes people wrote, newest first, as search should know them. Never throws: a store problem lists none. */
+/**
+ * The public pastes people wrote, newest first, as search should know them. Never throws: a store problem lists none.
+ * out.complete: every public paste was read (false when the list stopped at SITEMAP_PASTES or on a store problem).
+ */
 async function indexablePastes() {
     const out = [];
+    out.complete = false;
     try {
         for (let offset = 0; offset < SITEMAP_PASTES; offset += 200) {
             const page = await source.listPastes({ limit: 200, offset });
             const rows = (page && page.pastes) || [];
             for (const p of rows) if (pasteIndexable(p)) out.push(p);
-            if (rows.length < 200) break;
+            if (rows.length < 200) { out.complete = true; break; }
         }
     } catch (err) { console.warn('[Discovery] public pastes for the sitemap:', err.message); }
     return out;
+}
+
+/** The newest of these dates as ISO, or undefined: dates of mixed forms ('YYYY-MM-DD HH:MM:SS', ISO) compare as times. */
+function newestDate(dates) {
+    return dates.map(isoDate).filter(Boolean).sort().pop() || undefined;
+}
+/** A paste's last change: the later of made and edited. A thread's: its last activity (a reply bumps it). */
+const pasteChanged = (p) => newestDate([p.created_at, p.updated_at]);
+const threadChanged = (t) => newestDate([t.created_at, t.last_activity_at]);
+/** A newest date asked of the store when the rows read cannot say it; a failed ask adds nothing. */
+async function ask(fn) {
+    try { return fn ? await fn() : null; } catch (err) { console.warn('[Discovery] newest date for the sitemap:', err.message); return null; }
 }
 const ROBOTS_DISALLOW = ['/api/', '/auth/', '/my', '/new', '/forum/*/new', '/*?sso='];
 const SUMMARY = 'The discussion side of the OpenVibe network: pastes (text and screenshots), forums with threads, and the Pulse feed of what is happening across the network.';
@@ -144,19 +160,30 @@ async function llmsFullSections() {
 let _sitemap = null, _sitemapAt = 0;
 async function buildSitemapRows() {
     const rows = [];
-    const add = (loc, lastmod, changefreq, priority) => rows.push({ loc: abs(loc), lastmod, changefreq, priority });
-    add('/', null, 'hourly', '1.0');
-    add('/pastes', null, 'hourly', '0.8');
-    add('/feed', null, 'hourly', '0.8');
-    add('/pastes?sort=views', null, 'daily', '0.5');
+    // A page with nothing dated on it carries no lastmod at all (never null).
+    const add = (loc, lastmod, changefreq, priority) => rows.push({ loc: abs(loc), ...(lastmod ? { lastmod } : {}), changefreq, priority });
+    // A list page carries the date of its newest change (the owner, 12-27: a changed page has a new lastmod): the newest
+    // over every row read, not the first row, since pastes list pinned first and threads by creation, so an edit of an
+    // older paste or a reply in an older thread changes the page too. When the rows read are not all of them, the store
+    // is asked for its newest change (one indexed read). Only what an anonymous reader is shown counts.
+    const THREADS = 1000;
+    const pastes = await indexablePastes();
+    const newestPaste = newestDate([...pastes.map(pasteChanged), pastes.complete ? null : await ask(source.newestPublicChange)]);
+    const threads = _forum ? await _forum.recentPublic({ limit: THREADS }) : [];
+    const newestThread = _forum ? newestDate([...threads.map(threadChanged), threads.length < THREADS ? null : await ask(_forum.newestPublicActivity && (() => _forum.newestPublicActivity()))]) : undefined;
+    const newest = newestDate([newestPaste, newestThread]);
+    add('/', newest, 'hourly', '1.0');
+    add('/pastes', newestPaste, 'hourly', '0.8');
+    add('/feed', newestPaste, 'hourly', '0.8');
+    add('/pastes?sort=views', newestPaste, 'daily', '0.5');
     // 12-15: every public paste a person wrote (server/pastes/indexable.js), newest first, up to SITEMAP_PASTES. Read
     // anonymously, so nothing unlisted or private can be listed.
-    for (const p of await indexablePastes()) add(`/p/${p.canonical_slug || canonicalSlug(p)}`, isoDate(p.updated_at || p.created_at), 'weekly', '0.6');
+    for (const p of pastes) add(`/p/${p.canonical_slug || canonicalSlug(p)}`, pasteChanged(p), 'weekly', '0.6');
     if (_forum) {
-        add('/forum', null, 'hourly', '0.8');
-        add('/pulse', null, 'hourly', '0.5');
-        for (const s of await _forum.publicSpaces()) add(spacePath(s.slug), s.last_activity_at || null, 'hourly', '0.7');
-        for (const t of await _forum.recentPublic({ limit: 1000 })) add(threadPath(t.space_slug, t.slug), isoDate(t.last_activity_at || t.created_at), 'daily', '0.6');
+        add('/forum', newestThread, 'hourly', '0.8');
+        add('/pulse', newestThread, 'hourly', '0.5');
+        for (const s of await _forum.publicSpaces()) add(spacePath(s.slug), newestDate([s.last_activity_at]), 'hourly', '0.7');
+        for (const t of threads) add(threadPath(t.space_slug, t.slug), threadChanged(t), 'daily', '0.6');
     }
     return rows;
 }

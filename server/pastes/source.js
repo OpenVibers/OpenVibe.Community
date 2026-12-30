@@ -20,6 +20,7 @@ function localSource(service) {
         listPastes: (query, ctx = {}) => service.list(who(ctx), query || {}),
         getPaste: async (slug, ctx = {}) => (await service.get(who(ctx), slug, { noView: !!ctx.noView, look: !!ctx.look, ip: ctx.ip, userAgent: ctx.userAgent })).paste,
         publicForDiscovery: (slug) => service.publicForDiscovery(slug),
+        newestPublicChange: () => service.newestPublicChange(),
         listByUser: (username, query, ctx = {}) => service.byUser(who(ctx), username, query || {}),
         createPaste: (body, ctx = {}) => service.createText(who(ctx), body || {}),
     };
@@ -37,6 +38,7 @@ module.exports = {
     listPastes: (...a) => current.listPastes(...a),
     getPaste: (...a) => current.getPaste(...a),
     publicForDiscovery: (...a) => current.publicForDiscovery(...a),
+    newestPublicChange: (...a) => current.newestPublicChange(...a),
     listByUser: (...a) => current.listByUser(...a),
     createPaste: (...a) => current.createPaste(...a),
 };

@@ -393,6 +393,12 @@ async function listPastes(db, opts = {}) {
     return { rows, total };
 }
 
+/** Listed pastes (public, not burn, not AI) by their last change, newest first (index pastes_updated_at). */
+async function recentlyChanged(db, { limit = 50, offset = 0 } = {}) {
+    return await db.prepare(`SELECT * FROM pastes WHERE deleted_at IS NULL AND visibility = 'public' AND burn_after_read = 0 AND origin <> 'ai'
+                             ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`).all(limit, offset);
+}
+
 /** Pastes created by a subject since `sinceSql` (a datetime modifier, e.g. '-1 day'). */
 async function countOwnerSince(db, subject, sinceSql) {
     return (await db.prepare("SELECT COUNT(*) AS c FROM pastes WHERE owner_subject = ? AND created_at > datetime('now', ?)").get(subject, sinceSql)).c;
@@ -612,7 +618,7 @@ async function mapSet(db, system, type, id, targetType, targetId) {
 
 module.exports = { ensurePublicId, getByPublicId, canonicalForRef, publicNow, canonicalSlug, publicIdOfRef,
     generateSlug, slugTaken, retireSlug, sanitizeTitle, detectLanguage,
-    getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes,
+    getBySlug, getById, insertPaste, findOwnedHash, updatePaste, listVersions, softDelete, hideForUndo, getUndoable, unhide, listPastes, recentlyChanged,
     countOwnerSince, lastPasteTime, hasLiked, toggleLike, incrementCopies, bumpViews, readBurn, takeBurnRead, burnedScreenshot, recordVisit, pruneVisits,
     setAi, setScreenshot, setVisibility, stats, statSeries, listForks, deleteAllForks,
     getProjections, upsertProjection, subjectsByUsername,
