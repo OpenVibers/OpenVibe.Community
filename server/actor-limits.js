@@ -39,6 +39,9 @@ function relaysVisitor(req) {
 function actor(req) {
     const v = req.viewer;
     if (!v || v.kind === 'anonymous') return defaultActor(req);
+    // An agent acting for a person is counted as itself here; the person's own bucket is counted by the
+    // content limiters (server/limits.js), which check both keys on every agent write (12-17, M20).
+    if (v.agent) return `agent:${v.agent.by}`;
     if (v.subject) return `user:${v.subject}`;
     if (v.kind === 'service') return relaysVisitor(req) ? `ip:${req.ip}` : v.service;
     return defaultActor(req);
