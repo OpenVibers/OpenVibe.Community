@@ -4,7 +4,8 @@
  * X-OV-Origin: agent (services) or as a Bearer (delegated), writes as the person — origin 'agent',
  * the person's name, "via <agent>" beside it in the JSON, the HTML and the Markdown twin — counted
  * against the person and the agent both, moderated like anyone, refused when revoked, and filterable
- * (?origin=user). A read-only delegated token writes nothing.
+ * (?origin=user). A read-only delegated token writes nothing, anywhere; an agent token is an agent with or
+ * without the header.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -91,15 +92,16 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual(r.status, 429, r.text);
     });
 
+    const delegated = (scope, name) => {
+        const claims = delegatedClaims({
+            user: { id: 7, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex' },
+            by: 'ck_testkey', services: ['community'], scope, issuer: net.url,
+        });
+        claims.act = { sub: 'ck_testkey', name };
+        return net.signJwt(claims);
+    };
+
     await check('a read-only delegated token writes nothing; a write one posts as the person', async () => {
-        const delegated = (scope, name) => {
-            const claims = delegatedClaims({
-                user: { id: 7, subject_id: alex.subject_id, username: 'alex', display_name: 'Alex' },
-                by: 'ck_testkey', services: ['community'], scope, issuer: net.url,
-            });
-            claims.act = { sub: 'ck_testkey', name };
-            return net.signJwt(claims);
-        };
         const readOnly = await call('/api/v1/spaces/general/threads', {
             method: 'POST', token: delegated('read', 'Claude'), json: { title: 'read only', body: 'x' },
         });
@@ -112,6 +114,52 @@ const { boot, check, done } = require('./helpers/app');
         assert.strictEqual(written.json().thread.origin, 'agent');
         assert.deepStrictEqual(written.json().thread.author.via, { name: 'Claude', by: 'ck_testkey' });
         assert.strictEqual(written.json().thread.author.subject, alex.subject_id);
+    });
+
+    await check('a read-only delegated token edits, deletes, votes, reacts, uploads and pastes nothing as its person', async () => {
+        // The person's own thread, reply and comment: everything a read-only token could otherwise touch as alex.
+        const own = await call('/api/v1/spaces/general/threads', { method: 'POST', cookie: alexJwt, json: { title: 'Alex own thread', body: 'alex wrote this' } });
+        assert.strictEqual(own.status, 201, own.text);
+        const ownThread = own.json().thread;
+        const ownPost = own.json().post;
+        assert.ok(ownPost && ownPost.id, 'the thread answers with its first post');
+        const paste = await call('/api/pastes', { method: 'POST', token: svc(['community.paste.create']), headers: { 'x-ov-subject': alex.subject_id }, json: { title: 'Read-only paste', content: 'a paste alex keeps to himself' } });
+        assert.strictEqual(paste.status, 201, paste.text);
+        const resolved = await call('/api/v1/comments/threads/resolve', { method: 'POST', token: svc([WRITE]), json: { ref: { service: 'community', type: 'paste', id: paste.json().paste.slug } } });
+        assert.strictEqual(resolved.status, 201, resolved.text);
+        const ownComment = await call(`/api/v1/comments/threads/${resolved.json().thread.id}/comments`, { method: 'POST', cookie: alexJwt, json: { message: 'alex commented' } });
+        assert.strictEqual(ownComment.status, 201, ownComment.text);
+        const commentId = ownComment.json().comment.id;
+
+        const ro = delegated('read', 'Claude');
+        const writes = [
+            ['PUT', `/api/v1/posts/${ownPost.id}`, { body: 'edited by a read-only agent' }],
+            ['POST', `/api/v1/posts/${ownPost.id}/reactions`, { emoji: '👍' }],
+            ['DELETE', `/api/v1/posts/${ownPost.id}`, {}],
+            ['POST', `/api/v1/spaces/general/threads/${ownThread.slug}/votes`, { value: 1 }],
+            ['PUT', `/api/v1/spaces/general/threads/${ownThread.slug}/labels`, { labels: ['x'] }],
+            ['DELETE', `/api/v1/spaces/general/threads/${ownThread.slug}`, {}],
+            ['PATCH', `/api/v1/comments/${commentId}`, { message: 'edited by a read-only agent' }],
+            ['POST', `/api/v1/comments/${commentId}/votes`, { value: 1 }],
+            ['DELETE', `/api/v1/comments/${commentId}`, undefined],
+            ['POST', '/api/v1/comments/attachments', {}],
+            ['POST', '/api/pastes', { title: 'read-only paste', content: 'x' }],
+            ['POST', `/api/pastes/${paste.json().paste.slug}/like`, {}],
+        ];
+        for (const [method, path, json] of writes) {
+            const r = await call(path, { method, token: ro, json });
+            assert.strictEqual(r.status, 403, `${method} ${path}: ${r.status} ${r.text}`);
+            assert.strictEqual(r.json().code, 'agent.read_only', `${method} ${path}`);
+        }
+        // Nothing moved, and reading still works.
+        const read = await call(`/api/v1/spaces/general/threads/${ownThread.slug}`, { token: ro });
+        assert.strictEqual(read.status, 200, read.text);
+        const postRow = await t.db.prepare('SELECT body_markdown, deleted_at FROM posts WHERE id = ?').get(ownPost.id);
+        assert.strictEqual(postRow.body_markdown, 'alex wrote this');
+        assert.ok(!postRow.deleted_at, 'the post is not deleted');
+        const commentRow = await t.db.prepare('SELECT message, deleted_at FROM comments WHERE id = ?').get(commentId);
+        assert.strictEqual(commentRow.message, 'alex commented');
+        assert.ok(!commentRow.deleted_at, 'the comment is not deleted');
     });
 
     await check('moderation applies to agent writes exactly as to people', async () => {
@@ -167,6 +215,33 @@ const { boot, check, done } = require('./helpers/app');
         r = await attempt(aceSvc(), agentHeaders);
         assert.strictEqual(r.status, 400, r.text);
         assert.strictEqual(r.json().code, 'request.agent_no_subject');
+    });
+
+    await check('an agent token is an agent without X-OV-Origin: labelled, and refused once revoked', async () => {
+        for (const headers of [{}, { 'x-ov-origin': 'user' }, { 'x-ov-origin': 'ai' }]) {
+            const r = await call('/api/v1/spaces/general/threads', {
+                method: 'POST', token: aceAgent(), headers, json: { title: `Agent unheadered ${headers['x-ov-origin'] || 'none'}`, body: 'x' },
+            });
+            assert.strictEqual(r.status, 201, r.text);
+            const th = r.json().thread;
+            assert.strictEqual(th.origin, 'agent', `origin with ${JSON.stringify(headers)}`);
+            assert.strictEqual(th.author.subject, alex.subject_id);
+            assert.deepStrictEqual(th.author.via, { name: 'ChatGPT', by: `agent:${AGT}` });
+        }
+        net.agents[AGT].status = 'revoked';
+        try {
+            for (const headers of [{}, { 'x-ov-origin': 'user' }]) {
+                const r = await call('/api/v1/spaces/general/threads', { method: 'POST', token: aceAgent(), headers, json: { title: 'revoked, no header', body: 'x' } });
+                assert.strictEqual(r.status, 403, r.text);
+                assert.strictEqual(r.json().code, 'agent.revoked');
+            }
+            const c = await call(`/api/v1/spaces/general/threads/${agentThread.slug}/posts`, { method: 'POST', token: aceAgent(), json: { body: 'revoked reply' } });
+            assert.strictEqual(c.status, 403, c.text);
+            assert.strictEqual(c.json().code, 'agent.revoked');
+        } finally {
+            net.agents[AGT].status = 'active';
+        }
+        assert.strictEqual(await t.db.value("SELECT count(*)::int FROM threads WHERE title = 'revoked, no header'"), 0);
     });
 
     await check('readers filter agent-made threads out, in the API and on the space page', async () => {

@@ -30,7 +30,27 @@ const { MIGRATIONS } = require('../server/db');
         }
     } finally {
         await t.close();
+    }
+
+    // A database that holds another schema with tables of the same names (the PostgreSQL test run gives each test
+    // file one): the migration reads and changes this schema only. Unfiltered, the other schema's origin CHECK names
+    // reach DROP CONSTRAINT on this schema's tables and the boot fails; or its constraints are dropped too.
+    const m = await createTestDb({ migrations: before, store: 'pglite', service: 'community' });
+    try {
+        await m.db.exec('CREATE SCHEMA neighbour');
+        for (const table of ['threads', 'posts', 'comments']) {
+            await m.db.exec(`CREATE TABLE neighbour.${table} (origin text CONSTRAINT neighbour_${table}_origin CHECK (origin IN ('user')))`);
+        }
+        await m.db.migrate({ dir: MIGRATIONS, log: { log() {}, warn() {}, error() {} } });
+        const schema = await m.db.value('SELECT current_schema()');
+        for (const table of ['threads', 'posts', 'comments']) {
+            assert.strictEqual(await m.db.value(`SELECT count(*)::int FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${table}' AND column_name IN ('via_name', 'via_by')`), 2, `${schema}.${table} has via_name and via_by`);
+            assert.strictEqual(await m.db.value(`SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'neighbour' AND table_name = '${table}' AND column_name IN ('via_name', 'via_by')`), 0, `neighbour.${table} is left alone`);
+            assert.strictEqual(await m.db.value(`SELECT count(*)::int FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace WHERE n.nspname = 'neighbour' AND c.conname = 'neighbour_${table}_origin'`), 1, `neighbour.${table} keeps its origin check`);
+        }
+    } finally {
+        await m.close();
         fs.rmSync(before, { recursive: true, force: true });
     }
-    console.log('agent-posting migration: applies on top of every other migration');
+    console.log('agent-posting migration: applies on top of every other migration, in its own schema only');
 })().catch((e) => { console.error(e); process.exit(1); });

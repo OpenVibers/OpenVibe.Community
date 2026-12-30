@@ -30,7 +30,7 @@ const INVENTORY = {
     'server/forum/roadmap-activity.js': [1, 'The roadmap\'s latest steps (12-12): Network\'s /api/v1/changelog?service=<id> at the configured Network address (OV_NETWORK_INTERNAL_URL); the id must match a site id from docs/roadmap/public.json and is encoded'],
     'server/forum/api.js': [1, 'Media composer attachment keep at the configured mediaUrl origin and a fixed path; the attachment id is validated as att_ plus a ULID'],
     'server/identity/ai-training.js': [1, 'Network /oauth/token (its service token) and, through openvibe-sdk/ai-training, /internal/ai-training/check (OV_NETWORK_INTERNAL_URL, fixed paths); the body is usr_ ids only, never a user URL'],
-    'server/identity/network.js': [4, 'Network /internal/identity/resolve-batch, /internal/identity/resolve?username= and /internal/identity/test-subjects with a service token (configured base, never a user URL)'],
+    'server/identity/network.js': [6, 'Network /internal/identity/resolve-batch, /internal/identity/resolve?username= and /internal/identity/test-subjects with a service token, and (agents posting for their person, 12-17) a second token client (network.project.read) for /internal/agents/<id>, the id taken from the verified agent token\'s sub and encoded (configured base, fixed paths, never a user URL)'],
     'server/render/pages.js': [1, 'not a call: the home page shows a fetch() sample as text (never executed)'],
     'server/identity/account-data.js': [2, 'Network /oauth/token and /internal/account-exports and /internal/account-deletions (fixed paths) with a service token'],
     'server/identity/profile-module.js': [3, 'Network modules API (community.profile) with a service token'],

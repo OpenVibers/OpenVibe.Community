@@ -18,10 +18,11 @@
  *       Developer-app (app:…), module (mod:…) and agent (agent:…) tokens act only for the person in their
  *       on_behalf_of claim: X-OV-Subject naming anyone else is refused, and sandbox tokens are too.
  *       With X-OV-Origin: agent the write is the person's own, labelled with the agent that made it
- *       (viewer.agent { by, name, scope }): an agent token's name and still-held grants are read back from
- *       the Network, so a revoked agent or grant is refused here. A delegated person token (typ
- *       'delegated', the SDK's typed pattern) presented as a Bearer arrives as the person with
- *       viewer.agent set too; its scope decides read-only or write, and it is never a browser session.
+ *       (viewer.agent { by, name, scope }). An agent token (agent:…) is always taken so, header or not:
+ *       its name and still-held grants are read back from the Network on every request, so a revoked agent
+ *       or grant is refused here. A delegated person token (typ 'delegated', the SDK's typed pattern)
+ *       presented as a Bearer arrives as the person with viewer.agent set too; its scope decides read-only
+ *       or write (a read-only one is refused on every unsafe method), and it is never a browser session.
  *
  * Identity never comes from a request body or query. A request that presents a service token is
  * judged on that token alone: a bad one is refused, never downgraded to anonymous.
@@ -37,6 +38,7 @@ const { staff: staffMap } = require('openvibe-contracts');
 const STAFF_ROLES = new Set(['admin', 'global_mod']);
 const PRINCIPAL_SUB = /^(svc|app|mod|agent):/;
 const AUDIENCE = 'openvibe.community';
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 class ViewerError extends Error {
     constructor(status, code, detail) { super(detail); this.status = status; this.code = code; }
@@ -92,7 +94,11 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
 
         const originHeader = req.get('x-ov-origin');
         if (originHeader && originHeader !== 'ai' && originHeader !== 'user' && originHeader !== 'agent') throw new ViewerError(400, 'request.invalid_origin', 'X-OV-Origin must be "ai", "user" or "agent"');
-        const origin = originHeader === 'ai' ? 'ai' : originHeader === 'agent' ? 'agent' : 'user';
+        // An agent token (agent:…) is an agent whatever the header says: its writes are always the person's with
+        // "via <agent>" beside them, and its Network status and grants are always read back below, so leaving
+        // X-OV-Origin off (or saying 'user' or 'ai') neither drops the label nor slips past a revoke.
+        const agentToken = String(claims.sub).startsWith('agent:');
+        const origin = agentToken ? 'agent' : originHeader === 'ai' ? 'ai' : originHeader === 'agent' ? 'agent' : 'user';
 
         const subjectHeader = req.get('x-ov-subject');
         let subject = null;
@@ -136,7 +142,7 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
         if (origin === 'agent') {
             if (!subject) throw new ViewerError(400, 'request.agent_no_subject', 'X-OV-Origin: agent needs the person it posts for (X-OV-Subject, or the token\'s on_behalf_of)');
             agent = { by: String(claims.sub), name: agentName(claims.sub, claims.act && claims.act.name), scope: 'write' };
-            if (String(claims.sub).startsWith('agent:')) {
+            if (agentToken) {
                 if (!network || typeof network.agentView !== 'function') throw new ViewerError(503, 'identity.unavailable', 'the Network agent read is not available');
                 let view;
                 try { view = await network.agentView(String(claims.sub).slice('agent:'.length)); }
@@ -196,6 +202,17 @@ function createViewerResolver({ auth, config, network, revocations = null }) {
      * no identity at all: pages are for browsers.
      */
     async function resolve(req, opts = {}) {
+        const viewer = await resolveCaller(req, opts);
+        // An agent given read access only (a delegated token with scope 'read') writes nothing, anywhere: every
+        // unsafe method is refused here, before any route, so no edit, delete, vote, reaction, upload or paste
+        // depends on its own check. Anything but an explicit 'write' counts as read-only.
+        if (viewer.agent && viewer.agent.scope !== 'write' && !SAFE_METHODS.has(String(req.method || 'GET').toUpperCase())) {
+            throw new ViewerError(403, 'agent.read_only', 'This agent was given read access only');
+        }
+        return viewer;
+    }
+
+    async function resolveCaller(req, opts) {
         const header = String(req.headers.authorization || '');
         if (header.startsWith('Bearer ')) {
             const token = header.slice(7).trim();
