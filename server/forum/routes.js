@@ -346,10 +346,11 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         }
         // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
         const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
-        // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
-        // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
-        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
         out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
+        // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
+        // The page stays public and indexable. Asked last, after every other lookup and right before sending, so an
+        // answer that came in meanwhile (during the achievement check too) is the one used.
+        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
         const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }

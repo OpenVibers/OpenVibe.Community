@@ -147,6 +147,81 @@ async function start(env) {
         assert.ok(noAi(last), 'and its own answer says noai');
     });
 
+    // A lookup held open until the test lets it go: `at` resolves once it is reached, `release` lets it (and every later
+    // call) through and puts the original back.
+    const hold = (obj, name) => {
+        const orig = obj[name];
+        let reached, open;
+        const at = new Promise((r) => { reached = r; });
+        const gate = new Promise((r) => { open = r; });
+        obj[name] = async (...a) => { reached(); await gate; return orig.apply(obj, a); };
+        return { at, release: () => { obj[name] = orig; open(); } };
+    };
+    // A person says no while a request is under way: Network answers the new revision, and its event arrives.
+    const optOut = async (who, revision = 2) => {
+        s.t.network.aiTraining.people.set(who.subject_id, { use: false, revision });
+        await s.turnOff(who.subject_id, revision);
+    };
+    const crosspostOf = async (who, space, slug, to) => {
+        const r = await s.call(`/api/v1/spaces/${space}/threads/${slug}/crosspost`, { method: 'POST', who, json: { to } });
+        assert.strictEqual(r.status, 201, r.text);
+        return r.json().thread.slug;
+    };
+
+    await check('opt-out-during-paste-read: the original\'s author says no while /llms-full.txt reads the pastes: the original and its copy are left out, the rest stays', async () => {
+        const opal = s.person('opal'), quinn = s.person('quinn');
+        const words = 'Opal on help: what do you think?';
+        const original = await s.thread(opal, 'Opal on help', 'help');
+        await crosspostOf(quinn, 'help', original, 'off-topic');
+        await s.thread(alex, 'Unrelated during the hold');
+        const source = require('../server/pastes/source');
+        // Nobody changes their mind: the original and its copy are both in.
+        let h = hold(source, 'publicForDiscovery');
+        let pending = s.call('/llms-full.txt');
+        await h.at;
+        h.release();
+        let full = await pending;
+        assert.strictEqual(full.status, 200, full.text.slice(0, 300));
+        assert.ok(full.text.split(words).length - 1 >= 2, 'with everybody on, the original and the copy are both in');
+        // The original's author says no while the pastes are being read, after the threads were listed.
+        h = hold(source, 'publicForDiscovery');
+        pending = s.call('/llms-full.txt');
+        await h.at;
+        await optOut(opal);
+        h.release();
+        full = await pending;
+        assert.strictEqual(full.status, 200, full.text.slice(0, 300));
+        assert.ok(!full.text.includes(words), 'neither the original nor the copy goes into the dataset');
+        assert.ok(full.text.includes('Unrelated during the hold: what do you think?'), 'a thread nobody doubts stays');
+        assert.ok(full.text.includes('kim wrote this'), 'a paste nobody doubts stays');
+    });
+
+    await check('opt-out-during-achievement: the original\'s author says no while the crosspost\'s page checks its achievement: noai, noimageai', async () => {
+        const pia = s.person('pia'), rob = s.person('rob');
+        const original = await s.thread(pia, 'Pia on help', 'help');
+        const copy = await crosspostOf(rob, 'help', original, 'off-topic');
+        const forum = s.t.app.locals.forum;
+        // Nobody changes their mind: no training restriction.
+        let h = hold(forum, 'achievement');
+        let pending = s.call(`/forum/off-topic/${copy}`);
+        await h.at;
+        h.release();
+        let page = await pending;
+        assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+        assert.ok(page.text.includes('Pia on help'));
+        assert.ok(!noAi(page), `unchanged yes: ${page.headers.get('x-robots-tag')}`);
+        // The original's author says no during the achievement check.
+        h = hold(forum, 'achievement');
+        pending = s.call(`/forum/off-topic/${copy}`);
+        await h.at;
+        await optOut(pia);
+        h.release();
+        page = await pending;
+        assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+        assert.ok(page.text.includes('Pia on help'), 'the copied words are still on the page');
+        assert.ok(noAi(page), `after the opt-out: ${page.headers.get('x-robots-tag')}`);
+    });
+
     await check('a paste\'s owner turns the switch off: the same feed bytes, but the old ETag is no match and noai is sent', async () => {
         await s.turnOff(kim.subject_id, 2);
         for (const path of PASTE_FEEDS) {
