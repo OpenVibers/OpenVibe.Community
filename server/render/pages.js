@@ -372,7 +372,9 @@ function pulseRow(it) {
 function pulseShelf(items) {
     if (!items || !items.length) return '';
     // Links to the network's other sites keep the nofollow they have on /pulse.
-    return `<section class="cm-sec" id="pulse" aria-labelledby="h-pulse">${shelfHead('h-pulse', 'Across OpenVibe', { href: '/pulse', label: 'All of Pulse' })}
+    // Match /pulse and the navbar's addresses, using this site's installed Shared assets.
+    const siblings = JSON.stringify(Object.fromEntries(['items.js', 'items.css', 'ov-composer.js'].map(name => [name, ovServe.url(name)])));
+    return `<section class="cm-sec" id="pulse" aria-labelledby="h-pulse" data-ov-sibling="${esc(siblings)}">${shelfHead('h-pulse', 'Across OpenVibe', { href: '/pulse', label: 'All of Pulse' })}
 ${kit.list(items.slice(0, 5).map(pulseRow))}<script src="${asset('js/pulse-glimpse.js')}" data-ov-home-src="${esc(ovServe.url('ov-home.js'))}" defer></script></section>`;
 }
 

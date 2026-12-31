@@ -32,7 +32,7 @@ const { boot, check, done } = require('./helpers/app');
             const page = r.text;
             assert.ok(!page.includes('class="pick"') && !page.includes('pick-chip') && !page.includes('What is happening'), 'no chips and no extra heading over the two');
             assert.match(page, /<div class="cm-pair"><section class="cm-sec" id="roadmap" aria-labelledby="h-roadmap">/);
-            assert.match(page, /<section class="cm-sec" id="pulse" aria-labelledby="h-pulse">/);
+            assert.match(page, /<section class="cm-sec" id="pulse" aria-labelledby="h-pulse" data-ov-sibling="[^"]*">/);
             for (const title of ['On the roadmap', 'A test item', 'Across OpenVibe', 'Recently shipped on OpenVibe.Community']) assert.ok(page.includes(title), `${title} is on the page`);
         });
 

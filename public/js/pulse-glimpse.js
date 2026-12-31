@@ -10,6 +10,9 @@
   if (!section) return;
   var rows = section.querySelector('.ovk-list');
   var on = false;
+  // These are the installed pin's addresses, the same as /pulse and the navbar.
+  var siblings = {};
+  try { siblings = JSON.parse(section.getAttribute('data-ov-sibling') || '{}') || {}; } catch (e) { siblings = {}; }
 
   function token() {
     var m = String(document.cookie || '').match(/(?:^|;\s*)ov_token=([^;]*)/);
@@ -30,7 +33,7 @@
         frameBase: '/api/v1',
         token: token(),
         user: null,
-        sibling: function (name) { return '/shared/' + name; },
+        sibling: function (name) { return typeof siblings[name] === 'string' ? siblings[name] : '/shared/' + name; },
         glimpse: wide ? 4 : (mid ? 3 : 3),
         moreLabel: 'All of Pulse',
         moreHref: '/pulse',
