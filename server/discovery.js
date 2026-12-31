@@ -124,6 +124,21 @@ function llmsSections() {
     };
 }
 
+/**
+ * Whose words the crossposts among `threads` copied (forum.crosspostAuthors), for the dataset: Map String(id) → [subject],
+ * or → null for a crosspost whose chain could not be read. That one is a no and stays out; one such chain does not take
+ * the whole file down, so the batch failing is asked again one crosspost at a time. Nothing is read while the switch is off.
+ */
+async function copiedVoices(threads) {
+    if (!_aiTraining) return new Map();
+    try { return await _forum.crosspostAuthors(threads); } catch { /* below, one by one */ }
+    const out = new Map();
+    for (const t of threads.filter((x) => x && x.crosspost_of != null)) {
+        try { for (const [id, people] of await _forum.crosspostAuthors([t])) out.set(id, people); } catch { out.set(String(t.id), null); }
+    }
+    return out;
+}
+
 /** The latest public threads and text pastes in full (no NSFW, no burn-after-read, nothing gated). */
 async function llmsFullSections() {
     const { markdownToText } = require('./render/markdown');
@@ -133,19 +148,26 @@ async function llmsFullSections() {
         { title: 'Content labels', pages: [{ title: 'Who wrote what', url: '/', text: CONTENT_LABELS }] },
     ];
     const { datasetFilter } = require('./identity/ai-training');
+    // Everything is read first, then whose words it all is goes to Network once, right before anything is left out: a
+    // person who says no while the pastes are still being read is not let in through a thread list chosen before.
+    let recent = [], copied = new Map();
     if (_forum) {
-        const recent = await _forum.recentPublic({ limit: 50 });
-        // The opening post is the thread author's words; a person who said no to AI training is left out.
-        const may = await datasetFilter(_aiTraining, recent.map((t) => t.author_subject));
-        const threads = recent.filter((t) => may(t.author_subject));
+        recent = await _forum.recentPublic({ limit: 50 });
+        // The opening post is the thread author's words (a crosspost's also the words it copied, forum.crosspostAuthors).
+        copied = await copiedVoices(recent);
+    }
+    const voices = (t) => [t.author_subject, ...(copied.get(String(t.id)) || [])];
+    const pastes = (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw) && !Number(p.burn_after_read) && p.type !== 'screenshot');
+    const found = (await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)))).filter(Boolean);
+    const may = await datasetFilter(_aiTraining, [...recent.flatMap(voices), ...found.map((p) => p.owner_subject)]);
+    if (_forum) {
+        // A thread with anyone in it who said no to AI training is left out, and so is a crosspost whose chain could not be read.
+        const threads = recent.filter((t) => copied.get(String(t.id)) !== null && voices(t).every((s) => may(s)));
         sections.push({ title: 'Latest threads', pages: threads.map((t) => ({
             title: `${t.title} (${t.space_name})`, url: abs(threadPath(t.space_slug, t.slug)), text: markdownToText(t.opening, Infinity),
         })) });
     }
-    const pastes = (await catalog.latest(30)).filter((p) => !Number(p.is_nsfw) && !Number(p.burn_after_read) && p.type !== 'screenshot');
-    const found = (await Promise.all(pastes.map((p) => source.publicForDiscovery(p.slug)))).filter(Boolean);
-    const mayPaste = await datasetFilter(_aiTraining, found.map((p) => p.owner_subject));
-    sections.push({ title: 'Latest pastes', pages: found.filter((p) => mayPaste(p.owner_subject)).map((p) => ({
+    sections.push({ title: 'Latest pastes', pages: found.filter((p) => may(p.owner_subject)).map((p) => ({
         title: p.title || 'Untitled', url: abs(`/p/${p.canonical_slug || require('./pastes/url').canonicalSlug(p)}`), text: String(p.content || ''),
     })) });
     sections.push({ title: 'Posting for a person', pages: [{ title: 'How agents post for a person', url: '/llms.txt',

@@ -327,6 +327,34 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
     const shapeCategory = (c) => (c ? { slug: c.slug, name: c.name, description: c.description || null, position: c.position, thread_count: c.thread_count != null ? c.thread_count : undefined } : null);
 
+    /**
+     * Whose words a crosspost carries besides its crossposter's (the AI training signals): it copies the original's title
+     * and quotes its opening, so the original's author, and theirs again when that one was a crosspost too. Read whether
+     * the original is deleted or not, since the copy stays. → Map String(thread id) → [subject] for each crosspost given.
+     */
+    async function crosspostAuthors(threads) {
+        const out = new Map();
+        const sourceOf = new Map();
+        for (const t of threads || []) if (t && t.id != null && t.crosspost_of != null) sourceOf.set(String(t.id), String(t.crosspost_of));
+        const roots = [...new Set(sourceOf.values())];
+        if (!roots.length) return out;
+        const LONGEST = 100;   // a chain only goes back to older threads, so it ends; a longer one is a doubt, and a doubt is a no
+        const rows = await db.prepare(`WITH RECURSIVE src(root, author_subject, crosspost_of, depth) AS (
+                SELECT id, author_subject, crosspost_of, 1 FROM threads WHERE id IN (${roots.map(() => '?').join(', ')})
+                UNION ALL
+                SELECT s.root, t.author_subject, t.crosspost_of, s.depth + 1 FROM threads t JOIN src s ON t.id = s.crosspost_of WHERE s.depth < ${LONGEST})
+            SELECT root, author_subject, crosspost_of, depth FROM src`).all(...roots);
+        const byRoot = new Map();
+        for (const r of rows) {
+            if (Number(r.depth) >= LONGEST && r.crosspost_of != null) throw new Error('crosspost chain too long to read');
+            const list = byRoot.get(String(r.root)) || [];
+            if (r.author_subject) list.push(r.author_subject);
+            byRoot.set(String(r.root), list);
+        }
+        for (const [id, root] of sourceOf) out.set(id, byRoot.get(root) || []);
+        return out;
+    }
+
     async function shapeThread(t, space, v, projections, votes) {
         const mo = t.members_only_owner || null;
         const p = mo && projections ? projections.get(mo) : null;
@@ -1005,15 +1033,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * A thread's feed: its newest live posts (opening and replies, 50 at most), under the same
-         * visibility as the thread itself. → { space, thread: { slug, title, author_subject }, posts }
+         * visibility as the thread itself. → { space, thread: { id, slug, title, author_subject, crosspost_of }, posts }
          */
         async threadFeed(v, spaceSlug, threadSlug) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
             await requireMembership(v, space, thread);
             return {
                 space: await shapeSpace(space, await membersOnly(space.members_only_owner)),
-                // author_subject: whose title heads every item (the AI training signal); the feed never prints it.
-                thread: { slug: thread.slug, title: thread.title, author_subject: thread.author_subject || null },
+                // author_subject and crosspost_of: whose title heads every item (the AI training signal); the feed never prints them.
+                thread: { id: thread.id, slug: thread.slug, title: thread.title, author_subject: thread.author_subject || null, crosspost_of: thread.crosspost_of || null },
                 // Only a public, open thread's feed may sit in a shared cache; any other is the reader's own copy.
                 shared: space.visibility === 'public' && !space.members_only_owner && !thread.members_only_owner,
                 posts: await store.recentPosts(db, thread.id, 50),
@@ -1204,7 +1232,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * The achievement card over a thread's page, from the page's last lookup (the route asks it after everything
-         * else): an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
+         * else, the AI training answers included; a newer answer that came in during it is applied after, with nothing
+         * more awaited): an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
          */
         async achievement(v, spaceSlug, threadSlug) {
             const { thread } = await threadFor(v, spaceSlug, threadSlug);
@@ -1267,13 +1296,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
-         * (its title is on every page), every post's author that is not deleted, and the owner of each paste a post shows.
-         * AI and Discord-relayed words name no Network person.
+         * (its title is on every page), every post's author that is not deleted, the owner of each paste a post shows, and
+         * for a crosspost the authors of the thread it copied (its title and quoted opening). AI and Discord-relayed words
+         * name no Network person.
          */
         async voicesOn(out) {
             const people = new Set();
             const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
             add(out && out.thread && out.thread.author && out.thread.author.subject);
+            if (out && out.thread) for (const s of (await crosspostAuthors([out.thread])).get(String(out.thread.id)) || []) add(s);
             const slugs = new Set();
             for (const p of (out && out.posts) || []) {
                 if (p.deleted) continue;
@@ -1286,6 +1317,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             }
             return [...people];
         },
+
+        /** The authors whose words crossposts copied, for the feeds and /llms-full.txt (crosspostAuthors). */
+        crosspostAuthors,
 
         /**
          * New thread { title, body, members_only? } → { thread, post }. members_only: true gates it to

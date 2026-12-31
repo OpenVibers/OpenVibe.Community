@@ -40,7 +40,7 @@ const { ApiError } = require('../http/v1');
 const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
-const { pageTraining, sendTraining } = require('../identity/ai-training');
+const { readTraining, sendTraining } = require('../identity/ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
 
 function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, aiTraining = null, terms = null }) {
@@ -173,7 +173,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
     }));
 
     // RSS of the latest threads, overall and per public space (openvibe-shared/seo feedXml). Each item is a thread's
-    // title and opening post, the thread author's words: anyone of them who said no to AI training → noai, noimageai.
+    // title and opening post, the thread author's words (and a crosspost's, the words it copied): anyone of them who said
+    // no to AI training → noai, noimageai.
     const threadFeed = async (res, space) => {
         const threads = await forum.recentPublic({ limit: 30, ...(space ? { space: space.slug } : {}) });
         const xml = seo.feedXml({
@@ -184,7 +185,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
             selfUrl: `${config.baseUrl}${space ? spacePath(space.slug) : '/forum'}/feed.xml`,
             items: discovery.threadFeedItems(threads),
         }, { format: 'rss' });
-        await sendTraining(res, aiTraining, async () => threads.map((t) => t.author_subject));
+        await sendTraining(res, aiTraining, async () => [...threads.map((t) => t.author_subject), ...[...(await forum.crosspostAuthors(threads)).values()].flat()]);
         return res.type('application/rss+xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(xml);
     };
 
@@ -201,8 +202,9 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         try {
             const out = await forum.threadFeed(req.viewer, req.params.space, req.params.slug);
             const base = `${config.baseUrl}${threadPath(out.space.slug, out.thread.slug)}`;
-            // The thread's title (its author's words) heads every item, then each post's words.
-            await sendTraining(res, aiTraining, async () => [out.thread.author_subject, ...out.posts.map((p) => p.author_subject)]);
+            // The thread's title (its author's words, or for a crosspost the original's) heads every item, then each post's words.
+            await sendTraining(res, aiTraining, async () => [out.thread.author_subject, ...out.posts.map((p) => p.author_subject),
+                ...((await forum.crosspostAuthors([out.thread])).get(String(out.thread.id)) || [])]);
             // A private or members-only thread's feed is the member's own: never kept by Cloudflare or a proxy.
             res.type('application/rss+xml').set('Cache-Control', out.shared ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(seo.feedXml({
                 title: `${SITE_NAME} — ${out.thread.title}`,
@@ -345,9 +347,13 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
         const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
         // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
-        // The page stays public and indexable. Asked last, so an answer that came in meanwhile is the one used.
-        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
+        // The page stays public and indexable. Whose words are on it (crossposts' authors, paste owners) and their answers
+        // are read first; the achievement check stays the last lookup, so an item withdrawn meanwhile (during those
+        // reads too) withholds the page; then, with nothing more awaited, a newer answer that came in during the check
+        // is applied before rendering.
+        const training = await readTraining(aiTraining, () => forum.voicesOn(out));
         out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
+        const signal = training();
         const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }
