@@ -1005,14 +1005,15 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * A thread's feed: its newest live posts (opening and replies, 50 at most), under the same
-         * visibility as the thread itself. → { space, thread: { slug, title }, posts }
+         * visibility as the thread itself. → { space, thread: { slug, title, author_subject }, posts }
          */
         async threadFeed(v, spaceSlug, threadSlug) {
             const { space, thread } = await threadFor(v, spaceSlug, threadSlug);
             await requireMembership(v, space, thread);
             return {
                 space: await shapeSpace(space, await membersOnly(space.members_only_owner)),
-                thread: { slug: thread.slug, title: thread.title },
+                // author_subject: whose title heads every item (the AI training signal); the feed never prints it.
+                thread: { slug: thread.slug, title: thread.title, author_subject: thread.author_subject || null },
                 // Only a public, open thread's feed may sit in a shared cache; any other is the reader's own copy.
                 shared: space.visibility === 'public' && !space.members_only_owner && !thread.members_only_owner,
                 posts: await store.recentPosts(db, thread.id, 50),

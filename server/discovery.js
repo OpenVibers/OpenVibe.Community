@@ -211,7 +211,8 @@ async function pasteFeedItems() {
         const jsonText = shot ? description : (raw.length > 300 ? `${raw.slice(0, 299)}…` : raw);
         const stableId = p.id != null && p.id !== '' ? `urn:openvibe.community:paste:${p.id}` : null;
         return { title: p.title || 'Untitled', link: url, guid: url, ...(stableId ? { stableId } : {}), description, content: description, jsonText,
-            author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at) };
+            author: p.display_name || p.username || 'Anonymous', published: isoDate(p.created_at), updated: isoDate(p.updated_at || p.created_at),
+            voice: p.owner_subject || null };   // whose words: for the AI training signal, stripped before the feed is built
     });
 }
 

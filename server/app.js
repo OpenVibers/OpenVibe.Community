@@ -59,6 +59,7 @@ const { createForumService } = require('./forum/service');
 const { createVipGate } = require('./vip');
 const { createSpacesApi, createPostsApi, createGroupsApi } = require('./forum/api');
 const { createForumRoutes } = require('./forum/routes');
+const { sendTraining } = require('./identity/ai-training');
 const { createActivity } = require('./activity/service');
 const { createActivityApi } = require('./activity/api');
 const { createFeedProxy } = require('./feed/proxy');
@@ -430,7 +431,7 @@ async function createApp(opts = {}) {
     // Never per-actor limited: Events pushes at its own pace (a 429 only makes it retry and fall behind),
     // and these deliveries carry token cutoffs and account deletions.
     app.use('/internal/events', pulseConsumer.router);
-    app.use('/api/v1/spaces', createSpacesApi({ forum, viewers, limits }));
+    app.use('/api/v1/spaces', createSpacesApi({ forum, viewers, limits, aiTraining }));
     app.use('/api/v1/posts', createPostsApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl, mediaUrl: config.mediaUrl }));
     app.use('/api/v1/space-groups', createGroupsApi({ forum, viewers, limits }));
     app.use('/api/v1/relay', createRelayApi({ relay, db, viewers, inbound: relayInbound, limits }));
@@ -533,17 +534,21 @@ async function createApp(opts = {}) {
         const listed = await discovery.pasteFeedItems();
         // JSON Feed: plain-text excerpts only (no content_html), preserving original whitespace, and the stable row-id
         // urn as the item id (never the stored slug) while the url carries the current title slug. RSS/Atom keep their existing guid/content bytes.
+        // `voice` (the paste's owner) is for the AI training signal only and never goes into the feed.
         const items = format === 'json'
-            ? listed.map(({ content, jsonText, stableId, ...it }) => ({
+            ? listed.map(({ content, jsonText, stableId, voice, ...it }) => ({
                 ...it,
                 ...(jsonText !== undefined ? { description: jsonText } : {}),
                 ...(stableId ? { guid: stableId } : {}),
             }))
-            : listed;
+            : listed.map(({ voice, ...it }) => it);
         const updated = items.reduce((max, it) => { const d = it.updated || it.published; const t = d ? Date.parse(d) : NaN; return Number.isFinite(t) && (!max || t > Date.parse(max)) ? new Date(t).toISOString() : max; }, null) || '1970-01-01T00:00:00.000Z';
         const xml = seo.feedXml({ title: `${SITE_NAME} — latest pastes`, link: `${config.baseUrl}/pastes`, description: DEFAULT_DESCRIPTION,
             language: 'en', publisher: { name: SITE_NAME, url: `${String(config.baseUrl).replace(/\/+$/, '')}/` }, updated, selfUrl, items }, { format });
-        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        // "Use my public posts for AI training": anyone whose paste is in the feed said no → noai, noimageai. The answer is
+        // part of the ETag, so a cache revalidating after someone changed their mind gets the new header, not a 304.
+        const { train } = await sendTraining(res, aiTraining, async () => listed.map((it) => it.voice));
+        const etag = `"${crypto.createHash('sha256').update(train === false ? `${xml}\nnoai` : xml).digest('hex').slice(0, 32)}"`;
         res.type(format === 'rss' ? 'application/rss+xml' : format === 'atom' ? 'application/atom+xml' : 'application/feed+json').set('Cache-Control', 'public, max-age=300').set('ETag', etag);
         const inm = req.headers && req.headers['if-none-match'];
         if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
