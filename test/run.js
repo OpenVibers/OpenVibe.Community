@@ -12,4 +12,9 @@
  * ○ and not counted as passed (openvibe-shared/test-runner).
  */
 'use strict';
-require('openvibe-shared/test-runner').main({ dir: __dirname, timeoutMs: 60000, pad: 32 });
+// The files that start Chrome run one at a time, after the others. Three of them at once beside PostgreSQL on a
+// four-core runner took 54 s and 60+ s of their 60 s (main c4e0a05, 12-31): Chrome's first page waited 11 s to start.
+const serial = /-chrome\.test\.js$|^composer\.test\.js$/;
+const options = { dir: __dirname, timeoutMs: 60000, pad: 32, serial };
+module.exports = { options };
+if (require.main === module) require('openvibe-shared/test-runner').main(options);
