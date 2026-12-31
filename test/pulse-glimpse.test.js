@@ -13,5 +13,5 @@ assert.match(js, /rootMargin: '800px 0px'/, 'loaded near the screen');
 assert.match(js, /rows\.style\.display = 'none';/, 'the rows give way to the cards (their display: grid beats [hidden])');
 assert.match(js, /feedMissing: function \(\) \{ box\.remove\(\); if \(rows\) rows\.style\.display = ''; \}/, 'and come back without a feed');
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'render', 'pages.js'), 'utf8');
-assert.match(pages, /\$\{kit\.list\(items\.slice\(0, 5\)\.map\(pulseRow\)\)\}<script src="\$\{asset\('js\/pulse-glimpse\.js'\)\}" defer><\/script><\/section>/);
+assert.match(pages, /\$\{kit\.list\(items\.slice\(0, 5\)\.map\(pulseRow\)\)\}<script src="\$\{asset\('js\/pulse-glimpse\.js'\)\}" data-ov-home-src="\$\{esc\(ovServe\.url\('ov-home\.js'\)\)\}" defer><\/script><\/section>/);
 console.log('pulse glimpse: the home shows the same feed as /pulse and the menu');
