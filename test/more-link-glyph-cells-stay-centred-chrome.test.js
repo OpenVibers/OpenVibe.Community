@@ -8,9 +8,9 @@ const { start } = require('./helpers/more-link-fixture');
     const fixture = await start();
     let browser;
     try {
-        browser = await h.launch({});
+        browser = await h.launch({ args: ['--no-proxy-server', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         for (const width of [390, 1280]) for (const scheme of ['dark', 'light']) {
-            const context = await browser.newContext(), page = await h.openPage(browser, context, { width, height: 900 });
+            const context = await browser.newContext(), page = await h.openPage(browser, context, { width, height: 900, block: ['https://openvibe.network/*'] });
             const theme = BUILTIN_THEMES.find(t => t.id === (scheme === 'light' ? 'paper' : 'vibe'));
             await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('ov_theme',${JSON.stringify(JSON.stringify({ id: theme.id, variables: theme.variables }))});localStorage.setItem('ov_display',JSON.stringify({scheme:'manual',seasonal:'off',motion:'full'}));` });
             for (const route of ['', 'paste']) {
