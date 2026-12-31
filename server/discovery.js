@@ -124,6 +124,21 @@ function llmsSections() {
     };
 }
 
+/**
+ * Whose words the crossposts among `threads` copied (forum.crosspostAuthors), for the dataset: Map String(id) → [subject],
+ * or → null for a crosspost whose chain could not be read. That one is a no and stays out; one such chain does not take
+ * the whole file down, so the batch failing is asked again one crosspost at a time. Nothing is read while the switch is off.
+ */
+async function copiedVoices(threads) {
+    if (!_aiTraining) return new Map();
+    try { return await _forum.crosspostAuthors(threads); } catch { /* below, one by one */ }
+    const out = new Map();
+    for (const t of threads.filter((x) => x && x.crosspost_of != null)) {
+        try { for (const [id, people] of await _forum.crosspostAuthors([t])) out.set(id, people); } catch { out.set(String(t.id), null); }
+    }
+    return out;
+}
+
 /** The latest public threads and text pastes in full (no NSFW, no burn-after-read, nothing gated). */
 async function llmsFullSections() {
     const { markdownToText } = require('./render/markdown');
@@ -137,10 +152,10 @@ async function llmsFullSections() {
         const recent = await _forum.recentPublic({ limit: 50 });
         // The opening post is the thread author's words (a crosspost's also the words it copied, forum.crosspostAuthors): a
         // thread with anyone in it who said no to AI training is left out.
-        const copied = _aiTraining ? await _forum.crosspostAuthors(recent) : new Map();
+        const copied = await copiedVoices(recent);
         const voices = (t) => [t.author_subject, ...(copied.get(String(t.id)) || [])];
         const may = await datasetFilter(_aiTraining, recent.flatMap(voices));
-        const threads = recent.filter((t) => voices(t).every((s) => may(s)));
+        const threads = recent.filter((t) => copied.get(String(t.id)) !== null && voices(t).every((s) => may(s)));
         sections.push({ title: 'Latest threads', pages: threads.map((t) => ({
             title: `${t.title} (${t.space_name})`, url: abs(threadPath(t.space_slug, t.slug)), text: markdownToText(t.opening, Infinity),
         })) });

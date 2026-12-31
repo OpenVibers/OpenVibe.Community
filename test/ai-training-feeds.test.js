@@ -126,6 +126,27 @@ async function start(env) {
         assert.ok(!(await s.call('/llms-full.txt')).text.includes(words));
     });
 
+    await check('a crosspost chain too long to read: that thread is a no and left out of /llms-full.txt, which still answers with the rest', async () => {
+        // 101 crossposts, each of the one before, between two spaces (the daily limit only slows people down); the last one's
+        // chain is longer than forum.crosspostAuthors reads.
+        const store = require('../server/forum/store');
+        const spaceId = async (slug) => (await s.t.db.prepare('SELECT id FROM spaces WHERE slug = ?').get(slug)).id;
+        const spaces = [await spaceId('help'), await spaceId('off-topic')];
+        let { thread: prev } = await store.createThread(s.t.db, { space_id: spaces[0], title: 'Chain root', author_subject: alex.subject_id, body_markdown: 'chain link 0' });
+        for (let i = 1; i <= 101; i++) {
+            ({ thread: prev } = await store.createThread(s.t.db, { space_id: spaces[i % 2], title: 'Chain root', author_subject: kim.subject_id, body_markdown: `chain link ${i} end`, crosspost_of: prev.id }));
+        }
+        await s.thread(alex, 'After the chain');
+        const full = await s.call('/llms-full.txt');
+        assert.strictEqual(full.status, 200, full.text.slice(0, 300));
+        assert.ok(full.text.includes('After the chain: what do you think?'), 'a thread nobody doubts is still in the dataset');
+        assert.ok(full.text.includes('chain link 100 end'), 'a chain that could be read is still in the dataset');
+        assert.ok(!full.text.includes('chain link 101 end'), 'the one that could not be read is left out');
+        const last = await s.call(`/api/v1/spaces/off-topic/threads/${prev.slug}`);
+        assert.strictEqual(last.status, 200, last.text);
+        assert.ok(noAi(last), 'and its own answer says noai');
+    });
+
     await check('a paste\'s owner turns the switch off: the same feed bytes, but the old ETag is no match and noai is sent', async () => {
         await s.turnOff(kim.subject_id, 2);
         for (const path of PASTE_FEEDS) {
