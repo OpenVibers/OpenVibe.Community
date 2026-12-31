@@ -152,7 +152,7 @@ async function refIsPublic(db, t) {
 }
 
 /** Insert a comment and keep the thread's and parent's counters in step. */
-async function insertComment(db, { thread_id, parent_id = null, reply_to_id = null, author_subject = null, anon_name = null, origin = 'user', message, attachment_ids = [], forum_item = null, via_name = null, via_by = null }) {
+async function insertComment(db, { thread_id, parent_id = null, reply_to_id = null, author_subject = null, anon_name = null, origin = 'user', message, attachment_ids = [], forum_item = null, ref_public = true, via_name = null, via_by = null }) {
     return await db.tx(async () => {
         const thread = await getThread(db, thread_id);
         const staged = await stagedAttachments(db, attachment_ids, author_subject, thread && { service: thread.ref_service, type: thread.ref_type, id: thread.ref_id });
@@ -168,7 +168,7 @@ async function insertComment(db, { thread_id, parent_id = null, reply_to_id = nu
         const comment = await getComment(db, info.lastInsertRowid);
         await forumLinks.syncComment(db, comment, forum_item);
         const cthread = await db.prepare('SELECT * FROM comment_threads WHERE id = ?').get(thread_id);
-        if (cthread) await require('../events').commentCreated(comment, cthread, { itemPublic: await refIsPublic(db, cthread) });   // community.comment.created
+        if (cthread) await require('../events').commentCreated(comment, cthread, { itemPublic: ref_public === true && await refIsPublic(db, cthread) });   // community.comment.created; ref_public: the caller's item check
         // forum_item is Network's answer just now (comments/service.js add): announced only while the item is public.
         if (cthread) await require('../events').achievementChanged(cthread, { itemPublic: !!forum_item });
         return comment;

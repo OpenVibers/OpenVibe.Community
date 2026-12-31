@@ -124,6 +124,26 @@ async function aroundThreadState(spaceSlug, externalKey, fetchImpl = globalThis.
     return state === 'public' && item ? 'public' : state === 'unavailable' ? 'unavailable' : 'refused';
 }
 
+/**
+ * Whether a forum post may still be shown for the item its thread is about, as the forum's own post gate asks it
+ * (forum/service.js postFor): a Live VOD/clip or Pics picture thread while that product lists the item as public, an
+ * Around OpenVibe thread while Network's feed does (aroundThreadPublic); a post that is not there is not public. Every
+ * other thread is not this check's to decide. A failed lookup hides. The comment threads opened on a post ask it
+ * (comments/service.js checkCommunityRef and add), so a post the forum calls missing is missing there too.
+ */
+async function postItemPublic(db, postId, fetchImpl = globalThis.fetch) {
+    if (!/^\d{1,15}$/.test(String(postId))) return false;
+    const row = await db.prepare(`SELECT t.external_key, s.slug AS space_slug FROM posts p JOIN threads t ON t.id = p.thread_id
+        JOIN spaces s ON s.id = t.space_id WHERE p.id = ?`).get(Number(postId));
+    if (!row) return false;
+    const key = row.external_key ? String(row.external_key) : '';
+    if (/^(live:(vod|clip)|pics:picture):/.test(key)) {
+        const [service, type, ...rest] = key.split(':');
+        if (!await publicExternalItem({ service, type, id: rest.join(':') }, fetchImpl)) return false;
+    }
+    return await aroundThreadPublic(row.space_slug, key, fetchImpl);
+}
+
 async function eligiblePaste(db, thread) {
     if (thread.ref_service !== 'community' || thread.ref_type !== 'paste') return null;
     return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}`)
@@ -201,4 +221,4 @@ async function followPaste(db, slug) {
         .run(slug, `community:paste:${slug}`);
 }
 
-module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, aroundThreadState, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };
+module.exports = { BOARDS, boardOf, publicExternalItem, publicFeedItem, feedItemState, achievementPublicNow, aroundThreadPublic, aroundThreadState, postItemPublic, ensureForumThread, syncComment, updatePost, hidePasteThread, followPaste };
