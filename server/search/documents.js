@@ -28,6 +28,7 @@ const crypto = require('crypto');
 const config = require('../config');
 const events = require('../events');
 const { aroundThreadState } = require('../comments/forum-links');
+const { adultsOnly } = require('../forum/labels');
 
 const SCAN_MS = 60 * 1000;
 const REFRESH_MS = 60 * 60 * 1000;
@@ -103,7 +104,8 @@ function createSearchDocuments({ db, fetchImpl = globalThis.fetch, pageSize = PA
         if (around !== 'public') return { deleted: true };
         const posts = await db.prepare('SELECT body_markdown, is_opening FROM posts WHERE thread_id = ? AND deleted_at IS NULL ORDER BY is_opening DESC, id ASC').all(t.id);
         const opening = posts.find((p) => p.is_opening);
-        const facets = { space: t.space_slug, kind: t.kind || 'discussion', replies: Number(t.reply_count) || 0, score: Number(t.score) || 0 };
+        const facets = { space: t.space_slug, kind: t.kind || 'discussion', replies: Number(t.reply_count) || 0, score: Number(t.score) || 0,
+            adults_only: adultsOnly(t.content_labels) };
         if (t.status) facets.status = String(t.status).slice(0, 200);
         if (t.category_slug) facets.category = t.category_slug;
         if (t.crosspost_of) facets.crosspost = true;

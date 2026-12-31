@@ -29,6 +29,11 @@ function labelsOf(row) {
     return { labels: pick(raw && raw.labels), suggested: pick(raw && raw.suggested) };
 }
 
+/** The same applied labels that leave view references and counts off a thread card. */
+function adultsOnly(row) {
+    return labelsOf(row).labels.some((label) => label === '18+' || label === 'nudity');
+}
+
 /** The shape to store. */
 const shape = (labels, suggested = []) => ({ labels: [...new Set((labels || []).filter(isLabel))], suggested: [...new Set((suggested || []).filter(isLabel))] });
 
@@ -38,4 +43,4 @@ function confirmed(current, labels) {
     return { labels: [...labels], suggested: now.suggested.filter((l) => !labels.includes(l)) };
 }
 
-module.exports = { LABELS, isLabel, parseLabels, labelsOf, shape, confirmed };
+module.exports = { LABELS, isLabel, parseLabels, labelsOf, adultsOnly, shape, confirmed };
