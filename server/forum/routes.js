@@ -40,7 +40,7 @@ const { ApiError } = require('../http/v1');
 const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
-const { pageTraining, sendTraining } = require('../identity/ai-training');
+const { readTraining, sendTraining } = require('../identity/ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
 
 function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, aiTraining = null, terms = null }) {
@@ -346,11 +346,14 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         }
         // Opened (counted) only when everyone may read it: not members-only, not in a closed place, not for adults.
         const openView = threadCounted(out.thread, out.space) ? openRefFor(threadRef(out.thread), viewOwnerOf(out.thread)) : null;
-        out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
         // "Use my public posts for AI training": anyone on this page who said no (or could not be read) makes it say noai.
-        // The page stays public and indexable. Asked last, after every other lookup and right before sending, so an
-        // answer that came in meanwhile (during the achievement check too) is the one used.
-        const signal = await pageTraining(aiTraining, () => forum.voicesOn(out));
+        // The page stays public and indexable. Whose words are on it (crossposts' authors, paste owners) and their answers
+        // are read first; the achievement check stays the last lookup, so an item withdrawn meanwhile (during those
+        // reads too) withholds the page; then, with nothing more awaited, a newer answer that came in during the check
+        // is applied before rendering.
+        const training = await readTraining(aiTraining, () => forum.voicesOn(out));
+        out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
+        const signal = training();
         const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }

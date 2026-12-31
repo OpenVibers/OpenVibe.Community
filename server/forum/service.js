@@ -1232,8 +1232,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * The achievement card over a thread's page, from the page's last lookup (the route asks it after everything
-         * else but the AI training answer, which is read after it, right before sending): an answer that withdrew the
-         * item (404) or could not be had (503) withholds the whole page.
+         * else, the AI training answers included; a newer answer that came in during it is applied after, with nothing
+         * more awaited): an answer that withdrew the item (404) or could not be had (503) withholds the whole page.
          */
         async achievement(v, spaceSlug, threadSlug) {
             const { thread } = await threadFor(v, spaceSlug, threadSlug);

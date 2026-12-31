@@ -19,7 +19,8 @@ const { boot, check, done } = require('./helpers/app');
     const cardFor = (service, type, id) => service === 'quest' ? questCard() : ({ id: `f:${service}:${type}:${id}`, title: 'Reached level 2',
         url: `https://openvibe.${service}/${type}s/${id}`, site: service, site_name: service, kind: 'game', subject, by: 'Player', at: new Date().toISOString(),
         achievements: [{ id: `${type}-${id}`, kind: type, title: `${service} ${type}`, image: null, rewards: ['Badge'], url: `https://openvibe.${service}/${type}s/${id}` }] });
-    const t = await boot({ appOpts: { commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } }, fetchImpl: async (url, options) => {
+    // "Use my public posts for AI training" on, so a thread page reads whose words are on it (forum.voicesOn).
+    const t = await boot({ env: { COMMUNITY_AI_TRAINING: '1' }, appOpts: { commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } }, fetchImpl: async (url, options) => {
         if (String(url).includes('/api/v1/feed/items/ref')) {
             const q = new URL(url).searchParams, key = `${q.get('service')}:${q.get('type')}:${q.get('id')}`;
             let now = state.get(key) || 'public';
@@ -166,6 +167,37 @@ const { boot, check, done } = require('./helpers/app');
             assert.strictEqual((await call(`/api/v1/comments/threads/${thread.id}`)).status, 404);
             assert.strictEqual((await call(`/api/v1/spaces/around/threads/${forumSlug}`)).status, 404);
             state.delete(questKey);
+        });
+        await check('withdraw-during-voices', async () => {
+            // The thread page reads whose words are on it (and their AI training answers) before its last achievement
+            // lookup: an item withdrawn (or unanswerable) while those reads are under way still withholds the page.
+            const forum = t.app.locals.forum;
+            const hold = () => {
+                const orig = forum.voicesOn;
+                let reached, open;
+                const at = new Promise((r) => { reached = r; });
+                const gate = new Promise((r) => { open = r; });
+                forum.voicesOn = async (...a) => { reached(); await gate; return orig.apply(forum, a); };
+                return { at, release: () => { forum.voicesOn = orig; open(); } };
+            };
+            const during = async (mode) => {
+                const h = hold();
+                const pending = call(`/forum/around/${forumSlug}`);
+                await h.at;
+                if (mode) state.set(questKey, mode);
+                h.release();
+                try { return await pending; } finally { state.delete(questKey); }
+            };
+            const shown = await during(null);
+            assert.strictEqual(shown.status, 200, shown.text.slice(0, 200));
+            assert.ok(shown.text.includes('Well done on those quests!') && shown.text.includes('data-ov-achievement-card'), 'unchanged public: the reply and the card');
+            const withdrawn = await during('refused');
+            assert.strictEqual(withdrawn.status, 404, 'withdrawn while the voices were read: the page is withheld');
+            assert.ok(!withdrawn.text.includes('Well done on those quests!'), 'no saved reply after a withdrawal');
+            assert.ok(!withdrawn.text.includes('data-ov-achievement-card'), 'no card after a withdrawal');
+            const down = await during('unavailable');
+            assert.strictEqual(down.status, 503, 'Network unanswerable meanwhile: 503, not the page');
+            assert.ok(!down.text.includes('Well done on those quests!') && !down.text.includes('data-ov-achievement-card'), 'nothing shown while Network cannot answer');
         });
         await check('undo-refresh-requires-current-public-item', async () => {
             const undoOnce = async (prepare, expected, label) => {

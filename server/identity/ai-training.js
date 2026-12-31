@@ -43,14 +43,34 @@ function createCommunityAiTraining({ config, fetchImpl = globalThis.fetch, log =
  * function naming them; a failure there, or in the reader, is a no, never "nobody".
  */
 async function pageTraining(reader, who) {
-    if (!reader) return {};
+    return (await readTraining(reader, who))();
+}
+
+/**
+ * pageTraining in two steps, for a page that still has a lookup to make after the answers are read (a thread page's
+ * achievement check, which must stay its last word on whether the page is shown): it names the people and asks the
+ * reader now, and → a function that, called right before rendering, gives the signal without asking again, with every
+ * newer answer the reader learned meanwhile (a network.ai_training.changed event, by its revision) applied. It only
+ * narrows: a newer no makes it a no, a newer yes after a no changes nothing.
+ */
+async function readTraining(reader, who) {
+    if (!reader) return () => ({});
+    let people;
     try {
-        const people = [...new Set((await who()).filter((s) => typeof s === 'string' && s))];
-        if (!people.length) return { train: true };
-        return { train: (await reader.filter(people)).length === people.length };
+        people = [...new Set((await who()).filter((s) => typeof s === 'string' && s))];
+        if (!people.length) return () => ({ train: true });
+        if ((await reader.filter(people)).length !== people.length) return () => ({ train: false });
     } catch {
-        return { train: false };
+        return () => ({ train: false });
     }
+    return () => {
+        if (typeof reader.known !== 'function') return { train: true };
+        try {
+            return { train: people.every((s) => { const k = reader.known(s); return !!k && k.useForTraining === true; }) };
+        } catch {
+            return { train: false };
+        }
+    };
 }
 
 /**
@@ -74,4 +94,4 @@ async function datasetFilter(reader, subjects) {
     return (subject) => !subject || allowed.has(subject);
 }
 
-module.exports = { createCommunityAiTraining, pageTraining, sendTraining, datasetFilter, EVENT_TYPE };
+module.exports = { createCommunityAiTraining, pageTraining, readTraining, sendTraining, datasetFilter, EVENT_TYPE };
