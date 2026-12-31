@@ -375,7 +375,7 @@ function pulseShelf(items) {
     // Match /pulse and the navbar's addresses, using this site's installed Shared assets.
     const siblings = JSON.stringify(Object.fromEntries(['items.js', 'items.css', 'ov-composer.js'].map(name => [name, ovServe.url(name)])));
     return `<section class="cm-sec" id="pulse" aria-labelledby="h-pulse" data-ov-sibling="${esc(siblings)}">${shelfHead('h-pulse', 'Across OpenVibe', { href: '/pulse', label: 'All of Pulse' })}
-${kit.list(items.slice(0, 5).map(pulseRow))}<script src="${asset('js/pulse-glimpse.js')}" defer></script></section>`;
+${kit.list(items.slice(0, 5).map(pulseRow))}<script src="${asset('js/pulse-glimpse.js')}" data-ov-home-src="${esc(ovServe.url('ov-home.js'))}" defer></script></section>`;
 }
 
 /** The API, read once: folded, with the two samples to copy. */

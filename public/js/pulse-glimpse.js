@@ -4,6 +4,8 @@
    the server drew stay for a reader without script, and stay if the feed does not answer. */
 (function () {
   'use strict';
+  // The server names its pinned Shared copy on this script, just as it does on /pulse.
+  var homeSrc = document.currentScript && document.currentScript.getAttribute('data-ov-home-src');
   var section = document.getElementById('pulse');
   if (!section) return;
   var rows = section.querySelector('.ovk-list');
@@ -56,7 +58,10 @@
   function load() {
     if (window.OpenVibeHome) { draw(); return; }
     var sc = document.querySelector('script[data-ov-home]');
-    if (!sc) { sc = document.createElement('script'); sc.src = '/shared/ov-home.js'; sc.async = true; sc.setAttribute('data-ov-home', '1'); document.head.appendChild(sc); }
+    if (!sc) {
+      if (!homeSrc) return; // No printed version: leave the server's rows alone.
+      sc = document.createElement('script'); sc.src = homeSrc; sc.async = true; sc.setAttribute('data-ov-home', '1'); document.head.appendChild(sc);
+    }
     sc.addEventListener('load', draw, { once: true });
   }
   if (typeof IntersectionObserver !== 'function') { load(); return; }
