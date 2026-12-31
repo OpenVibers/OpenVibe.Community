@@ -98,6 +98,34 @@ async function start(env) {
         assert.ok(!noAi(await s.call('/forum/showcase/feed.xml')));
     });
 
+    await check('a crosspost of a thread by a person who said no carries their title and words: noai on it, its feeds, a crosspost of it, and out of /llms-full.txt', async () => {
+        const words = 'Dana on help: what do you think?';
+        const original = await s.thread(dana, 'Dana on help', 'help');
+        const crosspost = async (who, space, slug, to) => {
+            const r = await s.call(`/api/v1/spaces/${space}/threads/${slug}/crosspost`, { method: 'POST', who, json: { to } });
+            assert.strictEqual(r.status, 201, r.text);
+            return r.json().thread.slug;
+        };
+        const copy = await crosspost(kim, 'help', original, 'off-topic');
+        const again = await crosspost(alex, 'off-topic', copy, 'general');
+        const paths = [`/forum/off-topic/${copy}`, `/api/v1/spaces/off-topic/threads/${copy}`, `/forum/off-topic/${copy}/feed.xml`, '/forum/off-topic/feed.xml',
+            `/forum/general/${again}`, `/api/v1/spaces/general/threads/${again}`, `/forum/general/${again}/feed.xml`];
+        for (const path of paths) {
+            const r = await s.call(path);
+            assert.strictEqual(r.status, 200, `${path}: ${r.text}`);
+            assert.ok(r.text.includes('Dana on help'), `${path}: carries dana's title`);
+            assert.ok(noAi(r), `${path}: ${r.headers.get('x-robots-tag')}`);
+        }
+        const full = await s.call('/llms-full.txt');
+        assert.ok(!full.text.includes(words), 'dana\'s words are not in the dataset through a crosspost');
+        assert.ok(full.text.includes('Everybody on: what do you think?'), 'the others still are');
+        // The original deleted: the copies keep its words, so they keep the answer.
+        const del = await s.call(`/api/v1/spaces/help/threads/${original}`, { method: 'DELETE', who: dana, json: {} });
+        assert.ok(del.status < 300, del.text);
+        for (const path of [`/api/v1/spaces/off-topic/threads/${copy}`, `/forum/general/${again}/feed.xml`]) assert.ok(noAi(await s.call(path)), `${path} after the original was deleted`);
+        assert.ok(!(await s.call('/llms-full.txt')).text.includes(words));
+    });
+
     await check('a paste\'s owner turns the switch off: the same feed bytes, but the old ETag is no match and noai is sent', async () => {
         await s.turnOff(kim.subject_id, 2);
         for (const path of PASTE_FEEDS) {

@@ -135,9 +135,12 @@ async function llmsFullSections() {
     const { datasetFilter } = require('./identity/ai-training');
     if (_forum) {
         const recent = await _forum.recentPublic({ limit: 50 });
-        // The opening post is the thread author's words; a person who said no to AI training is left out.
-        const may = await datasetFilter(_aiTraining, recent.map((t) => t.author_subject));
-        const threads = recent.filter((t) => may(t.author_subject));
+        // The opening post is the thread author's words (a crosspost's also the words it copied, forum.crosspostAuthors): a
+        // thread with anyone in it who said no to AI training is left out.
+        const copied = _aiTraining ? await _forum.crosspostAuthors(recent) : new Map();
+        const voices = (t) => [t.author_subject, ...(copied.get(String(t.id)) || [])];
+        const may = await datasetFilter(_aiTraining, recent.flatMap(voices));
+        const threads = recent.filter((t) => voices(t).every((s) => may(s)));
         sections.push({ title: 'Latest threads', pages: threads.map((t) => ({
             title: `${t.title} (${t.space_name})`, url: abs(threadPath(t.space_slug, t.slug)), text: markdownToText(t.opening, Infinity),
         })) });
