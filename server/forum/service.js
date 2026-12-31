@@ -281,6 +281,8 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         const space = thread ? await store.getSpaceById(db, thread.space_id) : null;
         if (!post || !thread || !space || post.deleted_at) fail(404, 'post.not_found', 'No such post');
         if (!await mappedItemPublic(thread)) fail(404, 'post.not_found', 'No such post');
+        // Around OpenVibe: as threadFor, the post follows its feed item (a quote, a rating or the history would show it).
+        if (!await aroundPublic(thread, space.slug)) fail(404, 'post.not_found', 'No such post');
         // A post in a staff space looks exactly like a missing one (not space.not_found, which would confirm it).
         try { await spaceFor(v, space.slug); } catch (err) { if (err.status === 404) fail(404, 'post.not_found', 'No such post'); throw err; }
         return { post, thread, space };
