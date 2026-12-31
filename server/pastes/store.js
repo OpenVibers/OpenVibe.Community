@@ -300,18 +300,26 @@ const AUDIENCE_VISIBILITY = { public: 'public', link: 'unlisted', people: 'priva
  * Undo: the paste is back as it was. The share row is the authority on its audience, and a change made in the share
  * sheet while the paste was deleted could not reach pastes.visibility (sharing.js skips a deleted row), so it is
  * applied now, as sharing.js's onAudienceChange would have. Its Pastes board thread comes back only if the paste is then public (as updatePaste decides).
+ * A picture the unsafe-image review still hides (or has not finished) is the exception: its share row may say public
+ * only because the review could not close it (closeShares failed), so Undo keeps the paste private and closes that row
+ * as the review would have; an error there fails the Undo rather than publishing the picture.
  */
 async function unhide(db, id) {
+    const review = require('./review');
     return await db.tx(async () => {
         const n = (await db.prepare(`UPDATE pastes SET deleted_at = NULL, purge_after = NULL, updated_at = ov_now() WHERE id = ? AND deleted_at IS NOT NULL AND purge_after IS NOT NULL`).run(id)).changes;
         let back = n ? await getById(db, id) : null;
         const share = back ? await db.prepare("SELECT audience FROM shares WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").get(back.slug) : null;
+        const held = review.reviewHidden(back);
         const wanted = share && AUDIENCE_VISIBILITY[share.audience];
-        if (wanted && wanted !== back.visibility) {
+        if (held && share && share.audience !== 'private') {
+            // Pending keeps its people for a clearing retry (as the review's failure path does); hidden or quarantined loses them.
+            await (back.review_status === 'pending' ? review.closeAudience : review.closeShares)(db, back);
+        } else if (!held && wanted && wanted !== back.visibility) {
             await db.prepare('UPDATE pastes SET visibility = ?, hand_audience = ? WHERE id = ?').run(wanted, share.audience, id);
             back = await getById(db, id);
         }
-        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read);
+        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read && !held);
         return back;
     });
 }
