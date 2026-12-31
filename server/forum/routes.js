@@ -40,7 +40,7 @@ const { ApiError } = require('../http/v1');
 const { renderMarkdown } = require('../render/markdown');
 const { spacePath, threadPath, legacyForumPath } = require('./paths');
 const { draftPrefill } = require('./prefill');
-const { pageTraining } = require('../identity/ai-training');
+const { pageTraining, sendTraining } = require('../identity/ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
 
 function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetch, mediaViews = null, aiTraining = null, terms = null }) {
@@ -172,15 +172,21 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         } catch (err) { failPage(req, res, err, next); }
     }));
 
-    // RSS of the latest threads, overall and per public space (openvibe-shared/seo feedXml).
-    const threadFeed = async (res, space) => res.type('application/rss+xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(seo.feedXml({
-        title: space ? `${SITE_NAME} — ${space.name}` : `${SITE_NAME} — latest threads`,
-        link: `${config.baseUrl}${space ? spacePath(space.slug) : '/forum'}`,
-        description: space ? (space.description || space.name) : 'New threads in the public forums of OpenVibe.Community.',
-        language: 'en',
-        selfUrl: `${config.baseUrl}${space ? spacePath(space.slug) : '/forum'}/feed.xml`,
-        items: discovery.threadFeedItems(await forum.recentPublic({ limit: 30, ...(space ? { space: space.slug } : {}) })),
-    }, { format: 'rss' }));
+    // RSS of the latest threads, overall and per public space (openvibe-shared/seo feedXml). Each item is a thread's
+    // title and opening post, the thread author's words: anyone of them who said no to AI training → noai, noimageai.
+    const threadFeed = async (res, space) => {
+        const threads = await forum.recentPublic({ limit: 30, ...(space ? { space: space.slug } : {}) });
+        const xml = seo.feedXml({
+            title: space ? `${SITE_NAME} — ${space.name}` : `${SITE_NAME} — latest threads`,
+            link: `${config.baseUrl}${space ? spacePath(space.slug) : '/forum'}`,
+            description: space ? (space.description || space.name) : 'New threads in the public forums of OpenVibe.Community.',
+            language: 'en',
+            selfUrl: `${config.baseUrl}${space ? spacePath(space.slug) : '/forum'}/feed.xml`,
+            items: discovery.threadFeedItems(threads),
+        }, { format: 'rss' });
+        await sendTraining(res, aiTraining, async () => threads.map((t) => t.author_subject));
+        return res.type('application/rss+xml').set('Cache-Control', cache.htmlHeaders({ maxAge: 300 })).send(xml);
+    };
 
     router.get('/forum/feed.xml', wrap(async (_req, res) => threadFeed(res, null)));
 
@@ -195,6 +201,8 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         try {
             const out = await forum.threadFeed(req.viewer, req.params.space, req.params.slug);
             const base = `${config.baseUrl}${threadPath(out.space.slug, out.thread.slug)}`;
+            // The thread's title (its author's words) heads every item, then each post's words.
+            await sendTraining(res, aiTraining, async () => [out.thread.author_subject, ...out.posts.map((p) => p.author_subject)]);
             // A private or members-only thread's feed is the member's own: never kept by Cloudflare or a proxy.
             res.type('application/rss+xml').set('Cache-Control', out.shared ? cache.htmlHeaders({ maxAge: 300 }) : 'private, no-store').send(seo.feedXml({
                 title: `${SITE_NAME} — ${out.thread.title}`,

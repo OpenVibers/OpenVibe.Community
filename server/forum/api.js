@@ -50,11 +50,12 @@ const multer = require('multer');
 const contracts = require('openvibe-contracts');
 const { ALT_SOURCES } = require('./service');
 const { run, serviceCap, serviceAnyCap, jsonBody, fail } = require('../http/v1');
+const { sendTraining } = require('../identity/ai-training');
 
 const POST = 'community.post.create';
 const MOD = 'community.comment.moderate';
 
-function createSpacesApi({ forum, viewers, limits }) {
+function createSpacesApi({ forum, viewers, limits, aiTraining = null }) {
     const router = express.Router();
     router.use(contracts.http.middleware());
     router.use(viewers.middleware());
@@ -97,7 +98,12 @@ function createSpacesApi({ forum, viewers, limits }) {
     router.put('/:space/threads/:slug/status', configure, spaceMod, jsonBody, run(async (req) => await forum.setThreadStatus(req.viewer, p(req).space, p(req).slug, req.body || {})));
     router.post('/:space/threads/:slug/crosspost', write, limits('community.thread.crosspost', { minute: 10, hour: 60 }), jsonBody, run(async (req) => await forum.crosspost(req.viewer, p(req).space, p(req).slug, req.body || {}), 201));
     router.post('/:space/threads', write, limits('community.thread.create', { minute: 10, hour: 60 }), jsonBody, run(async (req) => await forum.createThread(req.viewer, p(req).space, req.body || {}), 201));
-    router.get('/:space/threads/:slug', run(async (req) => await forum.getThread(req.viewer, p(req).space, p(req).slug, req.query)));
+    router.get('/:space/threads/:slug', run(async (req, res) => {
+        const out = await forum.getThread(req.viewer, p(req).space, p(req).slug, req.query);
+        // "Use my public posts for AI training": anyone whose words are in this answer said no → noai, noimageai, as the page.
+        await sendTraining(res, aiTraining, () => forum.voicesOn(out));
+        return out;
+    }));
     router.delete('/:space/threads/:slug', writeOrMod, editThread, jsonBody, run(async (req) => await forum.deleteThread(req.viewer, p(req).space, p(req).slug, req.body || {})));
     router.post('/:space/threads/:slug/posts', write, limits('community.post.create', { minute: 20, hour: 300 }), jsonBody, run(async (req) => await forum.reply(req.viewer, p(req).space, p(req).slug, req.body || {}), 201));
     router.post('/:space/threads/:slug/votes', write, limits('community.thread.vote', { minute: 120, hour: 1200 }), jsonBody, run(async (req) => await forum.voteThread(req.viewer, p(req).space, p(req).slug, req.body || {})));

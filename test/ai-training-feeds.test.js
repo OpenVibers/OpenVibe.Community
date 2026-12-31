@@ -1,0 +1,152 @@
+'use strict';
+/**
+ * "Use my public posts for AI training" beyond the thread page (server/identity/ai-training.js sendTraining), with
+ * COMMUNITY_AI_TRAINING on: the thread JSON API, the forum RSS feeds (all threads, one space, one thread) and the paste
+ * RSS/Atom/JSON feeds say X-Robots-Tag noai, noimageai when anyone whose words are in them said no, and nothing while
+ * everybody said yes. A paste feed's ETag changes with the answer, so a cache cannot keep the old header by a 304.
+ * Network not answering is a no. With the switch off (the default) nothing is asked and nothing changes.
+ */
+const assert = require('assert');
+const { ids } = require('openvibe-contracts');
+const { signDeliveryHeaders } = require('openvibe-sdk/events');
+const { boot, check, done } = require('./helpers/app');
+
+const SECRET = `whsec_${'cd'.repeat(32)}`;
+
+const LIMITS = { forumLimits: { threads: { cooldownSec: 0, perMinute: 1000 }, posts: { cooldownSec: 0, perMinute: 1000 }, threadsPerDay: 1000 } };
+const PASTE_FEEDS = ['/feed.xml', '/feed.atom', '/feed.json'];
+const noAi = (r) => /noai, noimageai/.test(r.headers.get('x-robots-tag') || '');
+
+async function start(env) {
+    process.env.COMMUNITY_EVENTS_SECRET = SECRET;
+    const t = await boot({ authority: 'community', appOpts: LIMITS, env });
+    let n = 40;
+    const person = (username) => {
+        const u = t.network.addUser({ network_user_id: n++, username, display_name: username });
+        return { ...u, jwt: t.network.sign({ id: u.network_user_id, subject_id: u.subject_id, username, display_name: username, role: 'user' }) };
+    };
+    const call = (path, { method = 'GET', who, json, headers = {} } = {}) => t.get(path, {
+        method, headers: { ...(json ? { 'content-type': 'application/json' } : {}), ...headers }, body: json ? JSON.stringify(json) : undefined,
+        cookies: who ? [`ov_token=${who.jwt}`] : [],
+    });
+    const thread = async (who, title, space = 'general') => {
+        const r = await call(`/api/v1/spaces/${space}/threads`, { method: 'POST', who, json: { title, body: `${title}: what do you think?` } });
+        assert.strictEqual(r.status, 201, r.text);
+        return r.json().thread.slug;
+    };
+    const reply = async (who, slug, body) => {
+        const r = await call(`/api/v1/spaces/general/threads/${slug}/posts`, { method: 'POST', who, json: { body } });
+        assert.strictEqual(r.status, 201, r.text);
+    };
+    const paste = async (who, content) => {
+        const r = await call('/api/pastes', { method: 'POST', who, json: { content } });
+        assert.ok(r.status < 300, r.text);
+        require('../server/pastes/catalog').reset();   // the latest-pastes window is held 2 s
+    };
+    // network.ai_training.changed, as Events delivers it (server/pulse/consumer.js).
+    const turnOff = async (subject, revision) => {
+        const event = { event_id: ids.newId('event'), event_type: 'network.ai_training.changed', version: 1, source: 'network', visibility: 'internal',
+            timestamp: new Date().toISOString(), actor: { type: 'user', id: subject }, subject: { type: 'user', id: subject },
+            payload: { subject_id: subject, revision, use_for_training: false } };
+        const body = JSON.stringify({ event, seq: 1 });
+        const r = await fetch(`${t.base}/internal/events`, { method: 'POST', body, headers: { 'content-type': 'application/json', ...signDeliveryHeaders(body, SECRET) } });
+        assert.strictEqual((await r.json()).outcome, 'ai_training:applied');
+    };
+    return { t, person, call, thread, reply, paste, turnOff };
+}
+
+(async () => {
+    let s = await start({ COMMUNITY_AI_TRAINING: '1' });
+    const alex = s.person('alex'), kim = s.person('kim'), dana = s.person('dana');
+    s.t.network.aiTraining.people.set(dana.subject_id, { use: false, revision: 1 });
+    const open = await s.thread(alex, 'Everybody on');
+    await s.reply(kim, open, 'agreed');
+    await s.paste(kim, 'kim wrote this');
+
+    let etags;
+    await check('everybody on: the thread JSON and every feed say nothing about AI training', async () => {
+        for (const path of [`/api/v1/spaces/general/threads/${open}`, '/forum/feed.xml', '/forum/general/feed.xml', `/forum/general/${open}/feed.xml`, ...PASTE_FEEDS]) {
+            const r = await s.call(path);
+            assert.strictEqual(r.status, 200, `${path}: ${r.text}`);
+            assert.ok(!noAi(r), `${path}: ${r.headers.get('x-robots-tag')}`);
+        }
+        assert.ok(s.t.network.aiTraining.checks.flat().includes(alex.subject_id), 'Network was asked');
+        etags = {};
+        for (const path of PASTE_FEEDS) etags[path] = (await s.call(path)).headers.get('etag');
+    });
+
+    await check('a reply by a person who said no: the thread JSON and that thread\'s feed say noai; the thread lists do not', async () => {
+        await s.reply(dana, open, 'my two cents');
+        const api = await s.call(`/api/v1/spaces/general/threads/${open}`);
+        assert.strictEqual(api.status, 200);
+        assert.ok(noAi(api), `api: ${api.headers.get('x-robots-tag')}`);
+        assert.ok(api.json().posts.some((p) => /my two cents/.test(p.body_markdown || p.body_html || '')), 'the answer is still whole');
+        const feed = await s.call(`/forum/general/${open}/feed.xml`);
+        assert.ok(feed.text.includes('my two cents') && noAi(feed), `thread feed: ${feed.headers.get('x-robots-tag')}`);
+        assert.ok(!/noindex/.test(feed.headers.get('x-robots-tag')), 'never noindex');
+        // The thread lists carry only titles and opening posts: alex's words.
+        assert.ok(!noAi(await s.call('/forum/feed.xml')));
+        assert.ok(!noAi(await s.call('/forum/general/feed.xml')));
+    });
+
+    await check('a thread by a person who said no: the site\'s and its space\'s thread feeds say noai, another space\'s does not', async () => {
+        await s.thread(dana, 'Dana asks');
+        for (const path of ['/forum/feed.xml', '/forum/general/feed.xml']) {
+            const r = await s.call(path);
+            assert.ok(r.text.includes('Dana asks') && noAi(r), `${path}: ${r.headers.get('x-robots-tag')}`);
+        }
+        assert.ok(!noAi(await s.call('/forum/showcase/feed.xml')));
+    });
+
+    await check('a paste\'s owner turns the switch off: the same feed bytes, but the old ETag is no match and noai is sent', async () => {
+        await s.turnOff(kim.subject_id, 2);
+        for (const path of PASTE_FEEDS) {
+            const r = await s.call(path, { headers: { 'if-none-match': etags[path] } });
+            assert.strictEqual(r.status, 200, `${path}: a cache must not keep the old header by a 304`);
+            assert.ok(noAi(r), `${path}: ${r.headers.get('x-robots-tag')}`);
+        }
+    });
+
+    await check('a paste by a person who said no: /feed.xml, /feed.atom and /feed.json say noai, with a new ETag', async () => {
+        await s.paste(dana, 'dana wrote this');
+        for (const path of PASTE_FEEDS) {
+            const r = await s.call(path, { headers: { 'if-none-match': etags[path] } });
+            assert.strictEqual(r.status, 200, `${path}: the old ETag is not a match any more`);
+            assert.ok(r.text.includes('dana wrote this'), path);
+            assert.ok(noAi(r), `${path}: ${r.headers.get('x-robots-tag')}`);
+            assert.ok(!r.text.includes(dana.subject_id), `${path}: the owner's id is not printed`);
+            const again = await s.call(path, { headers: { 'if-none-match': r.headers.get('etag') } });
+            assert.strictEqual(again.status, 304);
+            assert.ok(noAi(again), `${path}: the 304 says it too`);
+        }
+    });
+
+    await check('Network not answering for a new person is a no on the thread JSON and the feeds', async () => {
+        const eve = s.person('eve');
+        s.t.network.aiTraining.down = true;
+        try {
+            const slug = await s.thread(eve, 'Eve asks', 'showcase');
+            const api = await s.call(`/api/v1/spaces/showcase/threads/${slug}`);
+            assert.strictEqual(api.status, 200, 'still answered');
+            assert.ok(noAi(api));
+            assert.ok(noAi(await s.call('/forum/showcase/feed.xml')));
+        } finally { s.t.network.aiTraining.down = false; }
+    });
+    await s.t.close();
+
+    s = await start({ COMMUNITY_AI_TRAINING: '' });
+    await check('switch off (the default): nothing is asked, a person who said no changes no header', async () => {
+        const lee = s.person('lee');
+        s.t.network.aiTraining.people.set(lee.subject_id, { use: false, revision: 1 });
+        const slug = await s.thread(lee, 'Lee asks');
+        await s.paste(lee, 'lee wrote this');
+        for (const path of [`/api/v1/spaces/general/threads/${slug}`, '/forum/feed.xml', '/forum/general/feed.xml', `/forum/general/${slug}/feed.xml`, ...PASTE_FEEDS]) {
+            const r = await s.call(path);
+            assert.strictEqual(r.status, 200, path);
+            assert.strictEqual(r.headers.get('x-robots-tag'), null, path);
+        }
+        assert.deepStrictEqual(s.t.network.aiTraining.checks, []);
+    });
+    await s.t.close();
+    done();
+})().catch((err) => { console.error(err); process.exit(1); });

@@ -11,10 +11,15 @@
  *
  *   a thread page   noai, noimageai (robots meta and X-Robots-Tag) when anyone whose words stand on that page said no
  *                   (server/forum/routes.js); it stays public, indexable and in the sitemap
+ *   the thread JSON  the same answer as an X-Robots-Tag on GET /api/v1/spaces/:space/threads/:slug (server/forum/api.js)
+ *   the feeds        X-Robots-Tag noai, noimageai on /forum/feed.xml, /forum/:space/feed.xml, a thread's feed.xml
+ *                   (server/forum/routes.js) and /feed.xml, /feed.atom, /feed.json (server/app.js) when anyone whose
+ *                   words are in that feed said no
  *   /llms-full.txt  their threads and pastes are left out, asked again right before it is built (server/discovery.js)
  */
 const { serviceAuth } = require('openvibe-contracts');
 const { createAiTraining } = require('openvibe-sdk/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 
 const EVENT_TYPE = 'network.ai_training.changed';
 
@@ -49,6 +54,16 @@ async function pageTraining(reader, who) {
 }
 
 /**
+ * pageTraining for a response with no robots meta (a feed, the JSON API): on a no, X-Robots-Tag gets noai, noimageai
+ * beside whatever it already says. Call it right before sending, so the newest answer is the one used. → the signal.
+ */
+async function sendTraining(res, reader, who) {
+    const signal = await pageTraining(reader, who);
+    if (signal.train === false) noTraining(res);
+    return signal;
+}
+
+/**
  * For a dataset build (/llms-full.txt): → (subject) => may this person's words go in? Asked with { refresh: true }
  * right before. With no reader everybody may (the default); a row nobody owns (AI, system) may.
  */
@@ -59,4 +74,4 @@ async function datasetFilter(reader, subjects) {
     return (subject) => !subject || allowed.has(subject);
 }
 
-module.exports = { createCommunityAiTraining, pageTraining, datasetFilter, EVENT_TYPE };
+module.exports = { createCommunityAiTraining, pageTraining, sendTraining, datasetFilter, EVENT_TYPE };
