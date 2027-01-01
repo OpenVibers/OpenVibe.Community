@@ -32,6 +32,27 @@ const RECORD_NOW = "(review_status IN ('clear', 'hidden', 'quarantined') OR (rev
 const HELD_REQUEST = (visibility, audience) => `review_requested_visibility = CASE WHEN review_status = 'pending' THEN ${visibility} ELSE review_requested_visibility END,
     review_requested_audience = CASE WHEN review_status = 'pending' THEN ${audience} ELSE review_requested_audience END`;
 
+/**
+ * A hidden paste is the owner's alone, so the share row must close too: after the sharing pilot the
+ * share audience is the authority (server/sharing.js), and the old visibility column alone would let
+ * canView reopen it. Members, pending transfers and access requests are removed for the same reason.
+ */
+async function closeShares(db, paste) {
+    await closeAudience(db, paste);
+    await db.prepare("DELETE FROM share_members WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
+    await db.prepare("UPDATE share_transfers SET state = 'cancelled' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
+    await db.prepare("UPDATE share_access_requests SET state = 'dismissed' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
+}
+
+/**
+ * A review that could not answer only makes the share row private: the people it names, a pending transfer and
+ * access requests stay, so a retry that clears the picture gives it back to the same people. While it is pending,
+ * canViewPaste lets only its owner in, and a transfer cannot be accepted (sharing.js onOwnerChange).
+ */
+async function closeAudience(db, paste) {
+    await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
+}
+
 function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console } = {}) {
     const base = String((config.vision && config.vision.url) || process.env.OV_VISION_URL || process.env.VISION_URL || '').replace(/\/+$/, '');
     const enabled = Boolean(base && config.oauth && config.oauth.clientSecret);
@@ -66,27 +87,6 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
         if (!res.ok) throw new Error(`Vision review ${res.status}: ${(body && (body.detail || body.code)) || 'failed'}`);
         if (!body || !['fine', 'sex_acts', 'minor_sexual'].includes(body.category)) throw new Error('Vision review returned no known category');
         return body;
-    }
-
-    /**
-     * A hidden paste is the owner's alone, so the share row must close too: after the sharing pilot the
-     * share audience is the authority (server/sharing.js), and the old visibility column alone would let
-     * canView reopen it. Members, pending transfers and access requests are removed for the same reason.
-     */
-    async function closeShares(db, paste) {
-        await closeAudience(db, paste);
-        await db.prepare("DELETE FROM share_members WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
-        await db.prepare("UPDATE share_transfers SET state = 'cancelled' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
-        await db.prepare("UPDATE share_access_requests SET state = 'dismissed' WHERE service = 'community' AND kind = 'paste' AND resource_id = ? AND state = 'pending'").run(paste.slug);
-    }
-
-    /**
-     * A review that could not answer only makes the share row private: the people it names, a pending transfer and
-     * access requests stay, so a retry that clears the picture gives it back to the same people. While it is pending,
-     * canViewPaste lets only its owner in, and a transfer cannot be accepted (sharing.js onOwnerChange).
-     */
-    async function closeAudience(db, paste) {
-        await db.prepare("UPDATE shares SET audience = 'private', revision = revision + 1 WHERE service = 'community' AND kind = 'paste' AND resource_id = ?").run(paste.slug);
     }
 
     /** A paste the review closed is not public, so its board thread is hidden (a retry that clears it decides again). */
@@ -154,4 +154,4 @@ function createPasteReview({ config, fetchImpl = globalThis.fetch, log = console
     return { enabled, classify, reviewPaste, applyCategory, closeShares };
 }
 
-module.exports = { createPasteReview, reviewHidden, HELD_REQUEST };
+module.exports = { createPasteReview, reviewHidden, HELD_REQUEST, closeShares, closeAudience };

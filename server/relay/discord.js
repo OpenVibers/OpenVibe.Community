@@ -39,6 +39,7 @@
  */
 const pasteStore = require('../pastes/store');
 const forumStore = require('../forum/store');
+const forumLinks = require('../comments/forum-links');
 const { markdownToText } = require('../render/markdown');
 const { sqlTime, isoTime } = require('../http/v1');
 const { AI_DISPLAY_NAME } = require('../identity/authors');
@@ -87,13 +88,20 @@ function createDiscordRelay({ db, config = {}, env = process.env, fetchImpl = gl
     const mapRow = async (mappingId, type, id) => await db.prepare("SELECT * FROM relay_message_map WHERE platform = 'discord' AND mapping_id = ? AND local_type = ? AND local_id = ?").get(mappingId, type, id) || null;
 
     /** Why this thread (and a post of it) may not leave the site, or null. */
-    function refusal(thread, space, post = null) {
+    async function refusal(thread, space, post = null) {
         if (thread.origin === 'discord' || (post && post.origin === 'discord')) return `loop prevention: ${post && post.origin === 'discord' ? 'post' : 'thread'} came from Discord`;
         if (space.visibility !== 'public' || space.members_only_owner || thread.members_only_owner) return 'the thread is no longer public (members-only or a restricted forum)';
+        // A queued reply can outlive its listing. Do not reuse the page's cached answer for a relay.
+        const key = thread.external_key;
+        if (!await forumLinks.aroundThreadPublic(space.slug, key, fetchImpl, { fresh: true })) return 'the feed item is no longer public';
+        if (key && /^(live:(vod|clip)|pics:picture):/.test(key)) {
+            const [service, type, ...rest] = key.split(':');
+            if (!await forumLinks.publicExternalItem({ service, type, id: rest.join(':') }, fetchImpl)) return 'the media item is no longer public';
+        }
         return null;
     }
     /** Queue-time filter: the same rules, quietly. */
-    const mayLeave = (thread, space, post = null) => !!(thread && space && !thread.deleted_at && !(post && post.deleted_at) && !refusal(thread, space, post));
+    const mayLeave = async (thread, space, post = null) => !!(thread && space && !thread.deleted_at && !(post && post.deleted_at) && !(await refusal(thread, space, post)));
 
     // ── queueing ─────────────────────────────────────────────
     /**
@@ -103,7 +111,7 @@ function createDiscordRelay({ db, config = {}, env = process.env, fetchImpl = gl
     async function enqueueThread(thread, space, { source = 'direct', eventId = null } = {}) {
         if (!enabled || !thread || !space) return 0;
         if (source === 'direct' && createsFromEvents) return 0;
-        if (!mayLeave(thread, space)) return 0;
+        if (!await mayLeave(thread, space)) return 0;
         let queued = 0;
         for (const m of await outMappings(space.id)) {
             queued += await insert({ thread_id: thread.id, mapping_id: m.id, action: 'create', key: keys.create('thread', thread.id, m.id), source, event_id: eventId });
@@ -119,7 +127,7 @@ function createDiscordRelay({ db, config = {}, env = process.env, fetchImpl = gl
     async function enqueuePost(post, thread, space, { source = 'direct', eventId = null } = {}) {
         if (!enabled || !post || !thread || !space || post.is_opening) return 0;
         if (source === 'direct' && createsFromEvents) return 0;
-        if (!mayLeave(thread, space, post)) return 0;
+        if (!await mayLeave(thread, space, post)) return 0;
         let queued = 0;
         for (const m of await outMappings(space.id)) {
             const parent = await db.prepare("SELECT status FROM relay_deliveries WHERE dedupe_key = ? AND status IN ('pending', 'delivered')").get(keys.create('thread', thread.id, m.id));
@@ -285,7 +293,7 @@ function createDiscordRelay({ db, config = {}, env = process.env, fetchImpl = gl
 
         if (d.action === 'create') {
             if (gone) return await settle(d, 'skipped', `the ${type} was deleted before it was sent`);
-            const why = refusal(thread, space, post);
+            const why = await refusal(thread, space, post);
             if (why) return await record(d, { ok: false, error: why });
             if (mapped) return await settle(d, 'delivered', 'already on Discord');
             if (type === 'post' && !await mapRow(d.mapping_id, 'thread', thread.id)) {
@@ -298,7 +306,7 @@ function createDiscordRelay({ db, config = {}, env = process.env, fetchImpl = gl
             if (mapped.external_deleted_at) return await settle(d, 'skipped', 'already deleted on Discord');
             if (d.action === 'edit') {
                 if (gone) return await settle(d, 'skipped', `the ${type} was deleted`);
-                const why = refusal(thread, space, post);
+                const why = await refusal(thread, space, post);
                 if (why) return await settle(d, 'skipped', why);
             }
         }

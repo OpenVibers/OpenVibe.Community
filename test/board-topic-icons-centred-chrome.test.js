@@ -7,10 +7,10 @@ const { start } = require('./helpers/board-topic-icons');
     const fixture = await start();
     let browser;
     try {
-        browser = await h.launch({});
+        browser = await h.launch({ args: ['--no-proxy-server', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         for (const width of [390, 1280]) for (const theme of ['dark', 'light']) {
             const context = await browser.newContext();
-            const page = await h.openPage(browser, context, { width, height: 900 });
+            const page = await h.openPage(browser, context, { width, height: 900, block: ['https://openvibe.network/*'] });
             await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
             await page.goto(fixture.url);
             await page.settle({ minMs: 400, maxMs: 1000 });

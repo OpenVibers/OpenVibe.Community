@@ -53,7 +53,7 @@ function boardOf(thread) {
  * be asked (a timeout, an error status, an unreadable answer). An achievement's card must name the ref it was asked
  * about (Network's card id is f:<service>:<type>:<id>), so a card for another item never stands in for it.
  */
-async function feedItemState(ref, fetchImpl = globalThis.fetch) {
+async function feedItemState(ref, fetchImpl = globalThis.fetch, { fresh = false } = {}) {
     const service = String(ref.ref_service || ref.service || ''), type = String(ref.ref_type || ref.type || ''), id = String(ref.ref_id || ref.id || '');
     if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !id || id.length > 300) return { state: 'refused', item: null };
     const key = `${service}:${type}:${id}`;
@@ -61,7 +61,8 @@ async function feedItemState(ref, fetchImpl = globalThis.fetch) {
     // A profile picture and an achievement are read fresh each time: either can be withdrawn at any moment.
     const achievement = isAchievementRef({ service, type });
     const livePicture = (service === 'network' && type === 'avatar') || achievement;
-    if (!livePicture && seen && Date.now() - seen.at < 60000) return { state: seen.state, item: seen.item };
+    // An outbound relay must ask again even while a page may reuse the previous minute.
+    if (!fresh && !livePicture && seen && Date.now() - seen.at < 60000) return { state: seen.state, item: seen.item };
     let item = null, state = 'unavailable';
     try {
         const q = new URLSearchParams({ service, type, id });
@@ -82,7 +83,7 @@ async function feedItemState(ref, fetchImpl = globalThis.fetch) {
             }
         }
     } catch { item = null; state = 'unavailable'; }
-    if (!livePicture) feedSeen.set(key, { at: Date.now(), item, state });
+    if (!fresh && !livePicture) feedSeen.set(key, { at: Date.now(), item, state });
     if (feedSeen.size > 2000) feedSeen.delete(feedSeen.keys().next().value);
     return { state, item };
 }
@@ -108,8 +109,8 @@ async function achievementPublicNow(thread, fetchImpl = globalThis.fetch) {
  * an item key, is not this check's to decide. Used by the thread page, the board, the board index's last post and
  * newest topic, the sitemap and feeds, the menu card and the Search documents alike.
  */
-async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
-    return await aroundThreadState(spaceSlug, externalKey, fetchImpl) === 'public';
+async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis.fetch, options) {
+    return await aroundThreadState(spaceSlug, externalKey, fetchImpl, options) === 'public';
 }
 
 /**
@@ -117,10 +118,10 @@ async function aroundThreadPublic(spaceSlug, externalKey, fetchImpl = globalThis
  * Network answered that the item is not public, 'unavailable' when it could not be asked. Either of the last two hides
  * the thread; Search's scan asks again for an unavailable one at its next minute (search/documents.js).
  */
-async function aroundThreadState(spaceSlug, externalKey, fetchImpl = globalThis.fetch) {
+async function aroundThreadState(spaceSlug, externalKey, fetchImpl = globalThis.fetch, options) {
     if (spaceSlug !== 'around' || !externalKey) return 'public';
     const [service, type, ...rest] = String(externalKey).split(':');
-    const { state, item } = await feedItemState({ service, type, id: rest.join(':') }, fetchImpl);
+    const { state, item } = await feedItemState({ service, type, id: rest.join(':') }, fetchImpl, options);
     return state === 'public' && item ? 'public' : state === 'unavailable' ? 'unavailable' : 'refused';
 }
 

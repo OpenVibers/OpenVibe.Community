@@ -56,7 +56,9 @@ const PNG = (() => {
     });
     const media = { async upload({ mime }) { return { url: `https://openvibe.media/o/med_${crypto.randomBytes(10).toString('hex')}`, media_ref: 'med_x', size: PNG.length, mime }; } };
 
-    const t = await boot({ pasteLimits: { cooldownSeconds: 0 }, appOpts: { media, review, commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } } } });
+    // The per-actor limits' clock: moved on a minute where a run of uploads would pass the 20 per minute picture limit.
+    let limitClock = 0;
+    const t = await boot({ pasteLimits: { cooldownSeconds: 0 }, appOpts: { media, review, actorLimits: { now: () => Date.now() + limitClock }, commentLimits: { comments: { cooldownSec: 0, perMinute: 1000 } } } });
     const net = t.network;
     const alex = net.addUser({ network_user_id: 7, username: 'alex', display_name: 'Alex' });
     const sam = net.addUser({ network_user_id: 9, username: 'sam', display_name: 'Sam' });
@@ -425,6 +427,65 @@ const PNG = (() => {
             assert.strictEqual((await as(samJwt, `/p/${c.slug}`)).status, 404, 'nor another person');
             assert.strictEqual((await as(alexJwt, `/p/${c.slug}`)).status, 200, 'its owner still can');
             assert.strictEqual(await anonStatus(c.api), 404, 'and its board thread is hidden');
+        });
+
+        // 12-24 audit: Undo of a delete read the share row as the paste's audience, so a row the review failed to close
+        // (closeShares refused by the database) republished the picture the review hid, and its board thread with it.
+        limitClock += 61 * 1000;
+        const refuseShareClose = new Proxy(t.db, { get(o, k) {
+            if (k === 'prepare') return (sql) => (/^UPDATE shares SET audience = 'private'/.test(sql) ? { run: async () => { throw new Error('shares refused'); } } : o.prepare(sql));
+            const v = o[k]; return typeof v === 'function' ? v.bind(o) : v;
+        } });
+        const deleteAndUndo = async (slug, beforeUndo = null) => {
+            const gone = await t.get(`/api/pastes/${slug}`, { method: 'DELETE', cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(gone.status, 200, gone.text);
+            if (beforeUndo) await beforeUndo();
+            const back = await t.get(gone.json().undo.restore, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(back.status, 200, back.text);
+            return back.json().paste;
+        };
+        const staysClosed = async (c, label) => {
+            const row = await t.db.prepare('SELECT visibility, hand_audience, deleted_at FROM pastes WHERE slug = ?').get(c.slug);
+            assert.strictEqual(row.deleted_at, null, `${label}: Undo brought the paste back`);
+            assert.strictEqual(row.visibility, 'private', `${label}: the paste stays private`);
+            assert.notStrictEqual(row.hand_audience, 'public', `${label}: Undo recorded no public choice`);
+            assert.strictEqual(await shareAudience(c.slug), 'private', `${label}: the share row is closed now`);
+            assert.strictEqual(await anonStatus(`/p/${c.slug}`), 404, `${label}: a signed-out visitor cannot open it`);
+            assert.strictEqual((await as(samJwt, `/p/${c.slug}`)).status, 404, `${label}: nor another person`);
+            assert.strictEqual((await as(alexJwt, `/p/${c.slug}`)).status, 200, `${label}: its owner still can`);
+            assert.ok(!(await as(null, '/api/pastes')).json().pastes.some((x) => x.slug === c.slug), `${label}: not in the public list`);
+            assert.strictEqual(await anonStatus(c.api), 404, `${label}: its board thread stays hidden`);
+            assert.ok(!(await onBoard(c.item)), `${label}: and out of the board list`);
+        };
+
+        await check('sex_acts whose share row could not be closed: delete then Undo keeps the picture private', async () => {
+            const c = await discussed('Hidden, share left open');
+            await assert.rejects(review.applyCategory(refuseShareClose, c.paste, 'sex_acts'), /shares refused/);
+            assert.strictEqual(await shareAudience(c.slug), 'public', 'the share row stayed open');
+            const back = await deleteAndUndo(c.slug, async () => {
+                // The share row cannot be closed during Undo either: the Undo fails and the paste stays deleted, never public.
+                await assert.rejects(require('../server/pastes/store').unhide(refuseShareClose, c.paste.id), /shares refused/);
+                const row = await t.db.prepare('SELECT visibility, deleted_at FROM pastes WHERE slug = ?').get(c.slug);
+                assert.ok(row.deleted_at, 'still deleted after the failed Undo');
+                assert.strictEqual(row.visibility, 'private');
+            });
+            assert.strictEqual(back.visibility, 'private', 'the Undo answer says private');
+            await staysClosed(c, 'sex_acts');
+        });
+
+        await check('pending whose share row could not be closed: delete then Undo keeps it private, a clearing retry still restores it', async () => {
+            const c = await discussed('Pending, share left open');
+            state.fail = true;
+            await review.reviewPaste(refuseShareClose, c.paste, c.paste.screenshot_url);
+            assert.strictEqual(await shareAudience(c.slug), 'public', 'the share row stayed open');
+            await deleteAndUndo(c.slug);
+            await staysClosed(c, 'pending');
+            state.fail = false; state.category = 'fine';
+            await createReviewRetry({ db: t.db, review, intervalMs: 0, log: quiet }).runOnce();
+            const row = await t.db.prepare('SELECT visibility, review_status FROM pastes WHERE slug = ?').get(c.slug);
+            assert.deepStrictEqual([row.visibility, row.review_status], ['public', 'clear'], 'the owner\'s public choice comes back once cleared');
+            assert.strictEqual(await shareAudience(c.slug), 'public');
+            assert.strictEqual(await anonStatus(c.api), 200, 'and its board thread with it');
         });
 
         await check('migration 0051 hides the board threads the review left on the board before this change', async () => {
