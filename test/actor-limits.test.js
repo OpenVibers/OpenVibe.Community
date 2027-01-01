@@ -111,6 +111,24 @@ const { actor, serviceItself } = require('../server/actor-limits');
         assert.strictEqual((await visitor('203.0.113.22')).status, 200, 'another visitor still passes');
     });
 
+    await check('actor-limits::invalid-forwarded-address: only a parsed, non-loopback IP is a visitor; otherwise the service is itself', async () => {
+        // The character check alone accepted an impossible octet, so a service reading for itself was
+        // counted as a visitor under an address no one can have.
+        const req = (xff, ip = '127.0.0.1') => ({ viewer: { kind: 'service', service: 'svc:network', subject: null }, ip, get: (h) => (h === 'x-forwarded-for' ? xff : undefined) });
+        assert.strictEqual(actor(req('203.0.113.254, 127.0.0.1')), 'ip:203.0.113.254', 'a valid forwarded address is the visitor');
+        assert.strictEqual(actor(req('203.0.113.256, 127.0.0.1')), 'svc:network', 'an impossible octet is not a visitor');
+        assert.strictEqual(serviceItself(req('203.0.113.256, 127.0.0.1')), true, 'so the service reads for itself');
+        assert.strictEqual(actor(req('203.0.113.256, 203.0.113.9', '203.0.113.9')), 'ip:203.0.113.9', 'an invalid first entry falls back to the address Express resolved');
+        assert.strictEqual(actor(req('203.0.113.256', '203.0.113.256')), 'svc:network', 'an invalid resolved address is not a visitor either');
+        assert.strictEqual(actor(req('2001:db8::1, 127.0.0.1')), 'ip:2001:db8::1', 'IPv6 still parses');
+        assert.strictEqual(actor(req('2001:db8:::1, 127.0.0.1')), 'svc:network', 'a malformed IPv6 is not a visitor');
+        // Over the route: the service reading for itself is not counted, so a fourth read still passes.
+        for (let i = 0; i < 4; i++) {
+            const r = await call(PULSE, { token: live, headers: { 'X-Forwarded-For': '203.0.113.256, 127.0.0.1' } });
+            assert.strictEqual(r.status, 200, `read ${i + 1} with an impossible forwarded address`);
+        }
+    });
+
     await check('who is counted', () => {
         const req = (viewer, { xff = null, ip = '127.0.0.1' } = {}) => ({ viewer, ip, get: (h) => (h === 'x-forwarded-for' ? xff : undefined) });
         assert.strictEqual(actor(req({ kind: 'user', subject: 'usr_a' })), 'user:usr_a');

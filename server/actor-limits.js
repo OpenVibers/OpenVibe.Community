@@ -24,28 +24,35 @@
  * (/internal/events: Events pushes at its own pace, and a 429 would only make it retry and fall behind;
  * they also carry token cutoffs and account deletions). Pages keep their per-address form limits.
  */
+const { isIP } = require('node:net');
 const { createActorLimiter, createValkeyLimitStore, defaultActor } = require('openvibe-sdk/limits');
 const config = require('./config');
 
 const FIRST_PARTY = /^svc:/;
 const LOOPBACK = /^(::1$|127\.|::ffff:127\.)/;
 // The shape the SDK's forwardedFor accepts (openvibe-sdk/community): IPv4/IPv6 characters only, so a
-// forwarded chain can never be counted under arbitrary header text.
+// forwarded chain can never be counted under arbitrary header text. The characters alone accept an
+// impossible address (203.0.113.256), so a candidate must also parse as an IP (node:net isIP).
 const FORWARDED_RE = /^[0-9A-Fa-f:.]{2,45}$/;
+
+/** A parsed IPv4/IPv6 address that is not loopback. */
+function visitorAddress(s) {
+    const a = typeof s === 'string' ? s.trim() : '';
+    return FORWARDED_RE.test(a) && isIP(a) !== 0 && !LOOPBACK.test(a) ? a : null;
+}
 
 /**
  * The visitor a first-party service forwards: the first X-Forwarded-For entry, when it parses as an
- * address and is not loopback. The service is caller-verified (a Network service token for this
+ * IP address and is not loopback. The service is caller-verified (a Network service token for this
  * audience), so its forwarded chain is trusted exactly as a forwardedFor header is. Falling back to
  * req.ip keeps the old count when the first entry is loopback or unparseable but Express resolved a
- * real address from the rest of the chain.
+ * real address from the rest of the chain; req.ip must pass the same check. When neither does, there is
+ * no visitor and the service is counted as itself.
  */
 function forwardedVisitor(req) {
     const raw = req.get ? req.get('x-forwarded-for') : null;
     if (!raw) return null;
-    const first = String(raw).split(',')[0].trim();
-    if (FORWARDED_RE.test(first) && !LOOPBACK.test(first)) return first;
-    return req.ip && !LOOPBACK.test(req.ip) ? req.ip : null;
+    return visitorAddress(String(raw).split(',')[0]) || visitorAddress(req.ip);
 }
 
 /** A first-party service that forwards the address of the visitor it acts for. */
