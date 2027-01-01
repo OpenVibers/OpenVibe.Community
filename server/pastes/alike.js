@@ -13,7 +13,9 @@
  * groups: in one page of a list, public pastes of the last 7 days by signed-out people (one pool) or by one person
  * whose keys are within MAX_DISTANCE bits; a group counts from MIN_GROUP alike on, so two people posting the same short
  * line are never folded (and MIN_WORDS keeps short lines out entirely). OpenVibe.AI's moment pastes from streams
- * (origin 'ai', no owner) are never grouped: each stands as its own card.
+ * (origin 'ai', no owner) are never grouped: each stands as its own card. An 18+ paste is never grouped either, and
+ * never counts toward a group: it shows as its own card on /pastes and never appears in the feed, so counting it would
+ * mark a feed-safe paste as one of a group partly made of pastes no feed entry shows.
  * fold: a list with each group as its newest card, never the viewer's own pastes, unless `open` names it or `every`.
  */
 const crypto = require('crypto');
@@ -152,7 +154,7 @@ const isAnonymous = (owner) => !owner || String(owner).startsWith('gst_');
 function groups(rows, { now = Date.now() } = {}) {
     const kept = [], offers = new Map();
     for (const r of rows || []) {
-        if (!r || r.origin === 'ai' || r.visibility !== 'public' || Number(r.burn_after_read) || r.locked || Number(r.pinned)) continue;
+        if (!r || r.origin === 'ai' || r.visibility !== 'public' || Number(r.burn_after_read) || Number(r.is_nsfw) || r.locked || Number(r.pinned)) continue;
         if (now - timeOf(r.created_at) > WINDOW_MS) continue;
         const who = isAnonymous(r.owner_subject) ? 'anon' : String(r.owner_subject);
         const offer = offerOf(r);
