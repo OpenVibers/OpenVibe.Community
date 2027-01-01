@@ -318,7 +318,8 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         } else if (ref.type === 'post') {
             const ok = /^\d{1,15}$/.test(ref.id) && await db.prepare(`SELECT 1 FROM posts p JOIN threads t ON t.id = p.thread_id JOIN spaces s ON s.id = t.space_id
                                                                 WHERE p.id = ? AND p.deleted_at IS NULL AND t.deleted_at IS NULL AND s.visibility = 'public'`).get(Number(ref.id));
-            if (!ok) fail(404, 'ref.not_found', 'No such post');
+            // A post follows its thread's item as the forum's post gate does (a withdrawn item, or one not answered for).
+            if (!ok || !await forumLinks.postItemPublic(db, ref.id, fetchImpl)) fail(404, 'ref.not_found', 'No such post');
         }
     }
 
@@ -590,8 +591,11 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
                     staged.push(row.media_id);
                     attachmentIds.push(row.media_id);
                 }
+                // A comment on a forum post is announced publicly only while the post still follows a public item (asked here:
+                // the store's refIsPublic reads only the database).
+                const refPublic = t.ref_service === 'community' && t.ref_type === 'post' ? await forumLinks.postItemPublic(db, t.ref_id, fetchImpl) : true;
                 const c = await store.insertComment(db, { thread_id: t.id, parent_id: parentId, reply_to_id: parent ? parent.id : null,
-                    author_subject: author, anon_name: anonName, origin, message, attachment_ids: attachmentIds, forum_item: forumItem,
+                    author_subject: author, anon_name: anonName, origin, message, attachment_ids: attachmentIds, forum_item: forumItem, ref_public: refPublic,
                     via_name: origin === 'agent' && v.agent ? v.agent.name : null, via_by: origin === 'agent' && v.agent ? v.agent.by : null });
                 // The files live as long as the comment: Media keeps them with it.
                 for (const att of composerFiles) {
