@@ -146,9 +146,15 @@ async function postItemPublic(db, postId, fetchImpl = globalThis.fetch) {
     return await aroundThreadPublic(row.space_slug, key, fetchImpl);
 }
 
+/**
+ * The paste a first comment may open a public board thread for, locked until the comment's transaction ends
+ * (comments/store.js insertComment). An 18+, visibility or delete edit writes the paste row, so it either commits
+ * first (the locked read then re-checks the row and finds it not public: no thread) or waits for the comment to
+ * commit, and its hide (hidePasteThread, followPaste, sharing.js) then finds the committed thread and hides it.
+ */
 async function eligiblePaste(db, thread) {
     if (thread.ref_service !== 'community' || thread.ref_type !== 'paste') return null;
-    return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}`)
+    return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE} FOR UPDATE`)
         .get(thread.ref_id) || null;
 }
 

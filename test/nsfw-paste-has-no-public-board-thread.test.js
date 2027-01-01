@@ -79,6 +79,73 @@ const { createSearchDocuments } = require('../server/search/documents');
         assert.deepStrictEqual([...await publicSearchThreads(t.db, [threadId])], [String(threadId)], 'counted again once ordinary');
     });
 
+    // The first comment on an ordinary paste reads it as eligible, then inserts its board thread. An 18+ edit that lands
+    // between the two must not leave a public thread: the read locks the paste row (comments/forum-links.js
+    // eligiblePaste), so the edit commits first or waits and then hides the committed thread.
+    const pasteStore = require('../server/pastes/store');
+    const onPostgres = process.env.COMMUNITY_TEST_STORE === 'pg';
+    const realPrepare = t.db.prepare.bind(t.db);
+    const beforeBoardInsert = async (fn, body) => {
+        t.db.prepare = (sql) => {
+            const st = realPrepare(sql);
+            if (!/INSERT INTO threads \(space_id, slug, title, author_subject, origin, external_key, thread_id\)/.test(sql)) return st;
+            return { ...st, run: async (...a) => { await fn(); return await st.run(...a); } };
+        };
+        try { return await body(); } finally { t.db.prepare = realPrepare; }
+    };
+
+    await check('mark-during-first-comment: an 18+ edit between the eligibility read and the thread insert leaves no public thread', async () => {
+        const slug = await createPaste({});
+        const { id } = await realPrepare('SELECT id FROM pastes WHERE slug = ?').get(slug);
+        let held = null, markedInWindow = false, heldOff = false;
+        const { access, row } = await beforeBoardInsert(async () => {
+            // Inside the comment's transaction: the paste row is locked by it.
+            held = (await realPrepare('SELECT xmax::text = pg_current_xact_id()::text AS mine FROM pastes WHERE id = ?').get(id)).mine;
+            // PostgreSQL: the owner's 18+ edit on a connection of its own, as a second request would be. PGlite runs one
+            // transaction at a time, so there the edit can only come after the comment, as below.
+            if (!onPostgres) return;
+            await t.db.asOwner(async (other) => {
+                try {
+                    await other.tx(async () => {
+                        await other.prepare('SELECT id FROM pastes WHERE id = ? FOR UPDATE NOWAIT').get(id);
+                        await pasteStore.updatePaste(other, id, { is_nsfw: 1 });
+                    });
+                    markedInWindow = true;
+                } catch (err) {
+                    if ((err.code || (err.cause && err.cause.code)) !== '55P03') throw err;
+                    heldOff = true;   // the edit would wait here for the comment to commit
+                }
+            });
+        }, () => commentOn(slug, 'Said while the paste was being marked'));
+        assert.strictEqual(held, true, 'the paste row is locked by the first comment while its board thread is inserted');
+        if (onPostgres) assert.ok(heldOff && !markedInWindow, 'the 18+ edit cannot commit between the read and the insert');
+        // The edit that waited: it runs now, after the comment committed, and finds the thread to hide.
+        if (!markedInWindow) assert.strictEqual((await call(`/api/pastes/${slug}`, 'PUT', { is_nsfw: true })).status, 200);
+        assert.ok(Number((await realPrepare('SELECT is_nsfw FROM pastes WHERE id = ?').get(id)).is_nsfw));
+        const comments = await call(`/api/v1/comments/threads/${access}`);
+        assert.deepStrictEqual(comments.json().comments.map((c) => c.message), ['Said while the paste was being marked'], 'the comment is kept');
+        if (row.forum_thread_id) assert.deepStrictEqual([...await publicSearchThreads(t.db, [row.forum_thread_id])], [], 'no Search count');
+        assert.strictEqual((await anon(`/api/v1/spaces/pastes/threads/item-${row.id}`)).status, 404, 'no public board thread');
+    });
+
+    await check('mark-during-first-comment: marked before the first comment opens no thread; never marked stays public', async () => {
+        const before = await createPaste({});
+        assert.strictEqual((await call(`/api/pastes/${before}`, 'PUT', { is_nsfw: true })).status, 200);
+        const early = await commentOn(before, 'Said after the marking');
+        assert.strictEqual(early.row.forum_thread_id, null, 'no board thread for a paste marked before its first comment');
+        assert.strictEqual((await anon(`/api/v1/spaces/pastes/threads/item-${early.row.id}`)).status, 404);
+
+        const plain = await createPaste({});
+        let held = null;
+        const { row } = await beforeBoardInsert(async () => {
+            held = (await realPrepare('SELECT xmax::text = pg_current_xact_id()::text AS mine FROM pastes WHERE slug = ?').get(plain)).mine;
+        }, () => commentOn(plain, 'An ordinary first comment'));
+        assert.strictEqual(held, true);
+        assert.ok(row.forum_thread_id, 'an ordinary paste still gets its board thread');
+        assert.strictEqual((await anon(`/api/v1/spaces/pastes/threads/item-${row.id}`)).status, 200);
+        assert.deepStrictEqual([...await publicSearchThreads(t.db, [row.forum_thread_id])], [String(row.forum_thread_id)]);
+    });
+
     await check('the migration hides a board thread opened before its paste was marked, and leaves an ordinary one', async () => {
         const markedSlug = await createPaste({});
         const marked = await commentOn(markedSlug, 'Opened before the marking');
