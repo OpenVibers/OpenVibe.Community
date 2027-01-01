@@ -12,7 +12,7 @@
  * place or labelled for adults, carry no ref and no count place, so nothing is counted for others and nothing shows.
  */
 const { pasteRef, threadRef, postRef, refKey } = require('../views/refs');
-const { labelsOf } = require('../forum/labels');
+const { adultsOnly } = require('../forum/labels');
 
 function escAttr(value) {
     return String(value == null ? '' : value)
@@ -32,11 +32,10 @@ function pasteCounted(p, share = null) {
     return !(share && share.audience && share.audience !== 'public');
 }
 
-const ADULT_LABELS = new Set(['18+', 'nudity']);
 /** A thread (and so its posts) everyone may read: a public, open place, not members-only, not labelled for adults. */
 function threadCounted(t, space) {
     if (!t || !space || t.deleted || t.members_only || space.members_only || space.visibility !== 'public') return false;
-    return !labelsOf(t.content_labels).labels.some((l) => ADULT_LABELS.has(l));
+    return !adultsOnly(t.content_labels);
 }
 
 /** Media's public number for the item, or NaN when the server does not know it (Community's own counter is not it). */

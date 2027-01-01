@@ -744,7 +744,10 @@ async function createApp(opts = {}) {
             const hits = (out.results || []).filter((r) => r && r.type === 'paste').map((r) => r.id);
             // Not answered: no hit is known public, so none carries its slug (the hits themselves are still listed).
             const publicSlugs = hits.length ? await require('./pastes/store').publicNow(db, hits).catch(() => new Set()) : new Set();
-            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor, publicSlugs }));
+            // Older Search documents have no explicit adult flag; do not give them a count place.
+            const threadHits = (out.results || []).filter((r) => r && r.type === 'thread' && r.facets?.adults_only === false).map((r) => r.id);
+            const publicThreads = threadHits.length ? await require('./forum/store').publicSearchThreads(db, threadHits).catch(() => new Set()) : new Set();
+            html(res, searchPage({ q, type, results: out.results, nextCursor: out.next_cursor, publicSlugs, publicThreads }));
         } catch (err) {
             if (!err || !err.unavailable) throw err;
             console.warn('[Search] /search:', err.message);

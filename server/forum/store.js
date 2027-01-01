@@ -12,6 +12,7 @@
 const crypto = require('node:crypto');
 const SORTS = ['hot', 'new', 'top', 'active'];
 const { RESERVED_THREAD_SLUGS } = require('./paths');
+const { adultsOnly } = require('./labels');
 
 const THREAD_ID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -244,6 +245,22 @@ async function recentThreads(db, { visibilities = ['public'], limit = 50, offset
                        ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(...visibilities, spaceSlug, spaceSlug, limit, offset);
 }
 
+/** Current locally public thread refs for Search's count place. Search may still hold an older document.
+ * Only ordinary local threads are confirmed by this read. Around threads tied to an external item
+ * need another authority's current answer; do not add that request to /search just to count a hit.
+ * Read only id and labels, not bodies, or any creator/reader information.
+ */
+async function publicSearchThreads(db, ids) {
+    const list = [...new Set((ids || []).map((id) => String(id == null ? '' : id))
+        .filter((id) => /^[1-9]\d{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n))].slice(0, 100);
+    if (!list.length) return new Set();
+    const rows = await db.prepare(`SELECT t.id, t.content_labels FROM threads t JOIN spaces s ON s.id = t.space_id
+        WHERE t.id IN (${list.map(() => '?').join(',')}) AND t.deleted_at IS NULL
+          AND s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
+          AND (t.external_key IS NULL OR (t.external_key NOT LIKE 'live:%' AND t.external_key NOT LIKE 'pics:%' AND s.slug <> 'around'))`).all(...list);
+    return new Set(rows.filter((t) => !adultsOnly(t.content_labels)).map((t) => String(t.id)));
+}
+
 /** Public threads by their last activity, newest first (the sitemap's date of /forum and /pulse; index threads_last_activity). */
 async function activeThreads(db, { limit = 1, offset = 0 } = {}) {
     return await db.prepare(`SELECT t.id, t.slug, t.external_key, t.last_activity_at, s.slug AS space_slug FROM threads t JOIN spaces s ON s.id = t.space_id
@@ -433,7 +450,7 @@ async function recentPosts(db, threadId, limit = 50) {
 module.exports = { hidePostForUndo, getUndoablePost, unhidePost,
     SORTS, slugify, mintThreadId, uniqueThreadId,
     listSpaces, getSpace, getSpaceById,
-    getThread, getThreadBySlug, createThread, listThreads, recentThreads, activeThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
+    getThread, getThreadBySlug, createThread, listThreads, recentThreads, publicSearchThreads, activeThreads, hotThisWeek, setThreadFlags, setThreadMembersOnly, setThreadLabels, setSpaceMembersOnly, softDeleteThread, countThreadsSince,
     listCategories, getCategory, getCategoryById, upsertCategory, deleteCategory, setThreadCategory, setThreadStatus, getThreadByKey,
     lastPosts, listGroups, updateSpace, createSpace, authorStats, bumpViews,
     listModerators, moderatesSpace, addModerator, removeModerator,

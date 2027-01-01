@@ -13,7 +13,7 @@ const { viewAttrs, viewCount } = require('./view-attrs');
 const snippet = (html) => esc(String(html || '')).replace(/&lt;(\/?)mark&gt;/g, '<$1mark>');
 const pathOf = (url) => { try { const u = new URL(url); return u.pathname + u.search; } catch { return '#'; } };
 
-function resultItem(r, publicSlugs = null) {
+function resultItem(r, publicSlugs = null, publicThreads = null) {
     const f = r.facets || {};
     const kind = r.type === 'thread'
         ? `<span class="badge"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Thread${f.space ? ` in ${esc(f.space)}` : ''}</span>`
@@ -22,26 +22,31 @@ function resultItem(r, publicSlugs = null) {
     // A paste hit's document id is its slug unless the slug could not be one (paste_<n>), when its ref is not known
     // here. Search held it as public, but it learns of a change of audience a moment later, and the slug of a paste
     // that is no longer public is its key: the ref is written only for a slug the route found public now
-    // (publicSlugs, pastes/store.js publicNow); without that answer, none. Threads: Search does not say a thread is for adults.
+    // (publicSlugs, pastes/store.js publicNow); without that answer, none. A thread also needs an explicit
+    // non-adult document flag and a current local public count decision. Old documents and unknown answers count nothing.
     const id = String(r.id || '');
     const pasteSlug = r.type === 'paste' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id) && !/^paste_\d+$/.test(id)
         && publicSlugs instanceof Set && publicSlugs.has(id) ? id : null;
-    const counted = !!pasteSlug;
-    return `<li class="search-hit"${viewAttrs('paste', pasteSlug, null, counted)}>
+    const threadId = r.type === 'thread' && f.adults_only === false && /^[1-9]\d{0,18}$/.test(id)
+        && publicThreads instanceof Set && publicThreads.has(id) ? id : null;
+    const refKind = r.type === 'thread' ? 'thread' : 'paste';
+    const refId = threadId || pasteSlug;
+    const counted = !!refId;
+    return `<li class="search-hit"${viewAttrs(refKind, refId, null, counted)}>
   <a class="search-title" href="${esc(pathOf(r.canonical_url))}">${esc(r.title || 'Untitled')}</a>
-  <div class="search-meta">${kind}${r.authorship === 'ai_generated' ? ' <span class="badge">AI</span>' : ''}${viewCount('paste', pasteSlug, null, counted)}${when ? ` <time datetime="${esc(when)}">${esc(String(when).slice(0, 10))}</time>` : ''}</div>
+  <div class="search-meta">${kind}${r.authorship === 'ai_generated' ? ' <span class="badge">AI</span>' : ''}${viewCount(refKind, refId, null, counted)}${when ? ` <time datetime="${esc(when)}">${esc(String(when).slice(0, 10))}</time>` : ''}</div>
   <p class="search-snippet">${r.snippet_html ? snippet(r.snippet_html) : esc(r.summary || '')}</p>
 </li>`;
 }
 
-function searchPage({ q = '', type = '', results = [], nextCursor = null, unavailable = false, publicSlugs = null }) {
+function searchPage({ q = '', type = '', results = [], nextCursor = null, unavailable = false, publicSlugs = null, publicThreads = null }) {
     const opt = (v, label) => `<option value="${v}"${type === v ? ' selected' : ''}>${label}</option>`;
     const more = nextCursor ? `<nav class="pager"><a class="btn" href="/search?${new URLSearchParams({ q, ...(type ? { type } : {}), cursor: nextCursor })}">More results</a></nav>` : '';
     let section;
     if (unavailable) section = kit.empty({ icon: 'search', title: 'Search is not answering', text: 'OpenVibe.Search is not answering right now. Try again in a minute, or filter pastes instead.', action: q ? { href: `/pastes?q=${encodeURIComponent(q)}`, label: 'Filter pastes', icon: 'search' } : { href: '/pastes', label: 'Browse pastes', icon: 'grid' } });
     else if (!q) section = kit.empty({ icon: 'search', title: 'Search Community', text: 'Search every public thread and paste on OpenVibe.Community.', action: { href: '/forum', label: 'Browse the forum', icon: 'chat' } });
     else if (!results.length) section = kit.empty({ icon: 'search', title: 'Nothing matches', text: `Nothing public matches “${q}”.`, action: { href: `https://search.openvibe.network/?q=${encodeURIComponent(q)}`, label: 'Search the whole network', icon: 'search' } });
-    else section = `<ol class="search-results">${results.map((r) => resultItem(r, publicSlugs)).join('\n')}</ol>${more}`;
+    else section = `<ol class="search-results">${results.map((r) => resultItem(r, publicSlugs, publicThreads)).join('\n')}</ol>${more}`;
     const body = `
 <header class="page-head">
   <h1>Search</h1>
