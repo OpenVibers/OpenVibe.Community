@@ -6,9 +6,13 @@ const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
 
 (async () => {
-    let shown = true, broken = false;
+    let shown = true, broken = false, vodShown = true;
     const fetchImpl = async (url, options) => {
         const text = String(url);
+        if (text === 'https://openvibe.live/api/vods/906') {
+            return vodShown ? new Response(JSON.stringify({ vod: { id: 906, title: 'A long stream', visibility: 'public', username: 'streamer' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+                : new Response('{"error":"Not found"}', { status: 404, headers: { 'content-type': 'application/json' } });
+        }
         if (text.includes('/api/v1/feed/items/ref?')) {
             if (broken) throw new Error('Network is down');
             const q = new URL(text).searchParams;
@@ -70,6 +74,19 @@ const { boot, check, done } = require('./helpers/app');
         assert.ok(e && e.visibility === 'public', 'a comment on a public post is a public event');
     });
 
+    await check('the store announces a comment on a forum post only when its caller checked the post (ref_public)', async () => {
+        const store = require('../server/comments/store');
+        const ct = await t.db.prepare('SELECT id FROM comment_threads WHERE access_id = ?').get(postThread);
+        const unsaid = await store.insertComment(t.db, { thread_id: ct.id, author_subject: alex.subject_id, message: 'A caller that forgot to ask' });
+        const quiet = await commentEvent(unsaid.id);
+        assert.ok(quiet, 'recorded');
+        assert.notStrictEqual(quiet.visibility, 'public', 'a caller that did not ask about the post announces nothing publicly');
+        const said = await store.insertComment(t.db, { thread_id: ct.id, author_subject: alex.subject_id, message: 'A caller that asked', ref_public: true });
+        assert.strictEqual((await commentEvent(said.id)).visibility, 'public', 'the caller\'s yes still announces it');
+        const refused = await store.insertComment(t.db, { thread_id: ct.id, author_subject: alex.subject_id, message: 'A caller told no', ref_public: false });
+        assert.notStrictEqual((await commentEvent(refused.id)).visibility, 'public');
+    });
+
     await check('once the story is not public: no quote of it, no rating, no history (404, as its thread)', async () => {
         shown = false;
         const realNow = Date.now;
@@ -105,7 +122,46 @@ const { boot, check, done } = require('./helpers/app');
             assert.ok(!(await call(`${elsewhere}?quote=${post.id}`, { cookie: alexJwt })).text.includes('Words only for this story'), 'not quoted');
             assert.strictEqual((await call(`/api/v1/posts/${post.id}/versions`, { cookie: writerJwt })).status, 404);
             assert.strictEqual((await onPost(alexJwt)).status, 404, 'no comment thread on it either');
+            const said = await call(`/api/v1/comments/threads/${postThread}/comments`, { method: 'POST', cookie: alexJwt, json: { message: 'A word while Network is down' } });
+            assert.strictEqual(said.status, 201, said.text);
+            const e = await commentEvent(said.json().comment.id);
+            assert.ok(e, 'the comment is still recorded');
+            assert.notStrictEqual(e.visibility, 'public', 'but not announced publicly while the post\'s item cannot be checked');
+            assert.strictEqual(e.payload.url, null);
         } finally { Date.now = realNow; broken = false; }
+    });
+
+    await check('a post in a Live video thread follows the video the same way (postItemPublic, Live/Pics branch)', async () => {
+        const forumLinks = require('../server/comments/forum-links');
+        vodShown = true;
+        const vod = await call('/api/v1/comments/threads/resolve', { method: 'POST', json: { ref: { service: 'live', type: 'vod', id: '906' } }, headers: { authorization: `Bearer ${service}` } });
+        assert.ok([200, 201].includes(vod.status), vod.text);
+        const said = await call(`/api/v1/comments/threads/${vod.json().thread.id}/comments`, { method: 'POST', json: { message: 'Words on the stream' },
+            headers: { authorization: `Bearer ${service}`, 'x-ov-subject': writer.subject_id } });
+        assert.strictEqual(said.status, 201, said.text);
+        const map = await t.db.prepare('SELECT forum_thread_id FROM comment_threads WHERE access_id = ?').get(vod.json().thread.id);
+        assert.ok(map.forum_thread_id, 'mapped on the Videos board');
+        const vodPost = await t.db.prepare('SELECT id FROM posts WHERE thread_id = ? AND author_subject = ?').get(map.forum_thread_id, writer.subject_id);
+        assert.ok(vodPost, 'the reply post');
+        const onVodPost = () => call('/api/v1/comments/threads/resolve', { method: 'POST', cookie: alexJwt, json: { ref: { service: 'community', type: 'post', id: String(vodPost.id) } } });
+        assert.strictEqual(await forumLinks.postItemPublic(t.db, vodPost.id, fetchImpl), true, 'a public video: its post is public');
+        const opened = await onVodPost();
+        assert.strictEqual(opened.status, 201, opened.text);
+        const first = await call(`/api/v1/comments/threads/${opened.json().thread.id}/comments`, { method: 'POST', cookie: alexJwt, json: { message: 'On a public video post' } });
+        assert.strictEqual(first.status, 201, first.text);
+        assert.strictEqual((await commentEvent(first.json().comment.id)).visibility, 'public');
+        vodShown = false;
+        try {
+            assert.strictEqual(await forumLinks.postItemPublic(t.db, vodPost.id, fetchImpl), false, 'a video no longer public: its post is not');
+            const again = await onVodPost();
+            assert.strictEqual(again.status, 404, again.text);
+            assert.strictEqual(again.json().code, 'ref.not_found');
+            const later = await call(`/api/v1/comments/threads/${opened.json().thread.id}/comments`, { method: 'POST', cookie: alexJwt, json: { message: 'On a withdrawn video post' } });
+            assert.strictEqual(later.status, 201, later.text);
+            assert.notStrictEqual((await commentEvent(later.json().comment.id)).visibility, 'public', 'not announced once the video is not public');
+        } finally { vodShown = true; }
+        assert.strictEqual(await forumLinks.postItemPublic(t.db, 'x1', fetchImpl), false, 'a bad id is not public');
+        assert.strictEqual(await forumLinks.postItemPublic(t.db, 999999999, fetchImpl), false, 'a missing post is not public');
     });
     events._reset();
     await t.close();

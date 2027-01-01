@@ -275,14 +275,26 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         return !!await forumLinks.publicExternalItem({ service, type, id: rest.join(':') }, fetchImpl);
     }
 
-    async function postFor(v, postId) {
+    /**
+     * A post and its thread and space, or 404. `ownWords`: its author's edit or delete of their own reply on an
+     * achievement's thread does not wait on Network (withdrawn or unavailable alike), as the comment twin
+     * (comments/service.js visibleComment) and the Undo: the comment thread must still not be hidden from them, and
+     * the change announces nothing then (announceComment). Reads, ratings and everyone else still follow the item.
+     */
+    async function postFor(v, postId, { ownWords = false } = {}) {
         const post = /^\d{1,15}$/.test(String(postId)) ? await store.getPost(db, Number(postId)) : null;
         const thread = post ? await store.getThread(db, post.thread_id) : null;
         const space = thread ? await store.getSpaceById(db, thread.space_id) : null;
         if (!post || !thread || !space || post.deleted_at) fail(404, 'post.not_found', 'No such post');
         if (!await mappedItemPublic(thread)) fail(404, 'post.not_found', 'No such post');
+        const own = ownWords && post.comment_id && person(v) && post.author_subject === v.subject && achievementOf(space.slug, thread.external_key);
+        if (own) {
+            const c = await commentStore.getComment(db, post.comment_id);
+            const ct = c ? await commentStore.getThread(db, c.thread_id) : null;
+            if (!ct || (ct.visibility === 'hidden' && !moderator(v))) fail(404, 'post.not_found', 'No such post');
+        }
         // Around OpenVibe: as threadFor, the post follows its feed item (a quote, a rating or the history would show it).
-        if (!await aroundPublic(thread, space.slug)) fail(404, 'post.not_found', 'No such post');
+        else if (!await aroundPublic(thread, space.slug)) fail(404, 'post.not_found', 'No such post');
         // A post in a staff space looks exactly like a missing one (not space.not_found, which would confirm it).
         try { await spaceFor(v, space.slug); } catch (err) { if (err.status === 404) fail(404, 'post.not_found', 'No such post'); throw err; }
         return { post, thread, space };
@@ -1461,7 +1473,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** Edit { body } — the author (not on a locked thread) or a moderator. */
         async editPost(v, postId, body = {}) {
-            const { post, thread, space } = await postFor(v, postId);
+            const { post, thread, space } = await postFor(v, postId, { ownWords: true });
             await requireMembership(v, space, thread);
             const mine = person(v) && post.author_subject === v.subject;
             const mod = await moderates(v, space);
@@ -1495,7 +1507,7 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /** Delete a post — the author or a moderator. Deleting the opening post deletes the thread. */
         async deletePost(v, postId, body = {}) {
-            const { post, thread, space } = await postFor(v, postId);
+            const { post, thread, space } = await postFor(v, postId, { ownWords: true });
             const mine = person(v) && post.author_subject === v.subject;
             if (!mine && !await moderates(v, space)) fail(403, 'post.not_yours', 'Only the author or a moderator deletes a post');
             if (post.is_opening) return await removeThread(v, thread, space, body);

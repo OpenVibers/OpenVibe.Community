@@ -267,6 +267,54 @@ const { boot, check, done } = require('./helpers/app');
                 assert.strictEqual(await changed() - before, 0, `${mode}: nothing announced`);
             } finally { state.delete(questKey); }
         });
+        await check('forum-own-edit-delete-while-withheld', async () => {
+            // The forum's twin of the above (forum/service.js postFor ownWords): the author edits and deletes their own
+            // mirrored reply through /api/v1/posts while the achievement is withdrawn or Network cannot answer; anyone
+            // else's edit, delete or rating, and the author's own read of its history, still find no post; nothing is
+            // announced; a hidden discussion stays hidden from its author too.
+            const other = t.network.addUser({ network_user_id: 74, username: 'forumstranger', display_name: 'Forum Stranger' });
+            const otherToken = t.network.sign({ id: 74, subject_id: other.subject_id, username: 'forumstranger', display_name: 'Forum Stranger', role: 'user' });
+            const asOther = (path, body, method) => t.get(path, { method, headers: { authorization: `Bearer ${otherToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            const postOf = async (id) => (await t.db.prepare('SELECT forum_post_id FROM comments WHERE id = ?').get(id)).forum_post_id;
+            const row = (id) => t.db.prepare('SELECT message, deleted_at FROM comments WHERE id = ?').get(id);
+            for (const mode of ['refused', 'unavailable']) try {
+                const r = await call(`/api/v1/comments/threads/${thread.id}/comments`, { message: `Forum typo while ${mode}` });
+                assert.strictEqual(r.status, 201, r.text);
+                const id = r.json().comment.id, postId = await postOf(id);
+                assert.ok(postId, 'mirrored as a forum post');
+                state.set(questKey, mode);
+                const before = await changed();
+                const strangerEdit = await asOther(`/api/v1/posts/${postId}`, { body: 'Not mine' }, 'PUT');
+                assert.strictEqual(strangerEdit.status, 404, `${mode}: someone else's forum edit learns nothing: ${strangerEdit.text}`);
+                const strangerDel = await asOther(`/api/v1/posts/${postId}`, {}, 'DELETE');
+                assert.strictEqual(strangerDel.status, 404, `${mode}: someone else's forum delete learns nothing`);
+                const rated = await asOther(`/api/v1/posts/${postId}/reactions`, { reaction: 'agree' }, 'POST');
+                assert.strictEqual(rated.status, 404, `${mode}: no rating of a withheld reply`);
+                const history = await call(`/api/v1/posts/${postId}/versions`);
+                assert.strictEqual(history.status, 404, `${mode}: reads stay gated, the author's own history read too`);
+                const fixed = await call(`/api/v1/posts/${postId}`, { body: `Forum fix while ${mode}` }, 'PUT');
+                assert.strictEqual(fixed.status, 200, `${mode}: the author's forum edit still happens: ${fixed.text}`);
+                assert.strictEqual((await row(id)).message, `Forum fix while ${mode}`);
+                const del = await call(`/api/v1/posts/${postId}`, null, 'DELETE');
+                assert.strictEqual(del.status, 200, `${mode}: the author's forum delete still happens: ${del.text}`);
+                assert.ok((await row(id)).deleted_at, `${mode}: the comment is deleted`);
+                assert.strictEqual(await changed() - before, 0, `${mode}: nothing announced`);
+            } finally { state.delete(questKey); }
+            // Hidden discussion: the author's forum edit finds no post either, as on the comment side.
+            const r = await call(`/api/v1/comments/threads/${thread.id}/comments`, { message: 'Before hiding' });
+            assert.strictEqual(r.status, 201, r.text);
+            const postId = await postOf(r.json().comment.id);
+            await t.db.prepare("UPDATE comment_threads SET visibility = 'hidden' WHERE access_id = ?").run(thread.id);
+            state.set(questKey, 'refused');
+            try {
+                const hidden = await call(`/api/v1/posts/${postId}`, { body: 'Edited while hidden' }, 'PUT');
+                assert.strictEqual(hidden.status, 404, `a hidden discussion stays hidden: ${hidden.text}`);
+                assert.strictEqual((await row(r.json().comment.id)).message, 'Before hiding');
+            } finally {
+                state.delete(questKey);
+                await t.db.prepare("UPDATE comment_threads SET visibility = 'public' WHERE access_id = ?").run(thread.id);
+            }
+        });
         await check('withheld-maintenance-is-own-only', async () => {
             // A bystander's comment, and the author's reply to it. While the achievement is public the author's edit and
             // Undo answer with the usual shape (whom it replied to, by name); withdrawn, unanswered, or withdrawn right
