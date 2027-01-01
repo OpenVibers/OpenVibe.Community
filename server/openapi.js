@@ -455,7 +455,7 @@ route('get', '/api/v1/activity', {
     description: 'The one feed (OpenVibe.Network server/feed/) polls this; only public rows leave, and nothing is stored. '
         + 'A paste entry carries `alike`: { key, count } when it is one of three or more public pastes that are nearly the same or offer the same thing '
         + '(count: how many more beside the newest; key: the group /pastes opens at /pastes?open=<key>#alike-<key>), worked out over '
-        + 'the newest 200 public text pastes by people, the ones /pastes folds, or null when it stands alone or is older than those 200 (a key past them would open nothing). Private, unlisted, burn-after-read and locked pastes never count.',
+        + 'the newest 200 public text pastes by people, the ones /pastes folds, or null when it stands alone or is older than those 200 (a key past them would open nothing). Private, unlisted, burn-after-read, 18+ and locked pastes never count.',
     parameters: [query('since', str({ format: 'date-time' })), query('limit', { type: 'integer', minimum: 1, maximum: 1000, default: 500 })],
     responses: { 200: json('Public activity rows', { type: 'object', properties: { items: arrayOf({ type: 'object', properties: {
         alike: nullable('object', { description: 'Pastes only: the alike group it is in, or null', properties: {

@@ -90,7 +90,7 @@ redirects its old paste URLs here after cutover). The list (`GET /api/pastes`) a
 worth five), `since=` (created at or after; ISO 8601 or `YYYY-MM-DD HH:MM:SS` UTC) and
 `pinned_first=0` (pinned pastes stay in sort order), `before=<pinned 0|1>:<id>:<created_at>` (the last paste of the page before: only what follows it in the newest-first list, however many were added since), which is how OpenVibe.Live's Content and
 Moments feeds read it. Public pastes of the last 7 days that are nearly the same (by signed-out
-people, or by one person, never `origin=ai`; three or more in the page) carry `alike: { count, key }`. Offers (a title,
+people, or by one person, never `origin=ai` and never an 18+ paste; three or more in the page) carry `alike: { count, key }`. Offers (a title,
 or an untitled first line, that says invite, referral or promo code or link) are alike when they name the same thing
 or carry the same outside address, whatever their wording. `count` is how
 many more are alike beside the newest, `key` names the group. A list may stand them as one card
@@ -575,7 +575,7 @@ through its own proxy (`server/feed/proxy.js`), so the menu's Feed on every site
   over the newest 200 public text pastes by people, the ones `/pastes` folds, so a poll with `since`
   that brings one new code still counts the ones before it, and an entry older than those 200 is
   `null` (a key worked out past them would open nothing); it is cached with the list.
-  Private, unlisted, burn-after-read and locked pastes never count toward a mark.
+  Private, unlisted, burn-after-read, 18+ and locked pastes never count toward a mark.
 - **What is left of the old Pulse**: the Events consumer (`server/pulse/consumer.js`) keeps
   Community's own state — token cutoffs, blocks, the members-only cache and the account export and
   deletion — and no longer builds feed rows.
