@@ -56,12 +56,31 @@ const { boot, check, done } = require('./helpers/app');
 
     await check('the wall, Actor and a picture go to their frame addresses; a GET keeps its query', async () => {
         await t.get('/api/v1/wall?limit=20&for=me&after=c1', { headers: { authorization: `Bearer ${token}` } });
-        assert.deepStrictEqual([last().path, last().search, last().method], ['/api/frame/wall', '?limit=20&for=me&after=c1', 'GET']);
+        assert.deepStrictEqual([last().path, last().search, last().method], ['/api/frame/wall', '?limit=20&for=me&cursor=c1', 'GET']);
         await t.get('/api/v1/actor', { headers: { authorization: `Bearer ${token}` } });
         assert.deepStrictEqual([last().path, last().headers.Authorization], ['/api/frame/actor', `Bearer ${token}`]);
         const form = '--b\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--b--\r\n';
         await t.get('/api/v1/attachments', { method: 'POST', body: form, headers: { 'content-type': 'multipart/form-data; boundary=b', authorization: `Bearer ${token}` } });
         assert.deepStrictEqual([last().path, last().headers['Content-Type'], last().body], ['/api/frame/attachments', 'multipart/form-data; boundary=b', form]);
+    });
+
+    await check('wall "Show more" reaches the next page, not page one again: the client\'s after arrives at Network as cursor', async () => {
+        const sent = () => new URLSearchParams(last().search);
+        await t.get('/api/v1/wall?limit=20&for=me&after=c1', { headers: { authorization: `Bearer ${token}` } });
+        assert.deepStrictEqual([last().path, sent().get('cursor'), sent().has('after'), sent().get('limit'), sent().get('for')], ['/api/frame/wall', 'c1', false, '20', 'me']);
+        // An explicit cursor already on the address wins over after, as in server/feed/proxy.js.
+        await t.get('/api/v1/wall?after=old&cursor=new', { headers: { authorization: `Bearer ${token}` } });
+        assert.deepStrictEqual([sent().get('cursor'), sent().has('after')], ['new', false]);
+        await t.get('/api/v1/wall?cursor=&after=c2', { headers: { authorization: `Bearer ${token}` } });
+        assert.strictEqual(sent().get('cursor'), 'c2');
+        // A cursor value survives the rename exactly, special characters included.
+        await t.get(`/api/v1/wall?after=${encodeURIComponent('a/b= c')}`, { headers: { authorization: `Bearer ${token}` } });
+        assert.strictEqual(sent().get('cursor'), 'a/b= c');
+        // No paging value: nothing is invented, and a non-wall GET keeps its query untouched.
+        await t.get('/api/v1/wall?limit=20&for=me', { headers: { authorization: `Bearer ${token}` } });
+        assert.deepStrictEqual([sent().has('cursor'), sent().has('after')], [false, false]);
+        await t.get('/api/v1/actor?after=c1', { headers: { authorization: `Bearer ${token}` } });
+        assert.deepStrictEqual([last().search, sent().get('after')], ['?after=c1', 'c1']);
     });
 
     await check('a body over Network\'s limit is refused here; Network down answers 502', async () => {
