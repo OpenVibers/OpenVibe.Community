@@ -5,8 +5,10 @@
  *
  * Network owns the one feed (server/feed/api.js there): it reads Events and the sites' public APIs,
  * ranks For you / Following and applies the privacy rules. Community answers the same path by asking
- * it, forwarding the person's own session token and nothing else, so Pulse and the menu show the same
- * items and the same ids. Pulse's own collector is gone (server/pulse/sources.js, consumer.js).
+ * it, forwarding the person's own session token and their address as X-Forwarded-For (as
+ * server/feed/frame.js does for card actions) and nothing else, so Pulse and the menu show the same
+ * items and the same ids and Network counts the visitor, not this server. Pulse's own collector is
+ * gone (server/pulse/sources.js, consumer.js).
  *
  * A Network outage answers an empty page, never an error: the menu's Feed is not a reason to fail a
  * Community page.
@@ -39,7 +41,7 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
      * failure, a 404 or a non-problem 4xx included, is a Network outage and gives an empty feed marked
      * `unavailable: true`, never cached, never an error: a feed is not a reason to fail a page.
      */
-    async function read(path, params, token, timeoutMs = 8000, { personal = null } = {}) {
+    async function read(path, params, token, timeoutMs = 8000, { personal = null, forwardedFor = null } = {}) {
         const u = new URL(path, base);
         for (const [k, v] of Object.entries(params)) {
             if (v === undefined || v === null) continue;
@@ -60,7 +62,7 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
         };
         try {
             const r = await fetchImpl(u.href, {
-                headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(forwardedFor ? { 'X-Forwarded-For': forwardedFor } : {}) },
                 signal: AbortSignal.timeout(timeoutMs),
             });
             const text = await r.text();
@@ -86,7 +88,7 @@ function createFeedProxy({ config, fetchImpl = globalThis.fetch }) {
 
     async function relay(req, path, params) {
         const token = extractToken(req);
-        return await read(path, params, token, undefined, { personal: personalOf(req, token) });
+        return await read(path, params, token, undefined, { personal: personalOf(req, token), forwardedFor: req.ip || null });
     }
 
     function send(req, res, out) {

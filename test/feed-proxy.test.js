@@ -20,7 +20,7 @@ const ITEM = {
     const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, async text() { return JSON.stringify(body); } });
     const feedFetch = async (url, opts = {}) => {
         const u = new URL(String(url));
-        asked.push({ path: u.pathname, query: u.searchParams, auth: opts.headers && opts.headers.Authorization });
+        asked.push({ path: u.pathname, query: u.searchParams, auth: opts.headers && opts.headers.Authorization, xff: opts.headers && opts.headers['X-Forwarded-For'] });
         if (failWith) {
             if (failWith instanceof Error) throw failWith;
             return failWith(u);
@@ -42,6 +42,12 @@ const ITEM = {
         assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
         const anon = await t.get('/api/v1/feed');
         assert.strictEqual(anon.headers.get('cache-control'), 'public, max-age=30');
+    });
+
+    await check('the menu feed forwards the signed-out visitor address to Network, so Network counts them and not this server', async () => {
+        const r = await t.get('/api/v1/feed?limit=20', { headers: { 'x-forwarded-for': '203.0.113.7' } });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.strictEqual(asked[asked.length - 1].xff, '203.0.113.7');
     });
 
     await check('GET /api/v1/feed/search passes the search chip and scope to Network', async () => {
