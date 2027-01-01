@@ -8,7 +8,7 @@
   "port": 4200,
   "domain": "openvibe.community",
   "contracts": "openvibe-contracts v0.523.0",
-  "sdk": "openvibe-sdk v0.267.0",
+  "sdk": "openvibe-sdk v0.272.0",
   "shared": "openvibe-shared v4.599.0",
   "capabilities": [
     "community.paste.create",
