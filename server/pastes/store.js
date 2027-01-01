@@ -257,7 +257,7 @@ async function updatePaste(db, id, patch, editedBy = null) {
         sets.push('updated_at = ov_now()');
         await db.prepare(`UPDATE pastes SET ${sets.join(', ')} WHERE id = ?`).run(...params, id);
         const next = await getById(db, id);
-        if (patch.visibility !== undefined) await require('../comments/forum-links').hidePasteThread(db, next.slug, next.visibility === 'public' && !next.burn_after_read);
+        if (patch.visibility !== undefined || patch.is_nsfw !== undefined) await require('../comments/forum-links').hidePasteThread(db, next.slug, next.visibility === 'public' && !next.burn_after_read && !Number(next.is_nsfw));
         if (textChanged) {
             await db.prepare('INSERT INTO paste_versions (paste_id, revision, title, content, language, edited_by) VALUES (?, ?, ?, ?, ?, ?)')
                 .run(id, next.revision, next.title, next.content, next.language, editedBy);
@@ -319,7 +319,7 @@ async function unhide(db, id) {
             await db.prepare('UPDATE pastes SET visibility = ?, hand_audience = ? WHERE id = ?').run(wanted, share.audience, id);
             back = await getById(db, id);
         }
-        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read && !held);
+        if (back) await require('../comments/forum-links').hidePasteThread(db, back.slug, back.visibility === 'public' && !back.burn_after_read && !Number(back.is_nsfw) && !held);
         return back;
     });
 }
@@ -516,7 +516,7 @@ async function setVisibility(db, pasteId, visibility) {
     return await db.tx(async () => {
         const cur = await getById(db, pasteId);
         const r = await db.prepare('UPDATE pastes SET visibility = ?, updated_at = ov_now() WHERE id = ? AND deleted_at IS NULL').run(visibility, pasteId);
-        if (r.changes && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, visibility === 'public' && !cur.burn_after_read);
+        if (r.changes && cur) await require('../comments/forum-links').hidePasteThread(db, cur.slug, visibility === 'public' && !cur.burn_after_read && !Number(cur.is_nsfw));
         if (r.changes && cur && cur.visibility !== visibility) await require('../events').pasteUpdated(await getById(db, pasteId), ['visibility']);
         return r.changes;
     });
