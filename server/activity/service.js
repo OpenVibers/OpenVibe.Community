@@ -16,8 +16,9 @@
  * public text pastes by people) and nothing else, so `count` (how many more beside the newest) and `key` are the ones
  * Community's list shows, and a poll with `since` that returns one new invite code still says it is the 13th. An entry
  * older than that window is null even when it has alike ones beside it: /pastes?open=<key> folds only the window, so a
- * key worked out past it would open nothing. Only public rows are read for it: a private, unlisted or burn-after-read
- * paste is never in the window, and groups() leaves out locked, pinned and AI ones. Cached with the list (api.js).
+ * key worked out past it would open nothing. Only public rows are read for it: a private, unlisted, burn-after-read
+ * or 18+ paste never counts toward a mark (an 18+ paste is no feed entry), and groups() leaves out locked, pinned
+ * and AI ones. Cached with the list (api.js).
  *
  * `at` is ISO; `id` is the row's own stable id (a paste slug, a thread/post/submission id), so the
  * Network feed keys the same source item across restarts. No body is ever longer than the item shape:

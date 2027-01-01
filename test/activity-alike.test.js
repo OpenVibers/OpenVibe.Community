@@ -3,7 +3,8 @@
  * GET /api/v1/activity marks pastes that are alike (server/activity/service.js markAlike): each paste entry carries
  * `alike` ({ key, count } from server/pastes/alike.js groups, or null when it stands alone), worked out over the newest
  * window /pastes folds (an entry older than it is null: its key would open nothing), so the feed (OpenVibe.Network collects this) can stand the thirteen
- * Muse invite codes of 12-28 as one card too. Private, unlisted and locked pastes never count toward a public mark.
+ * Muse invite codes of 12-28 as one card too. Private, unlisted, locked and 18+ pastes never count toward a public mark:
+ * an 18+ paste never appears as a feed entry, so it must not make a feed-safe one look like one of a group it is part of.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
@@ -38,8 +39,8 @@ const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOStrin
     const store = require('../server/pastes/store');
 
     let n = 0;
-    const add = async (minutesAgo, title, { content = 'see the title', visibility = 'public', prefix = 'aa' } = {}) => {
-        const row = await store.insertPaste(t.db, { slug: `${prefix}-${++n}`, owner_subject: null, origin: 'user', type: 'paste', title, content, language: 'text', visibility });
+    const add = async (minutesAgo, title, { content = 'see the title', visibility = 'public', prefix = 'aa', nsfw = false } = {}) => {
+        const row = await store.insertPaste(t.db, { slug: `${prefix}-${++n}`, owner_subject: null, origin: 'user', type: 'paste', title, content, language: 'text', visibility, is_nsfw: nsfw ? 1 : 0 });
         await t.db.prepare('UPDATE pastes SET created_at = ? WHERE id = ?').run(at(minutesAgo), row.id);
         return row;
     };
@@ -87,6 +88,34 @@ const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOStrin
         assert.ok(!zeta.some((i) => /private|unlisted/.test(i.title)), 'private and unlisted pastes never leave');
         assert.ok(zeta.filter((i) => !/locked/.test(i.title)).length === 2, 'the two public ones are listed');
         assert.ok(zeta.every((i) => i.alike === null), 'two public ones are under three: alone');
+    });
+
+    await check('activity-alike-nsfw: an 18+ paste beside feed-safe ones never counts toward their mark, in the feed or on /pastes', async () => {
+        // Two feed-safe Omega codes and one 18+ Omega code: under three feed-safe alike, so no group at all.
+        await add(12, 'Omega invite code OM12AB — 3 uses left');
+        await add(13, 'Omega invite code OM34CD — free');
+        const omegaAdult = await add(11, 'Omega invite code OM56EF — adults only', { nsfw: true });
+        // Three feed-safe Sigma codes and one 18+ Sigma code: a group of the three alone, count 2, never 3.
+        const sigma = [];
+        for (const [i, code] of ['SG12AB', 'SG34CD', 'SG56EF'].entries()) sigma.push((await add(14 + i, `Sigma invite code ${code} — ${i} uses left`)).slug);
+        const sigmaAdult = await add(10, 'Sigma invite code SG78GH — adults only', { nsfw: true });
+
+        const items = await activity();
+        const omega = items.filter((i) => /^Omega/.test(i.title));
+        assert.strictEqual(omega.length, 2, 'the 18+ one is no feed entry');
+        assert.ok(omega.every((i) => i.alike === null), 'two feed-safe ones beside an 18+ one: alone, not one of three');
+        const sig = items.filter((i) => sigma.includes(i.id));
+        assert.strictEqual(sig.length, 3);
+        assert.ok(sig.every((i) => i.alike && i.alike.count === 2 && i.alike.key === sig[0].alike.key), 'three feed-safe ones: one group, count 2, the 18+ one uncounted');
+        assert.ok(!items.some((i) => i.id === sigmaAdult.slug), 'the 18+ Sigma paste never appears as an entry');
+
+        // The same exclusion on /pastes' own list (feed parity): the 18+ pastes are still listed there, standing alone.
+        const list = (await t.get('/api/pastes?limit=200&type=paste')).json().pastes;
+        const bySlug = new Map(list.map((p) => [p.slug, p]));
+        assert.ok(bySlug.has(omegaAdult.slug) && bySlug.has(sigmaAdult.slug), 'still listed on /pastes, as their own cards');
+        assert.ok(!bySlug.get(omegaAdult.slug).alike && !bySlug.get(sigmaAdult.slug).alike, 'the 18+ ones carry no alike mark');
+        assert.ok(sigma.every((s) => bySlug.get(s).alike && bySlug.get(s).alike.count === 2 && bySlug.get(s).alike.key === sig[0].alike.key), '/pastes count and key are the feed ones');
+        assert.ok(omega.every((i) => !bySlug.get(i.id).alike), 'the two Omega pastes stand alone there too');
     });
 
     await check('activity-alike-second-page: a poll since the last one marks a new code as one of the group, same key, hidden ones uncounted', async () => {
