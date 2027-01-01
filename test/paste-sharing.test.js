@@ -197,17 +197,46 @@ const pastesApiModule = require('../server/pastes/api');
         assert.strictEqual((await call(`/p/${pub.slug}`, { cookie: maticusJwt })).status, 200);
     });
 
-    await check('transfer: the recipient previews, accepts (old owner loses access), and decline/cancel leave the owner in place', async () => {
+    await check('transfer: only the named recipient answers and only the owner cancels a pending offer', async () => {
+        const p = await make(alexJwt, { content: 'A gift', visibility: 'private' });
+        const offer = (await startTransfer(p.slug, alexJwt, { to: '@maticus' })).json().transfer;
+        // The product's domain API takes plain subjects. A refused decision must leave both owners
+        // and the original offer intact, so the named recipient can still accept it.
+        const sharing = t.app.locals.sharing;
+        const recipient = { subject: maticus.subject_id };
+        const other = { subject: sam.subject_id };
+        const owner = { subject: alex.subject_id };
+        const owners = async () => [
+            (await row(p.slug)).owner_subject.id,
+            (await t.db.prepare('SELECT owner_subject FROM pastes WHERE slug = ?').get(p.slug)).owner_subject,
+        ];
+        for (const [verb, who] of [['accept', other], ['decline', other], ['accept', owner], ['decline', owner], ['cancel', recipient], ['cancel', other]]) {
+            await assert.rejects(sharing[verb](who, p.slug, offer.id), { status: 404, code: 'share.not_found' });
+            assert.deepStrictEqual(await owners(), [alex.subject_id, alex.subject_id]);
+            const pending = await sharing.pendingTransfer(recipient, p.slug);
+            assert.strictEqual(pending.id, offer.id);
+            assert.strictEqual(pending.state, 'pending');
+            assert.strictEqual(await sharing.pendingTransfer(other, p.slug), null);
+        }
+        assert.strictEqual((await sharing.accept(recipient, p.slug, offer.id)).state, 'accepted');
+        assert.deepStrictEqual(await owners(), [maticus.subject_id, maticus.subject_id]);
+        assert.strictEqual(await sharing.pendingTransfer(recipient, p.slug), null);
+    });
+
+    await check('transfer: the bound recipient previews and accepts; pending, decline, cancel and expiry preserve the stored owner', async () => {
+        const storedOwner = async (slug) => (await t.db.prepare('SELECT owner_subject FROM pastes WHERE slug = ?').get(slug)).owner_subject;
         const p = await make(alexJwt, { title: 'Giving it away', content: 'GIFT', visibility: 'private' });
         let s = await startTransfer(p.slug, alexJwt, { to: '@maticus', keep_access: false });
         // POST .../share/transfer answers the GET body (201), with the pending transfer in it.
         assert.strictEqual(s.status, 201, s.text);
         const transferId = s.json().transfer.id;
         assert.strictEqual(s.json().transfer.state, 'pending');
+        assert.strictEqual(await storedOwner(p.slug), alex.subject_id, 'offering does not transfer ownership');
         // The recipient may look before accepting, and sees the offer banner.
         const preview = await call(`/p/${p.slug}`, { cookie: maticusJwt });
         assert.strictEqual(preview.status, 200);
         assert.ok(preview.text.includes('paste-offer') && preview.text.includes(transferId), 'OVShare.offer');
+        assert.strictEqual(await storedOwner(p.slug), alex.subject_id, 'preview does not transfer ownership');
         // Someone else is still out.
         assert.strictEqual((await call(`/p/${p.slug}`, { cookie: samJwt })).status, 404);
         // Accept as the recipient.
@@ -216,24 +245,30 @@ const pastesApiModule = require('../server/pastes/api');
         assert.strictEqual(accepted.json().state, 'accepted');
         assert.strictEqual((await call(`/api/pastes/${p.slug}`, { cookie: maticusJwt })).json().paste.owner_subject, maticus.subject_id);
         assert.strictEqual((await call(`/p/${p.slug}`, { cookie: alexJwt })).status, 404, 'the old owner loses access');
-        assert.strictEqual((await t.db.prepare('SELECT owner_subject FROM pastes WHERE slug = ?').get(p.slug)).owner_subject, maticus.subject_id);
+        assert.strictEqual(await storedOwner(p.slug), maticus.subject_id, 'accepted offer transfers ownership');
 
         // Decline: nothing changes.
         const q = await make(alexJwt, { content: 'stay mine', visibility: 'private' });
         let tr = (await startTransfer(q.slug, alexJwt, { to: '@sam' })).json().transfer;
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'decline pending retains owner');
         assert.strictEqual((await transferAnswer(q.slug, 'decline', tr.id, samJwt)).json().state, 'declined');
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'decline retains owner');
         assert.strictEqual((await call(`/p/${q.slug}`, { cookie: alexJwt })).status, 200);
         assert.strictEqual((await call(`/p/${q.slug}`, { cookie: samJwt })).status, 404);
 
         // Cancel by the owner: the recipient's preview ends.
         tr = (await startTransfer(q.slug, alexJwt, { to: '@sam' })).json().transfer;
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'cancel pending retains owner');
         assert.strictEqual((await transferAnswer(q.slug, 'cancel', tr.id, alexJwt)).status, 200);
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'cancel retains owner');
         assert.strictEqual((await call(`/p/${q.slug}`, { cookie: samJwt })).status, 404);
 
         // Expiry: an offer whose time has past cannot be accepted.
         tr = (await startTransfer(q.slug, alexJwt, { to: '@sam' })).json().transfer;
         await t.db.prepare("UPDATE share_transfers SET expires_at = now() - interval '1 minute' WHERE id = ?").run(tr.id);
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'expiry retains owner');
         assert.strictEqual((await transferAnswer(q.slug, 'accept', tr.id, samJwt)).status, 409);
+        assert.strictEqual(await storedOwner(q.slug), alex.subject_id, 'expired offer remains untransferred');
         assert.strictEqual((await call(`/p/${q.slug}`, { cookie: alexJwt })).status, 200, 'a lapsed offer changes nothing');
     });
 
