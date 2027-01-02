@@ -359,7 +359,7 @@ function labelsBox(base, thread, viewer) {
 </details>`;
 }
 
-function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', categories = [], attachmentsEnabled = false, kept = [], reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
+function threadPage({ achievement = null, space, thread, posts, page, pages, perPage = 50, viewer, user, error = null, draft = '', draftPastes = '', categories = [], attachmentsEnabled = false, kept = [], reactions = [], crosspost = null, undoId = null, follow = null, openView = null, train = true, mentionsLd = [] }) {
     const base = `/forum/${space.slug}/${thread.slug}`;
     const opening = posts.find((p) => p.is_opening) || null;
     const gated = !!(space.members_only || thread.members_only);
@@ -370,7 +370,7 @@ function threadPage({ achievement = null, space, thread, posts, page, pages, per
     ${error ? `<p class="alert alert-error" role="alert">${esc(error)}</p>` : ''}
     <label class="field"><span class="sr-only">Reply (Markdown)</span><textarea name="body" rows="4" maxlength="40000" required placeholder="Write a reply…">${esc(draft)}</textarea></label>
     ${imageField(attachmentsEnabled, space, kept)}
-    ${pasteField()}
+    ${pasteField(draftPastes)}
     <div class="form-actions"><button class="btn btn-primary" type="submit"><i class="ovg-fill" data-ov-icon="reply" aria-hidden="true"></i> Reply</button><span class="muted small">**bold**, *italic*, \`code\`, \`\`\` blocks, [links](https://…), &gt; quotes and lists.</span></div>
   </form>`
         : thread.locked ? '<p class="alert">This thread is locked.</p>'
