@@ -108,10 +108,13 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
     /**
      * The forum thread a comment thread is shown in: the thread it is bound to (a post that made a paste
      * opens its own thread, plan §AB.36), or the item board it was mapped to (an item's own discussion).
+     * None while that thread is deleted or hidden (an 18+, private or burn paste's board thread): the forum
+     * reads it as not found (forum/store.js), so a link would only lead to a 404.
      */
     async function forumUrlOf(t) {
         if (!t.forum_thread_id) return null;
-        const row = await db.prepare('SELECT th.slug AS thread_slug, s.slug AS space FROM threads th JOIN spaces s ON s.id = th.space_id WHERE th.id = ?').get(t.forum_thread_id);
+        const row = await db.prepare('SELECT th.slug AS thread_slug, th.deleted_at, s.slug AS space FROM threads th JOIN spaces s ON s.id = th.space_id WHERE th.id = ?').get(t.forum_thread_id);
+        if (row && row.deleted_at) return null;
         if (row) return `/forum/${row.space}/${row.thread_slug}`;
         const board = t.ref_service === 'community' ? 'pastes' : forumLinks.BOARDS[`${t.ref_service}/${t.ref_type}`];
         return board ? `/forum/${board}/item-${t.id}` : null;

@@ -1029,6 +1029,8 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     content: original.content,
                     language: original.language,
                     visibility,
+                    // An 18+ paste's copy is 18+ too: unmarked it would be listed, in Pulse and open a public board thread.
+                    is_nsfw: Number(original.is_nsfw) ? 1 : 0,
                     forked_from: original.id,
                 });
                 await registerShare(v, r, audience);

@@ -135,13 +135,13 @@ async function stagedAttachments(db, ids, subject, ref) {
 
 /**
  * Is the thread's item known to be public? Only Community's own can be checked: a public paste that is
- * not deleted and does not burn, or a live post in a public space outside members-only. Anything else (a
+ * not deleted, does not burn and is not 18+ (it has no public discussion: comments/forum-links.js), or a live post in a public space outside members-only. Anything else (a
  * Live VOD or clip may be private; only Live knows) is not, so its comment events stay internal.
  */
 async function refIsPublic(db, t) {
     if (!t || t.ref_service !== 'community') return false;
     if (t.ref_type === 'paste') {
-        return !!await db.prepare("SELECT 1 FROM pastes WHERE slug = ? AND deleted_at IS NULL AND visibility = 'public' AND burn_after_read = 0").get(String(t.ref_id));
+        return !!await db.prepare("SELECT 1 FROM pastes WHERE slug = ? AND deleted_at IS NULL AND visibility = 'public' AND burn_after_read = 0 AND is_nsfw = 0").get(String(t.ref_id));
     }
     if (t.ref_type === 'post' && /^\d{1,15}$/.test(String(t.ref_id))) {
         return !!await db.prepare(`SELECT 1 FROM posts p JOIN threads th ON th.id = p.thread_id JOIN spaces s ON s.id = th.space_id
