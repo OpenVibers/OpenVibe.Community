@@ -2,6 +2,7 @@
 const express = require('express');
 const contracts = require('openvibe-contracts');
 const { run, fail, jsonBody } = require('../http/v1');
+const { sendTraining } = require('../identity/ai-training');
 
 const HTTPS_LINK = /https:\/\/[^\s<>]+/gi;
 
@@ -36,19 +37,21 @@ function createStatusApi({ forum, pulse, viewers, limits, db, baseUrl }) {
     return r;
 }
 
-function createProfileStatusApi({ db, baseUrl, viewers, limits }) {
+function createProfileStatusApi({ db, baseUrl, viewers, limits, aiTraining = null }) {
     const r = express.Router();
     r.use(contracts.http.middleware());
     r.use(viewers.middleware());
     r.use(limits.reads('community.pulse.read'));
     // Anyone may call this, signed in or not, so it lists only what a stranger may read: a status in a
     // public, ungated space whose thread is not gated to a creator's members (as server/activity/service.js).
-    r.get('/:subject/statuses', run(async (req) => {
+    r.get('/:subject/statuses', run(async (req, res) => {
         const rows = await db.prepare(`SELECT t.id, t.slug, t.created_at, p.id AS post_id, p.body_markdown AS text
             FROM threads t JOIN spaces s ON s.id = t.space_id JOIN posts p ON p.thread_id = t.id AND p.is_opening = 1
             WHERE s.slug = 'status' AND t.author_subject = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
               AND s.visibility = 'public' AND s.members_only_owner IS NULL AND t.members_only_owner IS NULL
             ORDER BY t.created_at DESC, t.id DESC LIMIT 20`).all(req.params.subject);
+        // The profile's public statuses carry the same training signal as the person's public posts.
+        await sendTraining(res, aiTraining, () => [req.params.subject]);
         return { statuses: rows.map((x) => ({ ...x, link: (x.text.match(HTTPS_LINK) || [])[0] || null,
             url: `${baseUrl.replace(/\/$/, '')}/forum/status/${x.slug}` })) };
     }));
