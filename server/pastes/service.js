@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const events = require('../events');
 const store = require('./store');
+const { screenshotVersionFor } = require('./screenshot-version');
 const recordingPictures = require('./recording-pictures');
 const { canonicalSlug, publicIdOfRef } = require('./url');
 const { pasteIndexable } = require('./indexable');
@@ -287,6 +288,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             // The guarded address, never Media's own object URL: screenshots are stored private in Media (the share
             // rules decide who sees one), so /o/<id> is a 404 to every browser. /p/<slug>/screenshot checks the paste's
             // audience and streams the bytes (2026-11-07: every image paste and AI moment on openvibe.live was broken).
+            ...screenshotVersionFor(p),
             screenshot_url: p.screenshot_url && !locked ? `${site || ''}/p/${encodeURIComponent(canonical)}/screenshot${p.read_ticket ? `?read=${p.read_ticket}` : ''}` : null,
             metadata: metadataFor(p.metadata, isOwner(v, p) || isService(v)),
             burn_after_read: !!p.burn_after_read,

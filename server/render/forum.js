@@ -16,6 +16,7 @@ const { RULES: MODERATION_RULES } = require('../forum/moderation');
 const { viewAttrs, viewCount, threadCounted, pasteCounted } = require('./view-attrs');
 const kit = require('openvibe-shared/kit');
 const config = require('../config');
+const { versionedScreenshot } = require('../pastes/screenshot-version');
 
 const SORT_LABELS = { hot: 'Hot', new: 'New', top: 'Top' };
 const STATUS_LABELS = { open: 'Open', planned: 'Planned', in_progress: 'In progress', done: 'Done', declined: 'Declined', paused: 'Paused' };
@@ -241,7 +242,7 @@ function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = fal
     if (p.deleted) return `<article class="post post-deleted" id="post-${p.id}"><p class="muted small">#${n} · This post was deleted.</p></article>`;
     return `<article class="post${p.is_opening ? ' post-opening' : ''}" id="post-${p.id}"${viewAttrs('post', p.id, p, counted)}>
     <header class="post-head">${who(p.author)} <span class="sep">·</span> <a class="muted small" href="#post-${p.id}">${timeTag(p.created_at)}</a>${viewCount('post', p.id, p, counted, { before: ' <span class="sep">·</span> ', cls: 'muted small' })}${p.revision > 1 ? ` <span class="sep">·</span> <span class="muted small" title="Edited ${esc(fmtDate(p.updated_at))}">edited</span>` : ''}<span class="post-num muted small">#${n}</span>${postMenu(base, p, canModerate)}</header>
-    <div class="md" data-ov-emotes>${p.body_html}</div>
+    <div class="md" data-ov-emotes>${postBody(p)}</div>
     ${postImages(p)}
     ${pasteCards(p, counted)}
     ${reactionBar(p, base, page, catalogue)}
@@ -252,6 +253,16 @@ function postHtml(p, n, { base = '', page = 1, catalogue = [], canModerate = fal
  * thread may be counted (render/view-attrs.js threadCounted); only then does a public paste's card (pasteCounted: not
  * unlisted, not 18+) carry its ref and the place for its views, so nothing in a members-only or adults' thread is counted.
  */
+function postBody(p) {
+    // The original discussion's Markdown also contains its screenshot. Update its already
+    // rendered image/link only when a live paste card gives us that exact address and version.
+    const images = new Map((p.pastes || []).filter(x => x.type === 'screenshot' && x.screenshot_url)
+        .map(x => [esc(x.screenshot_url), esc(versionedScreenshot(x.screenshot_url, x))]));
+    if (!images.size) return p.body_html;
+    return String(p.body_html || '').replace(/<(?:img|a)\b[^>]*>/g, tag => tag.replace(/(\s(?:src|href)=")([^"]*)"/, (all, start, src) =>
+        images.has(src) ? start + images.get(src) + '"' : all));
+}
+
 function pasteCards(p, inCounted = false) {
     const list = p.pastes || [];
     if (!list.length) return '';
@@ -259,7 +270,7 @@ function pasteCards(p, inCounted = false) {
     return `<div class="paste-embeds">${list.map((x) => { const counted = inCounted === true && pasteCounted(x); return `<figure class="paste-embed"${viewAttrs('paste', x.slug, x, counted)}>
       <figcaption><a href="${esc(x.url)}"><i class="ovg-fill" data-ov-icon="${x.type === 'screenshot' ? 'image' : 'code'}" aria-hidden="true"></i> ${esc(x.title || 'Untitled')}</a>
         <span class="muted small">${x.type === 'screenshot' ? 'screenshot' : `${esc(languageLabel ? languageLabel(x.language) : x.language)} · ${num(x.lines)} ${x.lines === 1 ? 'line' : 'lines'}`}${x.visibility === 'unlisted' ? ' · unlisted' : ''}${viewCount('paste', x.slug, x, counted, { before: ' · ' })}</span></figcaption>
-      ${x.type === 'screenshot' && x.screenshot_url ? `<a href="${esc(x.url)}"><img src="${esc(x.screenshot_url)}" alt="${esc(x.title || 'Screenshot')}" loading="lazy"></a>` : `<pre class="paste-embed-code"><code class="hljs">${highlight(x.excerpt || '', x.language).html}</code></pre>${x.lines > 12 ? `<a class="small" href="${esc(x.url)}">See all ${num(x.lines)} lines</a>` : ''}`}
+      ${x.type === 'screenshot' && x.screenshot_url ? `<a href="${esc(x.url)}"><img src="${esc(versionedScreenshot(x.screenshot_url, x))}" alt="${esc(x.title || 'Screenshot')}" loading="lazy"></a>` : `<pre class="paste-embed-code"><code class="hljs">${highlight(x.excerpt || '', x.language).html}</code></pre>${x.lines > 12 ? `<a class="small" href="${esc(x.url)}">See all ${num(x.lines)} lines</a>` : ''}`}
     </figure>`; }).join('')}</div>`;
 }
 
@@ -556,6 +567,6 @@ ${entries.length ? `<table class="board-table mod-log"><caption class="sr-only">
 
 module.exports = { labelsBox,
     spacesPage, spacePage, threadPage, newThreadPage, membersOnlyPage, moderationLogPage, spaceHref, who, chatRoomBox,
-    pager, visBadge, vipBadge, statusBadge, categoryBadge, voteForm, modActions, reactionBar, postImages, imageField, pasteField, pasteCards, crosspostBlock, STATUS_LABELS,
+    pager, visBadge, vipBadge, statusBadge, categoryBadge, voteForm, modActions, reactionBar, postImages, imageField, pasteField, postBody, pasteCards, crosspostBlock, STATUS_LABELS,
     postModerationForm, followForm,
 };
