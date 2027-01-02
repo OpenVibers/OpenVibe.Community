@@ -59,7 +59,8 @@ const { createForumService } = require('./forum/service');
 const { createVipGate } = require('./vip');
 const { createSpacesApi, createPostsApi, createGroupsApi } = require('./forum/api');
 const { createForumRoutes } = require('./forum/routes');
-const { sendTraining } = require('./identity/ai-training');
+const { pageTraining, sendTraining } = require('./identity/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 const { createActivity } = require('./activity/service');
 const { createActivityApi } = require('./activity/api');
 const { createFeedProxy } = require('./feed/proxy');
@@ -397,7 +398,7 @@ async function createApp(opts = {}) {
     }
     // Per address for people and bots; a neighbour service's direct call is not counted (server/http/internal-caller.js).
     app.use('/api/', rateLimit({ windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false, skip: (req) => isInternalCaller(req) }));
-    app.use('/api/pastes', require('./pastes/api').createPastesApi({ service: app.locals.pastes, viewers, anonWriteLimiter, limits }));
+    app.use('/api/pastes', require('./pastes/api').createPastesApi({ service: app.locals.pastes, viewers, anonWriteLimiter, limits, aiTraining }));
     // ── /api/v1/submissions — clips, art, ideas and reports for community review ──
     app.use('/api/v1/submissions', v1.cors(config.apiCorsOrigins), createSubmissionsApi({ submissions, viewers, limits }));
 
@@ -424,7 +425,7 @@ async function createApp(opts = {}) {
         feedProxy.router(req, res, next);
     });
     app.use('/api/v1/me/status', cors, require('./status/api').createStatusApi({ forum, pulse, viewers, limits, db, baseUrl: config.baseUrl }));
-    app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl }));
+    app.use('/api/v1/profiles', cors, require('./status/api').createProfileStatusApi({ viewers, limits, db, baseUrl: config.baseUrl, aiTraining }));
     // OpenVibe.Events → Pulse (server/pulse/consumer.js): public activity from Live, Blog, Wiki and News.
     const pulseConsumer = require('./pulse/consumer').createPulseConsumer({ db, vipCache: vip && vip.cache, revocations, accountSend: config.oauth && config.oauth.clientSecret ? require('./identity/account-data').createSender({ config }) : null, aiTraining, secrets: String(process.env.COMMUNITY_EVENTS_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean) });
     app.locals.pulseConsumer = pulseConsumer;
@@ -577,8 +578,9 @@ async function createApp(opts = {}) {
     // Pages are for browsers: the viewer (subject, staff) is resolved here too.
     const withUser = viewers.middleware({ services: false });
     const ctxOf = (req) => ({ token: req.token, ip: req.ip, userAgent: req.get('user-agent') || '', method: req.method, viewer: req.viewer });
-    const html = (res, body, status = 200) => {
+    const html = (res, body, status = 200, { train } = {}) => {
         setRobotsHeader(res, body);
+        if (train === false) noTraining(res);
         return res.status(status).type('html').set('Cache-Control', PAGE_CACHE).send(body);
     };
     // A public page with a Markdown twin names it in the Link header and varies on Accept. Only the
@@ -847,10 +849,12 @@ async function createApp(opts = {}) {
         }
         const canonicalSlug = paste.canonical_slug || paste.slug;
         const termLink = { linker: terms, base: String(config.baseUrl).replace(/\/+$/, '') };
+        const undoId = /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null;
+        // The visible paste's owner, not the visitor; decide after the existing page lookups.
+        const training = twin ? {} : await pageTraining(aiTraining, async () => [paste.owner_subject]);
         return {
-            status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal,
-            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink,
-                undoId: /^\d{1,15}$/.test(String(query.deleted || '')) && await comments.canRestore(viewer, String(query.deleted)) ? String(query.deleted) : null }),
+            status: 200, slug: paste.slug, canonical: canonicalSlug, hasReal: pasteViews.hasReal, training,
+            body: pages.pastePage({ paste, related, user, comments: thread, commentSort: sort, commentsAfter: after, replyId: query.reply, expandedId, expandedReplies, share, terms: termLink, undoId, ...training }),
         };
     }
 
@@ -867,7 +871,7 @@ async function createApp(opts = {}) {
         if (!out) return html(res, pages.errorPage({ status: 404, title: 'Paste not found', message: 'It may have been deleted, burned after reading, or never existed.' }), 404);
         if (out.status === 200) twinLink(res, `/p/${encodeURIComponent(out.canonical || out.slug)}`);
         if (out.hasReal) res.set('Cache-Control', 'private, no-store');
-        html(res, out.body, out.status);
+        html(res, out.body, out.status, out.training);
     }));
 
     /** A comment form's paste that is not there, has burned or burns after reading (it takes no comments): its page. */
@@ -939,6 +943,7 @@ async function createApp(opts = {}) {
             // A HEAD request carries no body, so it is never a burn paste's read (the download link's rule).
             if (req.method === 'HEAD' && await app.locals.pastes.burnsAfterReading(req.viewer, req.params.slug)) return notFound(res);
             const out = await app.locals.pastes.raw(req.viewer, req.params.slug, ctxOf(req));
+            await sendTraining(res, aiTraining, async () => [out.owner_subject]);
             if (out.redirect) return res.redirect(302, out.redirect);
             res.set('X-Content-Type-Options', 'nosniff').set('Cache-Control', cache.htmlHeaders({ private: true }));
             // A locked paste's raw is its envelope, exactly as it was uploaded: `.ovlk`, never a text body.
