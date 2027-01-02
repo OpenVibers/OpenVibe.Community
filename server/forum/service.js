@@ -1310,15 +1310,19 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
-         * (its title is on every page), every post's author that is not deleted, the owner of each paste a post shows, and
-         * for a crosspost the authors of the thread it copied (its title and quoted opening). AI and Discord-relayed words
-         * name no Network person.
+         * (its title is on every page), every post's author that is not deleted, the owner of each paste a post shows,
+         * for a crosspost the authors of the thread it copied (its title and quoted opening), and the authors of the
+         * copies made of it (their titles stand in crosspost.to). AI and Discord-relayed words name no Network person.
          */
         async voicesOn(out) {
             const people = new Set();
             const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
             add(out && out.thread && out.thread.author && out.thread.author.subject);
             if (out && out.thread) for (const s of (await crosspostAuthors([out.thread])).get(String(out.thread.id)) || []) add(s);
+            if (out && out.thread && out.thread.id != null) {
+                const copies = await db.prepare('SELECT author_subject FROM threads WHERE crosspost_of = ? AND deleted_at IS NULL').all(out.thread.id);
+                for (const r of copies) add(r.author_subject);
+            }
             const slugs = new Set();
             for (const p of (out && out.posts) || []) {
                 if (p.deleted) continue;
