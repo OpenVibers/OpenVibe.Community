@@ -714,6 +714,9 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
         return { ok: true, id: thread.id, deleted: 'thread' };
     }
 
+    /** crosspostInfo's `to` list → the author of each copy in it, read in the same query (voicesOn). */
+    const copyAuthorsOf = new WeakMap();
+
     /**
      * Where a thread came from and where else it was crossposted, as far as the viewer may see.
      * → { from: { space, title, url } | null, to: [{ space, title, url }], targets: [{ slug, name }] (spaces the viewer may crosspost to) }
@@ -726,9 +729,12 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
             const sp = t ? await store.getSpaceById(db, t.space_id) : null;
             if (t && visible(sp) && !t.members_only_owner) from = { space: sp.name, title: t.title, url: threadPath(sp.slug, t.slug) };
         }
-        const to = (await Promise.all((await db.prepare('SELECT t.slug, t.title, s.slug AS space_slug FROM threads t JOIN spaces s ON s.id = t.space_id WHERE t.crosspost_of = ? AND t.deleted_at IS NULL ORDER BY t.id').all(thread.id))
-            .map(async (r) => ({ r, sp: await store.getSpace(db, r.space_slug) })))).filter(({ sp }) => visible(sp))
-            .map(({ r, sp }) => ({ space: sp.name, title: r.title, url: threadPath(sp.slug, r.slug) }));
+        const listed = (await Promise.all((await db.prepare('SELECT t.slug, t.title, t.author_subject, s.slug AS space_slug FROM threads t JOIN spaces s ON s.id = t.space_id WHERE t.crosspost_of = ? AND t.deleted_at IS NULL ORDER BY t.id').all(thread.id))
+            .map(async (r) => ({ r, sp: await store.getSpace(db, r.space_slug) })))).filter(({ sp }) => visible(sp));
+        const to = listed.map(({ r, sp }) => ({ space: sp.name, title: r.title, url: threadPath(sp.slug, r.slug) }));
+        // Who wrote the copies listed, read with their titles (never sent): voicesOn counts exactly these, even if a copy
+        // is deleted before the answer goes out, as its title is still in it.
+        copyAuthorsOf.set(to, listed.map(({ r }) => r.author_subject || null));
         const targets = person(v) && !thread.members_only_owner
             ? (await store.listSpaces(db, moderator(v) ? ['public', 'members', 'staff'] : ['public', 'members'])).filter((sp) => sp.id !== thread.space_id && !sp.members_only_owner && (sp.thread_kind !== 'roadmap' || moderator(v)))
                 .map((sp) => ({ slug: sp.slug, name: sp.name }))
@@ -1311,15 +1317,22 @@ function createForumService({ db, network = null, pulse = null, relay = null, vi
 
         /**
          * Whose words stand on a page of a thread (getThread's answer), for the AI training signals: the thread's author
-         * (its title is on every page), every post's author that is not deleted, the owner of each paste a post shows, and
-         * for a crosspost the authors of the thread it copied (its title and quoted opening). AI and Discord-relayed words
-         * name no Network person.
+         * (its title is on every page), every post's author that is not deleted, the owner of each paste a post shows,
+         * for a crosspost the authors of the thread it copied (its title and quoted opening), and the authors of the
+         * copies listed in crosspost.to (their titles stand there; the authors read with them). AI and Discord-relayed words name no Network person.
          */
         async voicesOn(out) {
             const people = new Set();
             const add = (s) => { if (typeof s === 'string' && s) people.add(s); };
             add(out && out.thread && out.thread.author && out.thread.author.subject);
             if (out && out.thread) for (const s of (await crosspostAuthors([out.thread])).get(String(out.thread.id)) || []) add(s);
+            const to = out && out.crosspost && out.crosspost.to;
+            if (Array.isArray(to) && to.length) {
+                // The authors read with these titles (crosspostInfo); not querying again, so a copy deleted since still counts.
+                const copiers = copyAuthorsOf.get(to);
+                if (!copiers) throw new Error('crosspost copies listed without their authors');
+                for (const s of copiers) add(s);
+            }
             const slugs = new Set();
             for (const p of (out && out.posts) || []) {
                 if (p.deleted) continue;
