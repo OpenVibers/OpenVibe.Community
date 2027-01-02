@@ -293,6 +293,7 @@
       var shotStatus = $('[data-screenshot-status]', form);
       var shotProgress = $('[data-screenshot-progress]', form);
       var shotFile = null;
+      var shotRow = null;
       var shotDuplicate = null;
       var shotKeepBoth = false;
       var shotChecking = false;
@@ -300,7 +301,7 @@
       var shotPicker = shotRoot && window.OVUpload ? window.OVUpload.picker(shotRoot, {
         label: 'Choose an image', accept: 'image/png,image/jpeg,image/webp,image/gif',
         onFile: function (f, row) {
-          shotFile = f; draftChanged();
+          shotFile = f; shotRow = row; draftChanged();
           shotDuplicate = null; shotKeepBoth = false; shotChecking = false;
           if (shotProgress) shotProgress.hidden = true;
           if (!form.elements.title.value) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
@@ -316,7 +317,7 @@
             }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { shotChecking = false; });
           }
         },
-        onRemove: function () { draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
+        onRemove: function (f) { if (f !== shotFile) return; draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
       }) : null;
       function sayShot(text, bad) { if (!shotStatus) return; shotStatus.textContent = text || ''; shotStatus.className = 'form-status' + (bad ? ' error' : ''); }
       var LOCK_AUDIENCE = { people: 'For the people on the list', password: 'Anyone with the password', link: 'Anyone with the link' };
@@ -596,7 +597,8 @@
             btn.disabled = false;
             var dupMsg = 'You already uploaded this image: choose Open it, Use that one, or Upload again above.';
             sayShot(dupMsg, true); status.className = 'form-status error'; status.textContent = dupMsg;
-            var dupRow = shotRoot && shotRoot.querySelector('.ov-upload__duplicate-actions');
+            // The picker retains earlier rows; focus only the row of the image being created.
+            var dupRow = shotRow && shotRoot.contains(shotRow) && shotRow.querySelector('.ov-upload__duplicate-actions');
             if (dupRow) { dupRow.scrollIntoView({ block: 'center', behavior: 'smooth' }); var first = dupRow.querySelector('a, button'); if (first) first.focus({ preventScroll: true }); }
             return;
           }
