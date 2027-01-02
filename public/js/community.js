@@ -307,13 +307,16 @@
           setMode('image');
           if (window.OVUpload && form.getAttribute('data-subject')) {
             shotChecking = true;
+            // The check is for this draft only: a late answer for a picture picked earlier (before this one) must not
+            // mark the picture on the form now as a duplicate, which would block its submit.
+            var checkedDraft = draft;
             window.OVUpload.preflight(f, function (_file, hash) {
             return api('/api/pastes/duplicates?sha256=' + encodeURIComponent(hash)).then(function (out) { return out && out.duplicate ? out : null; });
           }, row, {
-            onDuplicate: function (out) { shotDuplicate = out; sayShot('You already uploaded this image. Choose an option in its row.'); },
+            onDuplicate: function (out) { if (checkedDraft !== draft) return; shotDuplicate = out; sayShot('You already uploaded this image. Choose an option in its row.'); },
             onUse: function (existing) { location.href = existing.address || existing.url; },
             onAgain: function () { shotKeepBoth = true; shotDuplicate = null; sayShot('Uploading another copy.'); }
-            }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { shotChecking = false; });
+            }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { if (checkedDraft === draft) shotChecking = false; });
           }
         },
         onRemove: function () { draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
