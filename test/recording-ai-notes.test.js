@@ -119,6 +119,23 @@ const SECRET = `whsec_${'ef'.repeat(32)}`;
         assert.strictEqual((await note(68, { slug: 'quiet-heron-6801' })).slug, 'quiet-heron-6801');
     });
 
+    await check('stream-only AI notes use the ready event association and known audience on create', async () => {
+        const streamId = 880;
+        const fields = { stream_id: streamId, metadata: { ai_moment: true } };
+        const first = (await note(8801, fields)).slug;
+        assert.strictEqual(await state(first), 'public/public');
+        const ready = { event_id: id(), event_type: 'media.vod.ready', version: 1, source: 'media', visibility: 'internal',
+            timestamp: at(50), subject: { type: 'vod', id: '881' }, payload: { id: 881, stream_id: streamId, app_id: 'live', visibility: 'public' } };
+        assert.strictEqual((await send(ready)).status, 200);
+        await send(visibility(881, 'unlisted', 51));
+        assert.strictEqual(await state(first), 'unlisted/link');
+        const next = (await note(8802, fields)).slug;
+        assert.strictEqual(await state(next), 'unlisted/link');
+        await send(visibility(881, 'public', 52));
+        assert.strictEqual(await state(first), 'public/public');
+        assert.strictEqual(await state(next), 'public/public');
+    });
+
     await t.close();
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
