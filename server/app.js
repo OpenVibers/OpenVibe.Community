@@ -600,16 +600,16 @@ async function createApp(opts = {}) {
     // it (2026-11-20, on the host: every minute one request took 480-650 ms, the others 40-75 ms). Only the first
     // request after a start waits.
     let homeExtrasPending = null;
-    async function readHomeExtras() {
+    async function readHomeExtras(forwardedFor = null) {
         if (homeExtras.value && Date.now() - homeExtras.at < 60_000) return homeExtras.value;
-        if (homeExtras.value) { refreshHomeExtras().catch(() => {}); return homeExtras.value; }
-        return await refreshHomeExtras();
+        if (homeExtras.value) { refreshHomeExtras(forwardedFor).catch(() => {}); return homeExtras.value; }
+        return await refreshHomeExtras(forwardedFor);
     }
-    function refreshHomeExtras() {
-        if (!homeExtrasPending) homeExtrasPending = buildHomeExtras().finally(() => { homeExtrasPending = null; });
+    function refreshHomeExtras(forwardedFor = null) {
+        if (!homeExtrasPending) homeExtrasPending = buildHomeExtras(forwardedFor).finally(() => { homeExtrasPending = null; });
         return homeExtrasPending;
     }
-    async function buildHomeExtras() {
+    async function buildHomeExtras(forwardedFor = null) {
         const quiet = (p, fallback) => Promise.resolve().then(() => p).catch(() => fallback);
         const [spaces, roadmap, roadmapCounts, activity, counts] = await Promise.all([
             quiet(require('./forum/store').listSpaces(db, ['public']), []),
@@ -622,7 +622,7 @@ async function createApp(opts = {}) {
                 .then((rows) => rows.slice(0, 5)), []),
             quiet(db.prepare(`SELECT t.status, COUNT(*) AS n FROM threads t JOIN spaces s ON s.id = t.space_id
                 WHERE s.slug = 'roadmap' AND t.deleted_at IS NULL GROUP BY t.status`).all(), []),
-            quiet(feedProxy.read('/api/v1/feed/wall', { limit: '16' }, null).then((out) => {
+            quiet(feedProxy.read('/api/v1/feed/wall', { limit: '16' }, null, undefined, { forwardedFor: forwardedFor || null }).then((out) => {
                 // One row a place: a stream's go-live and the day's card that follows it link the same channel.
                 const seen = new Set();
                 return ((out.body && out.body.items) || []).filter((it) => it.source && it.source.type !== 'paste' && !seen.has(it.url) && seen.add(it.url)).slice(0, 5);
@@ -651,10 +651,10 @@ async function createApp(opts = {}) {
     // server/agent-pages.js. A twin passes the anonymous viewer and noView: it must never carry a
     // signed-in person's view, count a page view or consume a burn-after-read paste.
     const ownCopies = (rows) => (Array.isArray(rows) ? rows.map((p) => (p && typeof p === 'object' ? { ...p } : p)) : rows);
-    async function homeView(user, extra = {}, { open = '', every = false } = {}) {
+    async function homeView(user, extra = {}, { open = '', every = false, forwardedFor = null } = {}) {
         // People's pastes lead; OpenVibe.AI's moment pastes from streams have their own rail. The most viewed are a quick
         // filter there (/pastes?sort=views), not a shelf of their own.
-        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(48, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras()]);
+        const [cachedLatest, cachedStreams, languages, extras] = await Promise.all([catalog.latest(48, { from: 'people' }), catalog.latest(8, { from: 'streams' }), catalog.languages(), readHomeExtras(forwardedFor)]);
         const viewerSubject = user && user.subject_id ? user.subject_id : null;
         // Near-identical pastes stand as one card with "N more like this" (pastes/alike.js); an open group shows in place.
         const folded = alike.fold(cachedLatest, { viewerSubject, open, every });
@@ -725,7 +725,7 @@ async function createApp(opts = {}) {
     app.get('/', withUser, wrap(async (req, res) => {
         twinLink(res, '/');
         const homeExtra = {};
-        const homeBody = await homeView(req.user, homeExtra, { open: alike.openOf(req.query), every: alike.every(req, res, { secure: config.cookies.secure }) });
+        const homeBody = await homeView(req.user, homeExtra, { open: alike.openOf(req.query), every: alike.every(req, res, { secure: config.cookies.secure }), forwardedFor: req.ip || null });
         if (homeExtra.hasReal) res.set('Cache-Control', 'private, no-store');
         html(res, homeBody);
     }));
@@ -1103,7 +1103,7 @@ async function createApp(opts = {}) {
         // rendered here for the crawlers and for a reader without JavaScript; the shared feed
         // (openvibe-shared/ov-home.js) takes it over in the browser. Network is asked briefly: a page that
         // waits is worse than a page that says the feed is loading.
-        const out = await feedProxy.read('/api/v1/feed', { limit: '20' }, null, 3000);
+        const out = await feedProxy.read('/api/v1/feed', { limit: '20' }, null, 3000, { forwardedFor: req.ip || null });
         html(res, pulsePage({ items: (out.body && out.body.items) || [] }));
     }));
 
@@ -1117,8 +1117,8 @@ async function createApp(opts = {}) {
         if (q) params.q = q;
         if (cursor) params.cursor = cursor;
         const [out, examples] = await Promise.all([
-            feedProxy.read('/api/v1/feed', params, token),
-            feedProxy.read('/api/v1/feed/examples', {}, token),
+            feedProxy.read('/api/v1/feed', params, token, undefined, { forwardedFor: req.ip || null }),
+            feedProxy.read('/api/v1/feed/examples', {}, token, undefined, { forwardedFor: req.ip || null }),
         ]);
         html(res, feedPage({ items: (out.body && out.body.items) || [], kind, q, examples: (examples.body && examples.body.examples) || [], cursor: cursor || null, nextCursor: out.body && out.body.next_cursor }));
     }));
