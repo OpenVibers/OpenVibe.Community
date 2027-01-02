@@ -58,6 +58,36 @@ const noAi = (r) => /noai, noimageai/.test(r.headers.get('x-robots-tag') || '');
         assert.ok(noAi(page), `thread page: ${page.headers.get('x-robots-tag')}`);
         assert.ok(/noai, noimageai/.test(page.text), 'the page robots meta says noai too');
     });
+    // Timing controlled by the test, no waiting: the copier deletes their copy after the original's GET read
+    // crosspost.to (the copy's title is in that answer) but before voicesOn. That in-flight answer still says noai; the
+    // next GET lists no copy and carries no restriction.
+    await check('crosspost-copy-title-training::delete-during-read: a copy deleted while the original is read keeps the no on that answer', async () => {
+        const forum = t.app.locals.forum;
+        const copy = copied.json().thread;
+        const orig2 = forum.voicesOn;
+        let deleted = null;
+        forum.voicesOn = async (out) => {
+            forum.voicesOn = orig2;
+            assert.strictEqual(out.crosspost.to.length, 1, 'the answer lists the copy');
+            deleted = await call(`/api/v1/spaces/off-topic/threads/${copy.slug}`, { method: 'DELETE', who: copier, json: {} });
+            return orig2.call(forum, out);
+        };
+        let json;
+        try { json = await call(`/api/v1/spaces/help/threads/${original}`); } finally { forum.voicesOn = orig2; }
+        assert.ok(deleted, 'the copy was deleted during the read');
+        assert.strictEqual(deleted.status, 200, deleted.text);
+        assert.strictEqual(json.status, 200, json.text);
+        assert.strictEqual(json.json().crosspost.to[0].title, 'Original title', 'the in-flight answer still lists the copy title');
+        assert.ok(!('author_subject' in json.json().crosspost.to[0]), 'the copy authors are kept internally, never sent');
+        assert.ok(noAi(json), `in-flight thread JSON: ${json.headers.get('x-robots-tag')}`);
+        const next = await call(`/api/v1/spaces/help/threads/${original}`);
+        assert.strictEqual(next.status, 200, next.text);
+        assert.strictEqual(next.json().crosspost.to.length, 0, 'the copy is gone');
+        assert.ok(!noAi(next), `next thread JSON: ${next.headers.get('x-robots-tag')}`);
+        const page = await call(`/forum/help/${original}`);
+        assert.strictEqual(page.status, 200, page.text.slice(0, 300));
+        assert.ok(!noAi(page), `next thread page: ${page.headers.get('x-robots-tag')}`);
+    });
     await t.close();
     done();
 })().catch((err) => { console.error(err); process.exit(1); });
