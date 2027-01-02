@@ -1,16 +1,17 @@
 'use strict';
-// entityVisible (server/comments/service.js) checks achievements, avatars, pictures and pastes, but
-// never generic feed items (the "around" refs only Network's feed lists): a person holding a saved
-// comment-thread access id could still GET its comments after Network delisted the item, even though
-// the Around board thread is already gone by then (around-forum.test.js).
+// Comments on an item that stood on the Around board go with it once Network says the item is no longer public, also for
+// somebody who kept the thread's access id. An item that was never listed (an unlisted post) keeps its comments, and a
+// Network that cannot be asked hides nothing (server/comments/service.js entityVisible).
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/app');
 
 (async () => {
     let shown = true;
+    let down = false;
     const fetchImpl = async (url, options) => {
         const text = String(url);
         if (text.includes('/api/v1/feed/items/ref?')) {
+            if (down) return new Response('down', { status: 503 });
             const q = new URL(text).searchParams;
             if (q.get('service') === 'news' && q.get('type') === 'story' && q.get('id') === 'sty_delist' && shown) {
                 return new Response(JSON.stringify({ item: { id: 'f:news:story:sty_delist', title: 'The river is open again', url: 'https://openvibe.news/s/river',
@@ -45,11 +46,22 @@ const { boot, check, done } = require('./helpers/app');
         const realNow = Date.now;
         Date.now = () => realNow() + 61_000;   // Network's answer is kept a minute (forum-links.js feedItemState)
         try {
+            down = true;
+            assert.strictEqual((await call(`/api/v1/comments/threads/${access}`)).status, 200, 'Network cannot be asked: nothing is hidden');
+            down = false;
+            Date.now = () => realNow() + 122_000;
             const gone = await call(`/api/v1/comments/threads/${access}`);
             assert.strictEqual(gone.status, 404, gone.text);
             assert.strictEqual(gone.json().code, 'thread.not_found');
             assert.ok(!gone.text.includes('Words for the river story'), 'no comment leaks through the saved access id');
         } finally { Date.now = realNow; }
+    });
+    await check('an item that was never in the feed (an unlisted post) keeps its comments for who has its access id', async () => {
+        const access = (await call('/api/v1/comments/threads/resolve', 'POST', { ref: { service: 'blog', type: 'post', id: 'pst_unlisted' } }, { authorization: `Bearer ${network}` })).json().thread.id;
+        const added = await call(`/api/v1/comments/threads/${access}/comments`, 'POST', { message: 'Only for who has the link' }, { authorization: `Bearer ${network}`, 'x-ov-subject': person.subject_id });
+        assert.strictEqual(added.status, 201, added.text);
+        const read = await call(`/api/v1/comments/threads/${access}`);
+        assert.ok(read.status === 200 && read.text.includes('Only for who has the link'), read.text);
     });
     await done();
 })();
