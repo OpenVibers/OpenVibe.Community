@@ -301,10 +301,16 @@ function createCommentService({ db, network = null, limits = {}, canViewPaste = 
         } catch { return false; }
     }
     const activeAvatar = async (id) => !!await forumLinks.publicFeedItem({ service: 'network', type: 'avatar', id }, fetchImpl);
+    // An item that stood on the Around board (its thread has a forum thread, made only for an item Network's feed listed)
+    // takes its comments with it once Network says it is no longer public, access id or not. An item that never stood there
+    // (an unlisted post or video) stays its owner product's call: it hands the access id only to people who may see the
+    // item. A Network that cannot be asked hides nothing.
     const entityVisible = async (v, t) => isAchievementRef(t) ? !!await forumLinks.publicFeedItem(t, fetchImpl)
         : t.ref_service === 'network' && t.ref_type === 'avatar' ? activeAvatar(t.ref_id)
         : t.ref_service === 'pics' && t.ref_type === 'picture' ? activePicture(t.ref_id)
-        : !(t.ref_service === 'community' && t.ref_type === 'paste') || await pasteVisibleTo(v, t.ref_id);
+        : t.ref_service === 'community' && t.ref_type === 'paste' ? await pasteVisibleTo(v, t.ref_id)
+        : forumLinks.boardOf(t) === 'around' && t.forum_thread_id ? (await forumLinks.feedItemState(t, fetchImpl)).state !== 'refused'
+        : true;
 
     /** Community's own entities must exist (and be visible to the viewer) before anyone opens a thread on them. */
     async function checkCommunityRef(ref, v) {

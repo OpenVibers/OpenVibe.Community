@@ -297,27 +297,33 @@
       var shotDuplicate = null;
       var shotKeepBoth = false;
       var shotChecking = false;
+      // Which picture is chosen: it moves on only when one is picked or the chosen one is removed (never on a tab change or
+      // a text edit, which leave the same picture on the form), so a duplicate check speaks for its own picture only.
+      var shotPick = 0;
       var shotMeter = shotProgress && window.OVUpload ? window.OVUpload.progress(shotProgress) : null;
       var shotPicker = shotRoot && window.OVUpload ? window.OVUpload.picker(shotRoot, {
         label: 'Choose an image', accept: 'image/png,image/jpeg,image/webp,image/gif',
         onFile: function (f, row) {
-          shotFile = f; shotRow = row; draftChanged();
+          shotFile = f; shotRow = row; shotPick++; draftChanged();
           shotDuplicate = null; shotKeepBoth = false; shotChecking = false;
           if (shotProgress) shotProgress.hidden = true;
           if (!form.elements.title.value) form.elements.title.value = f.name.replace(/\.[^.]+$/, '');
           setMode('image');
           if (window.OVUpload && form.getAttribute('data-subject')) {
             shotChecking = true;
+            // The check is for this picture only: a late answer (or Upload again in its row) for a picture picked before
+            // this one must not mark the one chosen now, while the same picture, still chosen after a tab change, keeps it.
+            var checkedPick = shotPick;
             window.OVUpload.preflight(f, function (_file, hash) {
             return api('/api/pastes/duplicates?sha256=' + encodeURIComponent(hash)).then(function (out) { return out && out.duplicate ? out : null; });
           }, row, {
-            onDuplicate: function (out) { shotDuplicate = out; sayShot('You already uploaded this image. Choose an option in its row.'); },
+            onDuplicate: function (out) { if (checkedPick !== shotPick) return; shotDuplicate = out; sayShot('You already uploaded this image. Choose an option in its row.'); },
             onUse: function (existing) { location.href = existing.address || existing.url; },
-            onAgain: function () { shotKeepBoth = true; shotDuplicate = null; sayShot('Uploading another copy.'); }
-            }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { shotChecking = false; });
+            onAgain: function () { if (checkedPick !== shotPick) return; shotKeepBoth = true; shotDuplicate = null; sayShot('Uploading another copy.'); }
+            }).catch(function () { /* The server still checks uploads even if this read is unavailable. */ }).finally(function () { if (checkedPick === shotPick) shotChecking = false; });
           }
         },
-        onRemove: function (f) { if (f !== shotFile) return; draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
+        onRemove: function (f) { if (f !== shotFile) return; shotPick++; draftChanged(); shotFile = null; shotDuplicate = null; shotKeepBoth = false; shotChecking = false; }
       }) : null;
       function sayShot(text, bad) { if (!shotStatus) return; shotStatus.textContent = text || ''; shotStatus.className = 'form-status' + (bad ? ' error' : ''); }
       var LOCK_AUDIENCE = { people: 'For the people on the list', password: 'Anyone with the password', link: 'Anyone with the link' };

@@ -124,7 +124,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
             window.HTMLElement.prototype.focus = function () {};
             const form = document.querySelector('form[data-new-paste]');
             addElements(form);
-            const texts = []; const shots = []; let onFile = null;
+            const texts = []; const shots = []; const preflights = []; let onFile = null;
             const location = { href: 'https://openvibe.community/new', search: '', pathname: '/new', hash: '' };
             class FakeFormData { constructor() { this.entries = []; } append(k, v) { this.entries.push([k, v]); } has(k) { return this.entries.some((e) => e[0] === k); } }
             class FakeXHR { constructor() { this.upload = {}; } open() {} send(fd) { shots.push({ xhr: this, fd }); } }
@@ -137,7 +137,9 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
                 OVUpload: {
                     progress: () => ({ update() {} }),
                     picker: (_root, opts) => { onFile = opts.onFile; return { add() {} }; },
-                    preflight: () => Promise.resolve(),
+                    // Held open until the test answers it: onDuplicate fires late and the promise then settles, as
+                    // openvibe-shared ov-upload.js preflight does when its lookup answers.
+                    preflight: (file, _lookup, _row, callbacks) => new Promise((settle) => preflights.push({ file, callbacks, settle })),
                 },
                 FormData: FakeFormData, XMLHttpRequest: FakeXHR, AbortController, URL, URLSearchParams,
                 Event: window.Event, CustomEvent: window.CustomEvent,
@@ -155,7 +157,11 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
             const notice = () => form.querySelector('[data-dup-notice]');
             const status = () => form.querySelector('[data-status]').textContent;
             const another = () => notice() && Array.from(notice().querySelectorAll('button')).find((b) => b.textContent === 'Create another');
-            return { window, form, location, texts, shots, tab, type, pick, submit, answerShot, notice, status, another };
+            const shotStatus = () => form.querySelector('[data-screenshot-status]').textContent;
+            const preflightOf = (name) => { const p = preflights.find((x) => x.file.name === name); assert.ok(p, 'a preflight is running for ' + name); return p; };
+            const answerPreflight = (name, out) => { const p = preflightOf(name); p.callbacks.onDuplicate(out); p.settle(); };
+            const uploadAgain = (name) => preflightOf(name).callbacks.onAgain();
+            return { window, form, location, texts, shots, preflights, tab, type, pick, submit, answerShot, notice, status, shotStatus, answerPreflight, uploadAgain, another };
         };
 
         await check('duplicate-receipt-after-mode-change: text A sent, image B chosen before the answer: no notice for A on B', async () => {
@@ -239,6 +245,67 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
             await tick();
             assert.ok(!m.texts[0].json.keep_both, 'back on the text, nothing is sent as Create another');
             assert.ok(again.text.includes('data-dup-for="text"'), 'the page marks its notice as the text draft\'s');
+        });
+
+        // preflight-duplicate-after-new-picture: the duplicate check for picture A is still on its way when picture B is
+        // picked. Its late answer must not mark B as a duplicate (which blocks B's submit) nor say B was uploaded before.
+        await check('preflight-duplicate-after-new-picture: a late duplicate answer for picture A does not block picture B', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.pick('picture-a.png');
+            m.pick('picture-b.png');
+            m.answerPreflight('picture-a.png', { address: '/p/picture-a', url: '/p/picture-a', slug: 'picture-a' });
+            await tick();
+            assert.ok(!/already uploaded/i.test(m.shotStatus()), 'nothing says picture B was uploaded before');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1, 'picture B goes up: the late answer for A does not block it');
+            assert.ok(!m.shots[0].fd.has('keep_both'), 'and without keep_both: nobody chose Upload again for B');
+        });
+
+        await check('preflight-duplicate-after-new-picture: the current picture\'s own duplicate answer still blocks its submit', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.pick('picture-b.png');
+            m.answerPreflight('picture-b.png', { address: '/p/picture-b', url: '/p/picture-b', slug: 'picture-b' });
+            await tick();
+            assert.ok(/already uploaded/i.test(m.shotStatus()), 'it says picture B was uploaded before');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 0, 'picture B waits for Open it, Use that one, or Upload again');
+        });
+
+        // same-picture-tab-return (review of #886 on 1778be13): a tab change leaves the same picture chosen, so the answer
+        // for it, arriving while Text is shown, still holds when the person comes back to Screenshot and presses Create.
+        await check('same-picture-tab-return: picture A\'s duplicate answer while Text is shown still blocks A on return', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.pick('picture-a.png');
+            m.tab('text');
+            m.answerPreflight('picture-a.png', { address: '/p/picture-a', url: '/p/picture-a', slug: 'picture-a' });
+            await tick();
+            m.tab('image');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 0, 'picture A is not sent again: nobody chose Upload again');
+            assert.ok(/already uploaded/i.test(m.shotStatus()), 'it says picture A was uploaded before');
+            assert.ok(!/Uploading your image/.test(m.status()), 'and does not say it is uploading');
+            m.uploadAgain('picture-a.png');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1, 'Upload again in A\'s row, then Create, sends it');
+            assert.ok(m.shots[0].fd.has('keep_both'), 'as the copy that was chosen');
+        });
+
+        await check('same-picture-tab-return: A replaced by B: A\'s late answer and its Upload again leave B alone', async () => {
+            const m = mount((await t.get('/new', { cookies })).text);
+            m.pick('picture-a.png');
+            m.pick('picture-b.png');
+            m.answerPreflight('picture-a.png', { address: '/p/picture-a', url: '/p/picture-a', slug: 'picture-a' });
+            m.uploadAgain('picture-a.png');
+            await tick();
+            assert.ok(!/another copy/i.test(m.shotStatus()), 'nothing says picture B goes up as another copy');
+            m.submit();
+            await tick();
+            assert.strictEqual(m.shots.length, 1, 'picture B goes up');
+            assert.ok(!m.shots[0].fd.has('keep_both'), 'without keep_both: Upload again was pressed for A, not B');
         });
     } finally {
         await t.close();
