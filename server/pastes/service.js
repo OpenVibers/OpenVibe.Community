@@ -671,12 +671,12 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
         /** GET /p/:slug/raw — plain text, Media's raw rules (a burn paste survives exactly one read). */
         async raw(v, slug, ctx = {}) {
             const p = await visible(v, slug);
-            if (p.type === 'screenshot') return { redirect: `/p/${encodeURIComponent(canonicalSlug(p))}/screenshot` };
+            if (p.type === 'screenshot') return { redirect: `/p/${encodeURIComponent(canonicalSlug(p))}/screenshot`, owner_subject: p.owner_subject };
             if (p.type !== 'paste') fail(404, 'Not found');
             // A locked paste's raw is its envelope, as bytes: application/octet-stream, `.ovlk`.
             if (p.locked) {
                 if (!isOwner(v, p)) await countView(v, p, ctx);
-                return { bytes: Buffer.from(String(p.envelope || ''), 'base64'), filename: `${p.slug}.ovlk` };
+                return { bytes: Buffer.from(String(p.envelope || ''), 'base64'), filename: `${p.slug}.ovlk`, owner_subject: p.owner_subject };
             }
             if (!isOwner(v, p)) {
                 if (p.burn_after_read) {
@@ -687,7 +687,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                     await countView(v, p, ctx);
                 }
             }
-            return { content: String(p.content || '') };
+            return { content: String(p.content || ''), owner_subject: p.owner_subject };
         },
 
         /**
