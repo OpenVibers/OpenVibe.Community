@@ -958,11 +958,20 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (!row) fail(410, 'This paste can no longer be brought back');
             if (!isOwner(v, row)) fail(403, 'Not authorized for this paste');
             // Back from Undo: an AI picture of a recording made private meanwhile comes back private.
-            const back = await db.tx(async () => {
-                await recordingPictures.hidden(db, row.origin, row.metadata, row.stream_ref);
-                const b = await store.unhide(db, row.id);
-                return b ? await recordingPictures.followNew(db, b) : b;
-            });
+            let back;
+            try {
+                back = await db.tx(async () => {
+                    await recordingPictures.hidden(db, row.origin, row.metadata, row.stream_ref);
+                    const b = await store.unhide(db, row.id);
+                    return b ? await recordingPictures.followNew(db, b) : b;
+                });
+            } catch (err) {
+                // A failed Undo (closing a review-held paste's share row in unhide, say) rolls back, so the
+                // paste stays deleted and Undo can be tried again: say so readably instead of a bare 500.
+                if (err instanceof PasteError) throw err;
+                console.warn('[Pastes] restore failed:', err && err.message);
+                fail(503, 'We could not restore it. Try again.');
+            }
             if (!back) fail(410, 'This paste can no longer be brought back');
             try { await require('../events').pasteCreated(back); } catch (err) { console.warn('[Pastes] restore event:', err.message); }
             await tell((pl) => pl.pasteCreated(back));
