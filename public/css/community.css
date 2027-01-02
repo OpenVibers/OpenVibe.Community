@@ -789,6 +789,7 @@ html[data-ov-motion=off] .paste-is-deleted main > :not(.paste-undo) { transition
 /* 12-12 (Codex's newcomer walk): on a phone the menus (Delete thread's confirmation among them) sat at the screen's foot,
    under Shared's app bar; they rise above it (--ovb-dock: the bar and a small player above it, measured by bottom.js). */
 .reply-form .field > span:not(.sr-only) { display: none; }
+.reply-form input[name="pastes"], .reply-form button[type="submit"] { min-height: 44px; }
 
 /* 11-14 (the owner, on /forum with a phone: "this shit is a waste of space … more compact, especially on mobile"): a page
    starts right under the bar, its intro is one short line (two at most on a phone), the title and its main action share

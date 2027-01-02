@@ -295,7 +295,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         }
     }));
 
-    async function renderThread(req, res, { status = 200, error = null, draft = '', kept = [] } = {}) {
+    async function renderThread(req, res, { status = 200, error = null, draft = '', draftPastes = '', kept = [] } = {}) {
         const out = await forum.getThread(req.viewer, req.params.space, req.params.slug, { page: req.query.page });
         if (out.page > out.pages) throw new ApiError(404, 'page.not_found', 'There is no page with that number.');
         if (status === 200 && await forum.recordView(out.thread.id, req.user && req.user.subject_id ? `s:${req.user.subject_id}` : `ip:${req.ip}`)) out.thread.views += 1;
@@ -354,7 +354,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
         const training = await readTraining(aiTraining, () => forum.voicesOn(out));
         out.achievement = await forum.achievement(req.viewer, req.params.space, req.params.slug);
         const signal = training();
-        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
+        const view = { ...out, perPage: out.per_page, user: req.user, error, draft, draftPastes, attachmentsEnabled: forum.attachmentsEnabled(), kept, undoId, follow, openView, mentionsLd, ...signal };
         html(res, out.space.style === 'forum' ? boardPages.forumTopicPage(view) : forumPages.threadPage(view), status, signal);
     }
 
@@ -364,10 +364,10 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
 
     router.post('/forum/:space/:slug/reply', withViewer, sameOrigin, noInlineUpload, form, wrap(async (req, res, next) => {
         const draft = String((req.body || {}).body || '').slice(0, 40_000);
+        const pastes = String((req.body || {}).pastes || '').slice(0, 400);
         try {
             const attachments = worthUploading(null, draft) ? attachmentIds(req.body) : [];
-            const pastes = String((req.body || {}).pastes || '').slice(0, 400) || undefined;
-            const out = await forum.reply(req.viewer, req.params.space, req.params.slug, { body: draft, attachments: attachments.length ? attachments : undefined, pastes });
+            const out = await forum.reply(req.viewer, req.params.space, req.params.slug, { body: draft, attachments: attachments.length ? attachments : undefined, pastes: pastes || undefined });
             res.redirect(303, out.url);
         } catch (err) {
             if (!(err instanceof ApiError) || err.status === 401 || err.status === 404 || err.code === 'vip.members_only') return failPage(req, res, err, next);
@@ -376,7 +376,7 @@ function createForumRoutes({ forum, viewers, config, fetchImpl = globalThis.fetc
                 const probe = await forum.getThread(req.viewer, req.params.space, req.params.slug, {});
                 req.query.page = String(probe.pages);
                 const kept = await forum.keptUploads(req.viewer, attachmentIds(req.body));
-                await renderThread(req, res, { status: err.status, error: err.message, draft, kept });
+                await renderThread(req, res, { status: err.status, error: err.message, draft, draftPastes: pastes, kept });
             } catch (e) { failPage(req, res, e, next); }
         }
     }));
