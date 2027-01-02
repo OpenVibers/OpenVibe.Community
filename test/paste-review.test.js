@@ -488,6 +488,28 @@ const PNG = (() => {
             assert.strictEqual(await anonStatus(c.api), 200, 'and its board thread with it');
         });
 
+        await check('Undo of a review-held paste whose share-row close fails says we could not restore it, try again, and stays deleted for the retry', async () => {
+            const c = await discussed('Held, share close fails on Undo');
+            await assert.rejects(review.applyCategory(refuseShareClose, c.paste, 'sex_acts'), /shares refused/);
+            assert.strictEqual(await shareAudience(c.slug), 'public', 'the share row stayed open');
+            const gone = await t.get(`/api/pastes/${c.slug}`, { method: 'DELETE', cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(gone.status, 200, gone.text);
+            const { createPasteService } = require('../server/pastes/service');
+            const svc = createPasteService({ db: refuseShareClose });
+            await assert.rejects(svc.restore({ kind: 'user', subject: alex.subject_id }, c.slug), (e) => {
+                assert.strictEqual(e.status, 503, `a readable answer, not a bare 500: ${e && e.stack}`);
+                assert.strictEqual(e.body && e.body.error, 'We could not restore it. Try again.');
+                return true;
+            });
+            const row = await t.db.prepare('SELECT visibility, deleted_at FROM pastes WHERE slug = ?').get(c.slug);
+            assert.ok(row.deleted_at, 'the failed Undo leaves the paste deleted, so Undo can be tried again');
+            assert.strictEqual(row.visibility, 'private');
+            assert.strictEqual(await shareAudience(c.slug), 'public', 'the share row was not closed by the failed Undo');
+            const back = await t.get(gone.json().undo.restore, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cookies: [`ov_token=${alexJwt}`] });
+            assert.strictEqual(back.status, 200, back.text);
+            await staysClosed(c, 'share close fails on Undo, then the retry succeeds');
+        });
+
         await check('migration 0051 hides the board threads the review left on the board before this change', async () => {
             const c = await discussed('Born before');
             state.category = 'sex_acts';
