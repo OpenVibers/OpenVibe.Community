@@ -45,7 +45,7 @@ const ITEM = {
     });
 
     await check('the menu feed forwards the signed-out visitor address to Network, so Network counts them and not this server', async () => {
-        const r = await t.get('/api/v1/feed?limit=20', { headers: { 'x-forwarded-for': '203.0.113.7' } });
+        const r = await t.get('/api/v1/feed?limit=21', { headers: { 'x-forwarded-for': '203.0.113.7' } });
         assert.strictEqual(r.status, 200, r.text);
         assert.strictEqual(asked[asked.length - 1].xff, '203.0.113.7');
     });
@@ -154,6 +154,28 @@ const ITEM = {
         await t.get('/api/v1/feed/search?q=genuine-empty');
         assert.strictEqual(asked.length, 1, 'a public genuine empty answer is cached');
         failWith = null;
+    });
+
+    // A page render is a visitor's request, so Network must count that visitor (X-Forwarded-For), not
+    // this server — otherwise every signed-out reader shares one server limit and the feed comes back
+    // empty `unavailable` at it. Placed after the outage checks above: these reads fill the public
+    // cache the outage answers must not be served from.
+    await check('signed-out page renders forward the visitor address to Network, so Network counts them and not this server', async () => {
+        asked.length = 0;
+        const home = await t.get('/', { headers: { 'x-forwarded-for': '203.0.113.11' } });
+        assert.strictEqual(home.status, 200, home.text.slice(0, 200));
+        assert.strictEqual((asked.filter((a) => a.path === '/api/v1/feed/wall').at(-1) || {}).xff, '203.0.113.11');
+
+        asked.length = 0;
+        const pulse = await t.get('/pulse', { headers: { 'x-forwarded-for': '203.0.113.12' } });
+        assert.strictEqual(pulse.status, 200, pulse.text.slice(0, 200));
+        assert.strictEqual((asked.filter((a) => a.path === '/api/v1/feed').at(-1) || {}).xff, '203.0.113.12');
+
+        asked.length = 0;
+        const feed = await t.get('/feed?q=visitor-address', { headers: { 'x-forwarded-for': '203.0.113.13' } });
+        assert.strictEqual(feed.status, 200, feed.text.slice(0, 200));
+        assert.strictEqual((asked.find((a) => a.path === '/api/v1/feed') || {}).xff, '203.0.113.13');
+        assert.strictEqual((asked.find((a) => a.path === '/api/v1/feed/examples') || {}).xff, '203.0.113.13');
     });
 
     await check('the /feed page draws the feed cards and its examples', async () => {
