@@ -559,7 +559,7 @@ function withoutTitle(content, title) {
     return m && bare(m[1]) && bare(m[1]) === bare(title) ? text.slice(m[0].length) : text;
 }
 
-function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null }) {
+function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null, train }) {
     const isShot = p.type === 'screenshot';
     // A locked paste (Locker design 2026-11-06, the pilot): Community holds an envelope and never the plaintext. The
     // title is here only if its owner chose to show it; the page opens the envelope in the browser.
@@ -773,6 +773,7 @@ window.addEventListener('DOMContentLoaded', function () {
         // unlisted, people-only, private, locked, 18+, burn-after-read, profile pictures and the AI's moment pastes are
         // not.
         robots: pasteIndexable(p, share) ? 'index,follow' : 'noindex',
+        ...(train !== undefined ? { train } : {}),
         ogType: 'article',
         ogImage: metaImage,
         published: ld.isoDate(p.created_at) || undefined,
