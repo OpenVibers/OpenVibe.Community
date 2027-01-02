@@ -180,6 +180,15 @@ function start({ clientSecret = 'shh' } = {}) {
                 const u = directory.users.find((x) => String(x.username || '').toLowerCase() === name && !x.banned);
                 return u ? json(200, projection(u)) : json(404, { code: 'identity.subject_not_found' });
             }
+            // GET /api/v1/feed/items/ref?service=&type=&id= — Network's public feed card by ref: every item a
+            // test names is public here; a test that needs a delisted or refused item injects its own fetchImpl.
+            if (req.url.startsWith('/api/v1/feed/items/ref?') && req.method === 'GET') {
+                const q = new URL(req.url, 'http://x').searchParams;
+                const service = q.get('service') || '', type = q.get('type') || '', id = q.get('id') || '';
+                return json(200, { item: { id: `f:${service}:${type}:${id}`, title: `${service}/${type} ${id}`,
+                    url: `https://openvibe.community/feed/${encodeURIComponent(service)}/${encodeURIComponent(type)}/${encodeURIComponent(id)}`,
+                    site_name: service, by: 'mock' } });
+            }
             json(404, { error: 'not found' });
         });
     });
