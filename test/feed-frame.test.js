@@ -14,7 +14,7 @@ const { boot, check, done } = require('./helpers/app');
     const network = async (url, opts = {}) => {
         const u = new URL(String(url));
         if (u.pathname.startsWith('/api/v1/feed')) return new Response('{"items":[],"next_cursor":null}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-        asked.push({ path: u.pathname, search: u.search, method: opts.method, headers: opts.headers || {}, body: opts.body ? Buffer.from(opts.body).toString('utf8') : null, redirect: opts.redirect });
+        asked.push({ path: u.pathname, search: u.search, method: opts.method, headers: opts.headers || {}, body: opts.body ? Buffer.from(opts.body).toString('utf8') : null, redirect: opts.redirect, timeoutMs: opts.signal ? opts.signal.__passTimeoutMs : undefined });
         if (answer) return answer(u);
         return new Response('{"ok":true}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
@@ -91,6 +91,20 @@ const { boot, check, done } = require('./helpers/app');
         const down = await t.get('/api/v1/comments/resolve', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
         assert.deepStrictEqual([down.status, down.json().code], [502, 'frame.unavailable']);
         answer = null;
+    });
+
+    await check('pass-on timeouts do not exceed Network\'s 20s/8s limits, so a retry after a 502 cannot duplicate a landed post or staged picture', async () => {
+        const real = AbortSignal.timeout;
+        AbortSignal.timeout = (ms) => { const c = new AbortController(); c.signal.__passTimeoutMs = ms; return c.signal; };
+        try {
+            await t.get('/api/v1/status', { method: 'POST', body: '{"text":"hi"}', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } });
+            assert.deepStrictEqual([last().path, last().timeoutMs], ['/api/frame/status', 8000]);
+            const form = '--b\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--b--\r\n';
+            await t.get('/api/v1/attachments', { method: 'POST', body: form, headers: { 'content-type': 'multipart/form-data; boundary=b', authorization: `Bearer ${token}` } });
+            assert.deepStrictEqual([last().path, last().timeoutMs], ['/api/frame/attachments', 20000]);
+            await t.get('/api/v1/wall', { headers: { authorization: `Bearer ${token}` } });
+            assert.deepStrictEqual([last().path, last().timeoutMs], ['/api/frame/wall', 8000]);
+        } finally { AbortSignal.timeout = real; }
     });
 
     await check('Community\'s own routes at the feed\'s addresses stay its own', async () => {

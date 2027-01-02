@@ -19,10 +19,13 @@ const express = require('express');
 const BEARER = /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/;
 
 // path here (under /api/v1) → Network's frame path, with Network's own body limit for it (server/frame/service.js there).
+// The timeouts stay within Network's own downstream limits (20s staging a picture, 8s for the rest): waiting
+// longer would turn Network's refusal into our 502 only after its work may have landed, so a retry could
+// duplicate a post or orphan a staged image.
 const ROUTES = [
     { method: 'post', path: '/comments/resolve', to: '/api/frame/comments/resolve', limit: '4kb' },
     { method: 'post', path: '/status', to: '/api/frame/status', limit: '8kb' },
-    { method: 'post', path: '/attachments', to: '/api/frame/attachments', limit: '8500kb', timeoutMs: 25000 },
+    { method: 'post', path: '/attachments', to: '/api/frame/attachments', limit: '8500kb', timeoutMs: 20000 },
     { method: 'get', path: '/wall', to: '/api/frame/wall' },
     { method: 'get', path: '/actor', to: '/api/frame/actor' },
 ];
@@ -52,7 +55,7 @@ function createFramePassOn({ config, fetchImpl = globalThis.fetch }) {
         let r, text;
         try {
             r = await fetchImpl(u.href, {
-                method: route.method.toUpperCase(), redirect: 'error', signal: AbortSignal.timeout(route.timeoutMs || 15000),
+                method: route.method.toUpperCase(), redirect: 'error', signal: AbortSignal.timeout(route.timeoutMs || 8000),
                 headers: {
                     Accept: 'application/json',
                     ...(auth ? { Authorization: auth } : {}),
