@@ -782,7 +782,7 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             const visibility = visibilityFor(audience);
             const row = await db.tx(async () => {
                 // A note of a recording that is not public is not public either: its slug is secret, as any unlisted one's.
-                const hiddenRecording = await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', metadata ? JSON.stringify(metadata) : null);
+                const hiddenRecording = await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', metadata ? JSON.stringify(metadata) : null, streamRefFor(v, body));
                 const r = await store.insertPaste(db, {
                     slug: await slugFor(v, body, hiddenRecording ? 'private' : visibility, truthy(body.burn_after_read)),
                     owner_subject: v.subject || null,
@@ -860,7 +860,8 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
                 // A picture of a recording that is not public gets a secret slug, not the guessable one a service named
                 // (the slug above was chosen for the caller's audience before the upload).
                 const secret = visibility !== 'public' || truthy(body.burn_after_read);
-                const hiddenRecording = !secret && await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', JSON.stringify(metadata));
+                const recordingHidden = await recordingPictures.hidden(db, v.origin === 'ai' ? 'ai' : 'user', JSON.stringify(metadata), streamRefFor(v, body));
+                const hiddenRecording = !secret && recordingHidden;
                 const r = await store.insertPaste(db, {
                     slug: hiddenRecording ? await store.generateSlug(db, { secret: true }) : slug,
                     owner_subject: v.subject || null,
@@ -955,7 +956,11 @@ function createPasteService({ db, network = null, media = null, config = {}, lim
             if (!row) fail(410, 'This paste can no longer be brought back');
             if (!isOwner(v, row)) fail(403, 'Not authorized for this paste');
             // Back from Undo: an AI picture of a recording made private meanwhile comes back private.
-            const back = await db.tx(async () => { const b = await store.unhide(db, row.id); return b ? await recordingPictures.followNew(db, b) : b; });
+            const back = await db.tx(async () => {
+                await recordingPictures.hidden(db, row.origin, row.metadata, row.stream_ref);
+                const b = await store.unhide(db, row.id);
+                return b ? await recordingPictures.followNew(db, b) : b;
+            });
             if (!back) fail(410, 'This paste can no longer be brought back');
             try { await require('../events').pasteCreated(back); } catch (err) { console.warn('[Pastes] restore event:', err.message); }
             await tell((pl) => pl.pasteCreated(back));
