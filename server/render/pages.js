@@ -17,6 +17,7 @@ const kit = require('openvibe-shared/kit');
 const { highlight, escapeHtml: esc, languageLabel, extensionFor, LANGUAGES } = require('./highlight');
 const { renderMarkdown } = require('./markdown');
 const { canonicalSlug } = require('../pastes/url');
+const { versionedScreenshot } = require('../pastes/screenshot-version');
 const { pasteIndexable } = require('../pastes/indexable');
 const { defaultType } = require('../pastes/catalog');
 
@@ -78,9 +79,9 @@ function mediaW(u, w) {
     return /^https:\/\/openvibe\.media\/o\/med_[0-9A-Za-z]+$/.test(String(u || '')) ? `${u}?w=${w}` : u;
 }
 /** A screenshot's address: Community's checked proxy, never the Media object's own URL. */
-function screenshotSrc(p) { return `/p/${encodeURIComponent(pastePathSlug(p))}/screenshot`; }
+function screenshotSrc(p) { return versionedScreenshot(`/p/${encodeURIComponent(pastePathSlug(p))}/screenshot`, p); }
 /** A card-sized screenshot through the same proxy: Media's ladder has 320 and 640, webp by URL. */
-function screenshotVariant(p, w) { return `${screenshotSrc(p)}?w=${w}&fmt=webp`; }
+function screenshotVariant(p, w) { const src = screenshotSrc(p); return `${src}${src.includes('?') ? '&' : '?'}w=${w}&fmt=webp`; }
 /** A card screenshot: two widths, the card's shape in width/height (no shift), lazy unless it is the LCP. */
 function screenshotImg(p, { eager = false, sizes = '(max-width: 620px) calc(100vw - 40px), 300px' } = {}) {
     const srcset = [320, 640].map((w) => `${screenshotVariant(p, w)} ${w}w`).join(', ');
@@ -570,7 +571,8 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     // The screenshot is Community's own address: the proxy checks canView, never the Media object's URL. A burning
     // screenshot's first reader has a one-time address for it (?read=…, in screenshot_url), which loads it once.
     const readTicket = (String(p.screenshot_url || '').match(/[?&]read=([A-Za-z0-9_-]+)$/) || [])[1];
-    const shot = isShot ? `${screenshotSrc(p)}${readTicket ? `?read=${readTicket}` : ''}` : null;
+    const shotSrc = isShot ? screenshotSrc(p) : null;
+    const shot = shotSrc && readTicket ? `${shotSrc}${shotSrc.includes('?') ? '&' : '?'}read=${readTicket}` : shotSrc;
     // Its picture is never a link preview's, and is shown once: no link to open it again.
     const burns = !!p.burn_after_read;
     // A paste made from a forum post (plan §AB.36): every picture of that post, and the post it came from.
@@ -668,7 +670,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>` : `<div class="actions">
     ${!isShot ? `<button type="button" class="btn btn-sm btn-primary" data-copy-content="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="copy" aria-hidden="true"></i> Copy</button>` : ''}
-    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/screenshot"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
+    ${!isShot ? `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/raw"><i class="ovg-fill" data-ov-icon="file" aria-hidden="true"></i> Raw</a>` : burns && !isOwner ? '' : `<a class="btn btn-sm" href="${esc(shotSrc)}"><i class="ovg-fill" data-ov-icon="image" aria-hidden="true"></i> Full image</a>`}
     ${isShot && burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>`}
     ${!isShot ? `<a class="btn btn-sm" href="/new?fork=${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="branch" aria-hidden="true"></i> Fork</a>` : ''}
     <button type="button" class="btn btn-sm" data-ov-share-sheet data-title="${esc(title)}" data-kind="paste" data-id="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="nodes" aria-hidden="true"></i> Share</button>
