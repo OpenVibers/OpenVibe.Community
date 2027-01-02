@@ -560,7 +560,7 @@ function withoutTitle(content, title) {
     return m && bare(m[1]) && bare(m[1]) === bare(title) ? text.slice(m[0].length) : text;
 }
 
-function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null }) {
+function pastePage({ paste: p, related, user, comments = null, commentSort = 'top', commentsAfter = null, replyId = null, expandedId = null, expandedReplies = null, share = null, undoId = null, terms = null, train }) {
     const isShot = p.type === 'screenshot';
     // A locked paste (Locker design 2026-11-06, the pilot): Community holds an envelope and never the plaintext. The
     // title is here only if its owner chose to show it; the page opens the envelope in the browser.
@@ -674,7 +674,7 @@ function pastePage({ paste: p, related, user, comments = null, commentSort = 'to
     ${isShot && burns && !isOwner ? '' : `<a class="btn btn-sm" href="/p/${esc(pageSlug)}/download" rel="nofollow" download="${esc(pageSlug)}.${esc(isShot ? 'png' : ext)}"><i class="ovg-fill" data-ov-icon="download" aria-hidden="true"></i> Download</a>`}
     ${!isShot ? `<a class="btn btn-sm" href="/new?fork=${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="branch" aria-hidden="true"></i> Fork</a>` : ''}
     <button type="button" class="btn btn-sm" data-ov-share-sheet data-title="${esc(title)}" data-kind="paste" data-id="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="nodes" aria-hidden="true"></i> Share</button>
-    ${!restricted && p.visibility === 'public' && !p.burn_after_read ? `<a class="btn btn-sm" href="${esc(comments && comments.thread.forum_url || '#comments')}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Discuss in the forum</a>` : ''}
+    ${!restricted && p.visibility === 'public' && !p.burn_after_read && !Number(p.is_nsfw) ? `<a class="btn btn-sm" href="${esc(comments && comments.thread.forum_url || '#comments')}"><i class="ovg-fill" data-ov-icon="chat" aria-hidden="true"></i> Discuss in the forum</a>` : ''}
     ${isOwner ? `<button type="button" class="btn btn-sm btn-danger" data-delete="${esc(p.slug)}"><i class="ovg-fill" data-ov-icon="trash" aria-hidden="true"></i> Delete</button>` : ''}
   </div>`;
 
@@ -775,6 +775,7 @@ window.addEventListener('DOMContentLoaded', function () {
         // unlisted, people-only, private, locked, 18+, burn-after-read, profile pictures and the AI's moment pastes are
         // not.
         robots: pasteIndexable(p, share) ? 'index,follow' : 'noindex',
+        ...(train !== undefined ? { train } : {}),
         ogType: 'article',
         ogImage: metaImage,
         published: ld.isoDate(p.created_at) || undefined,

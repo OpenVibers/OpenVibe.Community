@@ -36,6 +36,16 @@ function createFramePassOn({ config, fetchImpl = globalThis.fetch }) {
         if (route.method === 'get') {
             const at = req.originalUrl.indexOf('?');
             if (at >= 0) u.search = req.originalUrl.slice(at);
+            // The shared wall client pages with `after` (ov-home pulseUrl), but Network's wall
+            // read takes only `cursor`: forwarded verbatim, "Show more" asked for page one again.
+            // Rename it here, an explicit cursor winning, as feed/proxy.js does for /api/v1/feed/wall.
+            if (route.path === '/wall' && u.search) {
+                const q = new URLSearchParams(u.search);
+                const after = q.get('after');
+                if (!q.get('cursor') && after) q.set('cursor', after);
+                q.delete('after');
+                u.search = q.toString();
+            }
         }
         const body = Buffer.isBuffer(req.body) && req.body.length ? req.body : undefined;
         res.set({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', Vary: 'Authorization' });

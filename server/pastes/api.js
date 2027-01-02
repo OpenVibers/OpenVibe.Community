@@ -36,10 +36,11 @@ const rateLimit = require('express-rate-limit');
 const contracts = require('openvibe-contracts');
 const { PasteError, isPreview } = require('./service');
 const { hasCap } = require('../identity/viewer');
+const { sendTraining } = require('../identity/ai-training');
 
 const PASTE_CAPS = ['community.paste.create', 'community.paste.write', 'community.paste.moderate'];
 
-function createPastesApi({ service, viewers, anonWriteLimiter: sharedLimiter = null, limits }) {
+function createPastesApi({ service, viewers, anonWriteLimiter: sharedLimiter = null, limits, aiTraining = null }) {
     const router = express.Router();
     router.use(contracts.http.middleware());
     router.use(viewers.middleware());
@@ -140,9 +141,13 @@ function createPastesApi({ service, viewers, anonWriteLimiter: sharedLimiter = n
 
     // ── one paste ────────────────────────────────────────────
     // A link preview, a crawler or a HEAD request is not the read of a burn-after-read paste, as on its page.
-    router.get('/:slug', anyCap, run(async (req) => await service.get(req.viewer, slug(req), {
-        ...ctx(req), noView: String(req.query.no_view || '') === '1', look: isPreview({ userAgent: req.get('user-agent') || '', method: req.method }),
-    })));
+    router.get('/:slug', anyCap, run(async (req, res) => {
+        const out = await service.get(req.viewer, slug(req), {
+            ...ctx(req), noView: String(req.query.no_view || '') === '1', look: isPreview({ userAgent: req.get('user-agent') || '', method: req.method }),
+        });
+        await sendTraining(res, aiTraining, async () => [out.paste.owner_subject]);
+        return out;
+    }));
     router.put('/:slug', guard('community.paste.write'), limits('community.paste.edit', { minute: 30, hour: 300 }), json, jsonErrors, run(async (req) => await service.update(req.viewer, slug(req), req.body || {})));
     router.post('/:slug/restore', guard('community.paste.write'), limits('community.paste.delete', { minute: 60, hour: 600 }), run(async (req) => await service.restore(req.viewer, slug(req))));
     router.delete('/:slug', guard('community.paste.write'), limits('community.paste.delete', { minute: 60, hour: 600 }), run(async (req) => await service.remove(req.viewer, slug(req))));

@@ -4,7 +4,8 @@ const { isAchievementRef } = require('./achievement-refs');
 // A forum post is a view of a comment. The comment remains the source of its text,
 // author, order and deletion state; the mapped post gives the forum its usual URLs.
 const forumStore = require('../forum/store');
-const PUBLIC_PASTE = "p.deleted_at IS NULL AND p.visibility = 'public' AND p.burn_after_read = 0";
+// An 18+ paste's board thread is never public either, however public the paste itself is.
+const PUBLIC_PASTE = "p.deleted_at IS NULL AND p.visibility = 'public' AND p.burn_after_read = 0 AND p.is_nsfw = 0";
 const BOARDS = { 'live/vod': 'videos', 'live/clip': 'clips', 'pics/picture': 'pictures' };
 
 async function publicExternalItem(ref, fetchImpl = globalThis.fetch) {
@@ -145,9 +146,15 @@ async function postItemPublic(db, postId, fetchImpl = globalThis.fetch) {
     return await aroundThreadPublic(row.space_slug, key, fetchImpl);
 }
 
+/**
+ * The paste a first comment may open a public board thread for, locked until the comment's transaction ends
+ * (comments/store.js insertComment). An 18+, visibility or delete edit writes the paste row, so it either commits
+ * first (the locked read then re-checks the row and finds it not public: no thread) or waits for the comment to
+ * commit, and its hide (hidePasteThread, followPaste, sharing.js) then finds the committed thread and hides it.
+ */
 async function eligiblePaste(db, thread) {
     if (thread.ref_service !== 'community' || thread.ref_type !== 'paste') return null;
-    return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}`)
+    return await db.prepare(`SELECT p.slug, p.title, p.type, p.owner_subject FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE} FOR UPDATE`)
         .get(thread.ref_id) || null;
 }
 
@@ -207,14 +214,19 @@ async function updatePost(db, comment) {
         .run(post.thread_id, post.thread_id);
 }
 
-/** A paste's Pastes board thread follows the paste; a thread its author or a moderator deleted stays deleted. */
+/**
+ * A paste's Pastes board thread follows the paste; a thread its author or a moderator deleted stays deleted.
+ * The caller's `visible` is ANDed with the paste as it stands now, so no caller can show the thread of a
+ * paste that is deleted, not public, burn-after-read or 18+.
+ */
 async function hidePasteThread(db, slug, visible) {
-    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at WHEN ? THEN NULL ELSE ov_now() END
+    await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
+            WHEN ? AND EXISTS (SELECT 1 FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}) THEN NULL ELSE ov_now() END
         WHERE external_key = ? AND space_id = (SELECT id FROM spaces WHERE slug = 'pastes')`)
-        .run(visible ? 1 : 0, `community:paste:${slug}`);
+        .run(visible ? 1 : 0, slug, `community:paste:${slug}`);
 }
 
-/** The Pastes board thread follows the paste as it is when this runs: shown only while it is live and public. */
+/** The Pastes board thread follows the paste as it is when this runs: shown only while it is live, public and not 18+. */
 async function followPaste(db, slug) {
     await db.prepare(`UPDATE threads SET deleted_at = CASE WHEN deleted_by_person THEN deleted_at
             WHEN EXISTS (SELECT 1 FROM pastes p WHERE p.slug = ? AND ${PUBLIC_PASTE}) THEN NULL ELSE ov_now() END
